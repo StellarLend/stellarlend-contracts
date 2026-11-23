@@ -5,6 +5,7 @@ import {
   borrowValidation,
   repayValidation,
   withdrawValidation,
+  submitValidation,
 } from '../middleware/validation';
 import {
   authenticateToken,
@@ -73,5 +74,6 @@ router.post(
   requireSameAddress,
   lendingController.withdraw
 );
+router.post('/submit', authenticateToken, submitValidation, lendingController.submit);
 
 export default router;

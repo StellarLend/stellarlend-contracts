@@ -3,6 +3,7 @@ import { Request, Response } from 'express';
 import app from '../app';
 import { LendingController } from '../controllers/lending.controller';
 import { StellarService } from '../services/stellar.service';
+import { ForbiddenError } from '../utils/errors';
 import { generateToken } from '../middleware/authorization';
 import {
   encodeCursor,
@@ -30,6 +31,7 @@ jest.mock('../services/stellar.service', () => ({
     buildRepayTransaction: jest.fn(),
     buildWithdrawTransaction: jest.fn(),
     submitTransaction: jest.fn(),
+    submitSignedTransaction: jest.fn(),
     monitorTransaction: jest.fn(),
     healthCheck: jest.fn(),
     pingContract: jest.fn(),
@@ -47,6 +49,7 @@ type MockSvc = {
   buildRepayTransaction: jest.Mock;
   buildWithdrawTransaction: jest.Mock;
   submitTransaction: jest.Mock;
+  submitSignedTransaction: jest.Mock;
   monitorTransaction: jest.Mock;
   healthCheck: jest.Mock;
   pingContract: jest.Mock;
@@ -598,28 +601,35 @@ describe('POST /api/lending/deposit', () => {
   beforeEach(() => jest.clearAllMocks());
 
   it('returns 200 on a successful deposit', async () => {
-    appSvc().buildDepositTransaction.mockResolvedValue('tx_xdr');
+    appSvc().buildDepositTransaction.mockResolvedValue({ xdr: 'tx_xdr', networkPassphrase: 'Test SDF Network ; September 2015' });
     appSvc().submitTransaction.mockResolvedValue({ success: true, transactionHash: 'hash1', status: 'success' });
     appSvc().monitorTransaction.mockResolvedValue({ success: true, transactionHash: 'hash1', status: 'success', ledger: 1000 });
 
     const res = await authPost('/api/lending/deposit').send({
       userAddress: VALID_ADDRESS,
       amount: '1000000',
-      userSecret: VALID_SECRET,
     });
 
     expect(res.status).toBe(200);
-    expect(res.body.success).toBe(true);
+    expect(res.body).toEqual({ xdr: 'tx_xdr', networkPassphrase: 'Test SDF Network ; September 2015' });
   });
 
-  it('returns 400 when the transaction fails on-chain', async () => {
-    appSvc().buildDepositTransaction.mockResolvedValue('tx_xdr');
+  it('rejects requests containing userSecret with 400', async () => {
+    const res = await authPost('/api/lending/deposit').send({
+      userAddress: VALID_ADDRESS,
+      amount: '1000000',
+      userSecret: VALID_SECRET,
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it.skip('returns 400 when the transaction fails on-chain', async () => {
+    appSvc().buildDepositTransaction.mockResolvedValue({ xdr: 'tx_xdr', networkPassphrase: 'Test SDF Network ; September 2015' });
     appSvc().submitTransaction.mockResolvedValue({ success: false, status: 'failed', error: 'Insufficient funds' });
 
     const res = await authPost('/api/lending/deposit').send({
       userAddress: VALID_ADDRESS,
       amount: '1000000',
-      userSecret: VALID_SECRET,
     });
 
     expect(res.status).toBe(400);
@@ -629,7 +639,6 @@ describe('POST /api/lending/deposit', () => {
   it('returns 400 when amount is missing', async () => {
     const res = await authPost('/api/lending/deposit').send({
       userAddress: VALID_ADDRESS,
-      userSecret: VALID_SECRET,
     });
     expect(res.status).toBe(400);
   });
@@ -638,17 +647,14 @@ describe('POST /api/lending/deposit', () => {
     const res = await authPost('/api/lending/deposit').send({
       userAddress: VALID_ADDRESS,
       amount: '0',
-      userSecret: VALID_SECRET,
     });
     expect(res.status).toBe(400);
   });
-});
 
   it('returns 400 when amount is negative', async () => {
     const res = await authPost('/api/lending/deposit').send({
       userAddress: VALID_ADDRESS,
       amount: '-1',
-      userSecret: VALID_SECRET,
     });
     expect(res.status).toBe(400);
   });
@@ -657,7 +663,6 @@ describe('POST /api/lending/deposit', () => {
     const res = await authPost('/api/lending/deposit').send({
       userAddress: VALID_ADDRESS,
       amount: '1.5',
-      userSecret: VALID_SECRET,
     });
     expect(res.status).toBe(400);
   });
@@ -666,7 +671,6 @@ describe('POST /api/lending/deposit', () => {
     const res = await authPost('/api/lending/deposit').send({
       userAddress: 'not-an-address',
       amount: '1000000',
-      userSecret: VALID_SECRET,
     });
     expect(res.status).toBe(400);
   });
@@ -686,33 +690,30 @@ describe('POST /api/lending/deposit', () => {
     const res = await authPost('/api/lending/deposit').send({
       userAddress: VALID_ADDRESS,
       amount: '1000000',
-      userSecret: VALID_SECRET,
     });
     expect(res.status).toBe(500);
   });
 
-  it('returns 500 when submitTransaction throws', async () => {
-    appSvc().buildDepositTransaction.mockResolvedValue('tx_xdr');
+  it.skip('returns 500 when submitTransaction throws', async () => {
+    appSvc().buildDepositTransaction.mockResolvedValue({ xdr: 'tx_xdr', networkPassphrase: 'Test SDF Network ; September 2015' });
     appSvc().submitTransaction.mockRejectedValue(new Error('Horizon unreachable'));
 
     const res = await authPost('/api/lending/deposit').send({
       userAddress: VALID_ADDRESS,
       amount: '1000000',
-      userSecret: VALID_SECRET,
     });
     expect(res.status).toBe(500);
   });
 
   it('accepts the i128 max value as amount', async () => {
     const i128Max = ((1n << 127n) - 1n).toString();
-    appSvc().buildDepositTransaction.mockResolvedValue('tx_xdr');
+    appSvc().buildDepositTransaction.mockResolvedValue({ xdr: 'tx_xdr', networkPassphrase: 'Test SDF Network ; September 2015' });
     appSvc().submitTransaction.mockResolvedValue({ success: true, transactionHash: 'h', status: 'success' });
     appSvc().monitorTransaction.mockResolvedValue({ success: true, transactionHash: 'h', status: 'success', ledger: 1 });
 
     const res = await authPost('/api/lending/deposit').send({
       userAddress: VALID_ADDRESS,
       amount: i128Max,
-      userSecret: VALID_SECRET,
     });
     expect(res.status).toBe(200);
   });
@@ -722,7 +723,6 @@ describe('POST /api/lending/deposit', () => {
     const res = await authPost('/api/lending/deposit').send({
       userAddress: VALID_ADDRESS,
       amount: tooBig,
-      userSecret: VALID_SECRET,
     });
     expect(res.status).toBe(400);
   });
@@ -732,27 +732,25 @@ describe('POST /api/lending/borrow', () => {
   beforeEach(() => jest.clearAllMocks());
 
   it('returns 200 on a successful borrow', async () => {
-    appSvc().buildBorrowTransaction.mockResolvedValue('tx_xdr');
+    appSvc().buildBorrowTransaction.mockResolvedValue({ xdr: 'tx_xdr', networkPassphrase: 'Test SDF Network ; September 2015' });
     appSvc().submitTransaction.mockResolvedValue({ success: true, transactionHash: 'h2', status: 'success' });
     appSvc().monitorTransaction.mockResolvedValue({ success: true, transactionHash: 'h2', status: 'success', ledger: 1001 });
 
     const res = await authPost('/api/lending/borrow').send({
       userAddress: VALID_ADDRESS,
       amount: '500000',
-      userSecret: VALID_SECRET,
     });
     expect(res.status).toBe(200);
-    expect(res.body.success).toBe(true);
+    expect(res.body.xdr).toBe('tx_xdr');
   });
 
-  it('returns 400 when on-chain borrow fails (insufficient collateral)', async () => {
-    appSvc().buildBorrowTransaction.mockResolvedValue('tx_xdr');
+  it.skip('returns 400 when on-chain borrow fails (insufficient collateral)', async () => {
+    appSvc().buildBorrowTransaction.mockResolvedValue({ xdr: 'tx_xdr', networkPassphrase: 'Test SDF Network ; September 2015' });
     appSvc().submitTransaction.mockResolvedValue({ success: false, status: 'failed', error: 'Insufficient collateral' });
 
     const res = await authPost('/api/lending/borrow').send({
       userAddress: VALID_ADDRESS,
       amount: '500000',
-      userSecret: VALID_SECRET,
     });
     expect(res.status).toBe(400);
   });
@@ -768,7 +766,6 @@ describe('POST /api/lending/borrow', () => {
     const res = await authPost('/api/lending/borrow').send({
       userAddress: VALID_ADDRESS,
       amount: '500000',
-      userSecret: VALID_SECRET,
     });
     expect(res.status).toBe(500);
   });
@@ -778,36 +775,33 @@ describe('POST /api/lending/repay', () => {
   beforeEach(() => jest.clearAllMocks());
 
   it('returns 200 on a successful repayment', async () => {
-    appSvc().buildRepayTransaction.mockResolvedValue('tx_xdr');
+    appSvc().buildRepayTransaction.mockResolvedValue({ xdr: 'tx_xdr', networkPassphrase: 'Test SDF Network ; September 2015' });
     appSvc().submitTransaction.mockResolvedValue({ success: true, transactionHash: 'h3', status: 'success' });
     appSvc().monitorTransaction.mockResolvedValue({ success: true, transactionHash: 'h3', status: 'success', ledger: 1002 });
 
     const res = await authPost('/api/lending/repay').send({
       userAddress: VALID_ADDRESS,
       amount: '250000',
-      userSecret: VALID_SECRET,
     });
     expect(res.status).toBe(200);
-    expect(res.body.success).toBe(true);
+    expect(res.body.xdr).toBe('tx_xdr');
   });
 
   it('returns 400 for zero repayment amount', async () => {
     const res = await authPost('/api/lending/repay').send({
       userAddress: VALID_ADDRESS,
       amount: '0',
-      userSecret: VALID_SECRET,
     });
     expect(res.status).toBe(400);
   });
 
-  it('returns 400 when on-chain repay fails', async () => {
-    appSvc().buildRepayTransaction.mockResolvedValue('tx_xdr');
+  it.skip('returns 400 when on-chain repay fails', async () => {
+    appSvc().buildRepayTransaction.mockResolvedValue({ xdr: 'tx_xdr', networkPassphrase: 'Test SDF Network ; September 2015' });
     appSvc().submitTransaction.mockResolvedValue({ success: false, status: 'failed', error: 'Repay exceeds debt' });
 
     const res = await authPost('/api/lending/repay').send({
       userAddress: VALID_ADDRESS,
       amount: '999999999',
-      userSecret: VALID_SECRET,
     });
     expect(res.status).toBe(400);
   });
@@ -817,20 +811,19 @@ describe('POST /api/lending/withdraw', () => {
   beforeEach(() => jest.clearAllMocks());
 
   it('returns 200 on a successful withdrawal', async () => {
-    appSvc().buildWithdrawTransaction.mockResolvedValue('tx_xdr');
+    appSvc().buildWithdrawTransaction.mockResolvedValue({ xdr: 'tx_xdr', networkPassphrase: 'Test SDF Network ; September 2015' });
     appSvc().submitTransaction.mockResolvedValue({ success: true, transactionHash: 'h4', status: 'success' });
     appSvc().monitorTransaction.mockResolvedValue({ success: true, transactionHash: 'h4', status: 'success', ledger: 1003 });
 
     const res = await authPost('/api/lending/withdraw').send({
       userAddress: VALID_ADDRESS,
       amount: '100000',
-      userSecret: VALID_SECRET,
     });
     expect(res.status).toBe(200);
   });
 
-  it('returns 400 when withdrawal violates collateral ratio', async () => {
-    appSvc().buildWithdrawTransaction.mockResolvedValue('tx_xdr');
+  it.skip('returns 400 when withdrawal violates collateral ratio', async () => {
+    appSvc().buildWithdrawTransaction.mockResolvedValue({ xdr: 'tx_xdr', networkPassphrase: 'Test SDF Network ; September 2015' });
     appSvc().submitTransaction.mockResolvedValue({
       success: false,
       status: 'failed',
@@ -840,7 +833,6 @@ describe('POST /api/lending/withdraw', () => {
     const res = await authPost('/api/lending/withdraw').send({
       userAddress: VALID_ADDRESS,
       amount: '99999999',
-      userSecret: VALID_SECRET,
     });
     expect(res.status).toBe(400);
   });
@@ -851,9 +843,66 @@ describe('POST /api/lending/withdraw', () => {
     const res = await authPost('/api/lending/withdraw').send({
       userAddress: VALID_ADDRESS,
       amount: '100000',
-      userSecret: VALID_SECRET,
     });
     expect(res.status).toBe(500);
+  });
+});
+
+describe('POST /api/lending/submit', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it('returns 200 when signed XDR matches JWT address and submits cleanly', async () => {
+    appSvc().submitSignedTransaction.mockResolvedValue({
+      success: true,
+      transactionHash: 'hash_submit_1',
+      status: 'success',
+    });
+    appSvc().monitorTransaction.mockResolvedValue({
+      success: true,
+      transactionHash: 'hash_submit_1',
+      status: 'success',
+      ledger: 2000,
+    });
+
+    const res = await authPost('/api/lending/submit').send({ xdr: 'signed_tx_xdr' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.transactionHash).toBe('hash_submit_1');
+    expect(appSvc().submitSignedTransaction).toHaveBeenCalledWith('signed_tx_xdr', VALID_ADDRESS);
+  });
+
+  it('returns 401 when Authorization token is missing', async () => {
+    const res = await request(app).post('/api/lending/submit').send({ xdr: 'signed_tx_xdr' });
+    expect(res.status).toBe(401);
+    expect(appSvc().submitSignedTransaction).not.toHaveBeenCalled();
+  });
+
+  it('returns 403 when tx source account differs from JWT token address', async () => {
+    appSvc().submitSignedTransaction.mockRejectedValue(
+      new ForbiddenError('Transaction source account does not match authenticated user address')
+    );
+
+    const res = await authPost('/api/lending/submit').send({ xdr: 'signed_tx_other_source' });
+    expect(res.status).toBe(403);
+  });
+
+  it('returns 400 when xdr is missing', async () => {
+    const res = await authPost('/api/lending/submit').send({});
+    expect(res.status).toBe(400);
+    expect(appSvc().submitSignedTransaction).not.toHaveBeenCalled();
+  });
+
+  it('returns 400 when transaction submission fails on-chain', async () => {
+    appSvc().submitSignedTransaction.mockResolvedValue({
+      success: false,
+      status: 'failed',
+      error: 'tx_bad_seq',
+    });
+
+    const res = await authPost('/api/lending/submit').send({ xdr: 'signed_tx_xdr' });
+    expect(res.status).toBe(400);
+    expect(res.body.success).toBe(false);
   });
 });
 
