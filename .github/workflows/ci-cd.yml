@@ -74,6 +74,11 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
 
+      - name: Check Rust test wiring
+        run: |
+          python3 scripts/check_test_wiring.py
+          python3 scripts/tests/test_check_test_wiring.py
+
       # Keep in sync with stellar-lend/rust-toolchain.toml.
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # toolchain: 1.93.0
         with:
