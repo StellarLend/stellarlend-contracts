@@ -339,7 +339,6 @@ fn only_active_epoch_accepted_at_epoch_5() {
         }
     }
 }
- 
 
 #[test]
 fn validate_inbound_epoch_exposed() {
