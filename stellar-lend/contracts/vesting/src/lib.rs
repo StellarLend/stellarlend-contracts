@@ -400,7 +400,8 @@ impl VestingContract {
             .persistent()
             .get(&VestingKey::TotalLocked)
             .unwrap_or(0i128);
-        ttl::set_persistent(&env,
+        ttl::set_persistent(
+            &env,
             &VestingKey::TotalLocked,
             &locked
                 .checked_add(total_amount)
@@ -488,7 +489,8 @@ impl VestingContract {
             .persistent()
             .get(&VestingKey::TotalLocked)
             .unwrap_or(0i128);
-        ttl::set_persistent(&env,
+        ttl::set_persistent(
+            &env,
             &VestingKey::TotalLocked,
             &locked
                 .checked_add(total_amount)
@@ -529,11 +531,7 @@ impl VestingContract {
 
         for i in 0..grants.len() {
             let Some(mut g) = grants.get(i) else { continue };
-            let effective_now = Self::effective_now_for(
-                &env,
-                now,
-                snapshots.get(i).unwrap_or(0),
-            );
+            let effective_now = Self::effective_now_for(&env, now, snapshots.get(i).unwrap_or(0));
             let vested = g.vested_at(effective_now);
             let claimable = vested.saturating_sub(g.claimed_amount);
             if claimable > 0 {
@@ -564,7 +562,8 @@ impl VestingContract {
                 .persistent()
                 .get(&VestingKey::TotalLocked)
                 .unwrap_or(0i128);
-            ttl::set_persistent(&env,
+            ttl::set_persistent(
+                &env,
                 &VestingKey::TotalLocked,
                 &locked
                     .checked_sub(locked_delta)
@@ -605,11 +604,7 @@ impl VestingContract {
         // unclaimed balance stays claimable, matching `claim`.
         let mut total_claimable: i128 = 0;
         for (g, snapshot) in grants.iter().zip(snapshots.iter()) {
-            let effective_now = Self::effective_now_for(
-                &env,
-                now,
-                snapshot,
-            );
+            let effective_now = Self::effective_now_for(&env, now, snapshot);
             total_claimable = total_claimable
                 .saturating_add(g.vested_at(effective_now).saturating_sub(g.claimed_amount));
         }
@@ -624,11 +619,7 @@ impl VestingContract {
                 break;
             }
             let Some(mut g) = grants.get(i) else { continue };
-            let effective_now = Self::effective_now_for(
-                &env,
-                now,
-                snapshots.get(i).unwrap_or(0),
-            );
+            let effective_now = Self::effective_now_for(&env, now, snapshots.get(i).unwrap_or(0));
             let claimable = g.vested_at(effective_now).saturating_sub(g.claimed_amount);
             if claimable <= 0 {
                 continue;
@@ -709,11 +700,7 @@ impl VestingContract {
             if g.revoked {
                 continue;
             }
-            let effective_now = Self::effective_now_for(
-                &env,
-                now,
-                snapshots.get(i).unwrap_or(0),
-            );
+            let effective_now = Self::effective_now_for(&env, now, snapshots.get(i).unwrap_or(0));
             let vested = g.vested_at(effective_now);
             let unvested = g.total_amount.saturating_sub(vested);
             total_clawback = total_clawback.saturating_add(unvested);
@@ -749,7 +736,8 @@ impl VestingContract {
                 .persistent()
                 .get(&VestingKey::TotalLocked)
                 .unwrap_or(0i128);
-            ttl::set_persistent(&env,
+            ttl::set_persistent(
+                &env,
                 &VestingKey::TotalLocked,
                 &locked
                     .checked_sub(locked_delta)
@@ -894,7 +882,11 @@ impl VestingContract {
             .persistent()
             .remove(&VestingKey::GrantPauseSnapshots(from.clone()));
         ttl::set_persistent(&env, &to_key, &new_grants);
-        ttl::set_persistent(&env, &VestingKey::GrantPauseSnapshots(to.clone()), &new_snapshots);
+        ttl::set_persistent(
+            &env,
+            &VestingKey::GrantPauseSnapshots(to.clone()),
+            &new_snapshots,
+        );
 
         Self::emit_event(&env, "grant_transferred", &from);
         Ok(())
@@ -977,8 +969,7 @@ impl VestingContract {
         let snapshots = Self::grant_pause_snapshots(&env, &grantee, grants.len());
         let mut total: i128 = 0;
         for (g, snapshot) in grants.iter().zip(snapshots.iter()) {
-            let effective_now =
-                Self::effective_now_for(&env, now, snapshot);
+            let effective_now = Self::effective_now_for(&env, now, snapshot);
             total = total.saturating_add(g.claimable_at(effective_now));
         }
         total
@@ -993,8 +984,7 @@ impl VestingContract {
         let mut total: i128 = 0;
         let snapshots = Self::grant_pause_snapshots(&env, &grantee, grants.len());
         for (g, snapshot) in grants.iter().zip(snapshots.iter()) {
-            let effective_now =
-                Self::effective_now_for(&env, now, snapshot);
+            let effective_now = Self::effective_now_for(&env, now, snapshot);
             total = total.saturating_add(g.vested_at(effective_now));
         }
         Ok(total)
@@ -1090,7 +1080,11 @@ impl VestingContract {
             .ledger()
             .timestamp()
             .saturating_add(ttl_secs.min(MAX_ADMIN_PROPOSAL_TTL));
-        ttl::set_persistent(&env, &VestingKey::PendingAdmin, &(new_admin.clone(), expires_at));
+        ttl::set_persistent(
+            &env,
+            &VestingKey::PendingAdmin,
+            &(new_admin.clone(), expires_at),
+        );
 
         env.events().publish(
             (Symbol::new(&env, "admin_proposed"), current_admin.clone()),
@@ -1207,9 +1201,8 @@ impl VestingContract {
 
     fn effective_now_for(env: &Env, timestamp: u64, paused_secs_at_creation: u64) -> u64 {
         // Historical queries before grant creation have no grant-live paused time to subtract.
-        let paused_after_creation = Self::cumulative_paused_at(env, timestamp)
-            .checked_sub(paused_secs_at_creation)
-            .unwrap_or(0);
+        let paused_after_creation =
+            Self::cumulative_paused_at(env, timestamp).saturating_sub(paused_secs_at_creation);
         timestamp.saturating_sub(paused_after_creation)
     }
 
@@ -1281,30 +1274,17 @@ impl VestingContract {
     }
 }
 
-
 // Test harness and unit / integration test suites
 #[cfg(test)]
-mod test_harness;
-#[cfg(test)]
 mod admin_rotation_test;
+#[cfg(test)]
+mod test_harness;
 
 // Admin authorization tests (real host, explicit mock_auths).
 #[cfg(test)]
 mod admin_auth_test;
 
 // Soroban SDK integration tests (use VestingContractClient / real host)
-#[cfg(test)]
-mod milestone_validation_test;
-#[cfg(test)]
-mod milestone_schedule_test;
-#[cfg(test)]
-mod vesting_contract_test;
-#[cfg(test)]
-mod pause_offset_test;
-#[cfg(test)]
-mod vested_at_overflow_test;
-#[cfg(test)]
-mod initialize_test;
 #[cfg(test)]
 mod accelerate_test;
 #[cfg(test)]
@@ -1314,17 +1294,29 @@ mod cliff_bound_test;
 #[cfg(test)]
 mod grant_transfer_test;
 #[cfg(test)]
+mod initialize_test;
+#[cfg(test)]
 mod lifecycle_e2e_test;
+#[cfg(test)]
+mod milestone_schedule_test;
+#[cfg(test)]
+mod milestone_validation_test;
 #[cfg(test)]
 mod multi_grant_test;
 #[cfg(test)]
 mod partial_claim_test;
 #[cfg(test)]
+mod pause_offset_test;
+#[cfg(test)]
 mod pause_test;
 #[cfg(test)]
 mod revoke_split_test;
 #[cfg(test)]
+mod vested_at_overflow_test;
+#[cfg(test)]
 mod vested_at_proptest;
+#[cfg(test)]
+mod vesting_contract_test;
 #[cfg(test)]
 mod vesting_doc_example_test;
 #[cfg(test)]

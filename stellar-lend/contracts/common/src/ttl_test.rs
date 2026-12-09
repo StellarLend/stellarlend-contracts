@@ -1,6 +1,10 @@
 use soroban_sdk::{
-    testutils::{storage::{Instance as _, Persistent as _}, Address as _, Ledger},
-    contract, contractimpl, Address, Env,
+    contract, contractimpl,
+    testutils::{
+        storage::{Instance as _, Persistent as _},
+        Address as _, Ledger,
+    },
+    Address, Env,
 };
 
 /// Minimal registered contract so tests have real instance storage to bump.

@@ -84,7 +84,14 @@ fn mint(f: &Fixture, to: &Address, amount: i128) {
     token::StellarAssetClient::new(&f.env, &f.token_id).mint(to, &amount);
 }
 
-fn mock_add_grant_auth(f: &Fixture, grantee: &Address, amount: i128, start_ts: u64, cliff_secs: u64, duration_secs: u64) {
+fn mock_add_grant_auth(
+    f: &Fixture,
+    grantee: &Address,
+    amount: i128,
+    start_ts: u64,
+    cliff_secs: u64,
+    duration_secs: u64,
+) {
     f.env.mock_auths(&[MockAuth {
         address: &f.admin,
         invoke: &MockAuthInvoke {

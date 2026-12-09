@@ -1,7 +1,8 @@
-/// Bounds and resource limits validation module for multisig governance.
-///
-/// This module enforces explicit bounds defined in BOUNDS.md to prevent
-/// resource exhaustion and ensure bounded performance.
+//! Bounds and resource limits validation module for multisig governance.
+//!
+//! This module enforces explicit bounds defined in BOUNDS.md to prevent
+//! resource exhaustion and ensure bounded performance.
+#![allow(clippy::result_unit_err)]
 
 use soroban_sdk::{Address, Vec};
 
@@ -77,7 +78,7 @@ pub const MIN_THRESHOLD: u32 = 1;
 /// Maximum cross-contract invocation argument size.
 /// Limited by Soroban frame/memory limits (~1 MB per invocation).
 /// Note: Not explicitly enforced in contract; deferred to Soroban runtime.
-pub const MAX_CONTRACT_ARGUMENT_SIZE_BYTES: u32 = 1_048_576;  // 1 MB
+pub const MAX_CONTRACT_ARGUMENT_SIZE_BYTES: u32 = 1_048_576; // 1 MB
 
 // =========================================================================
 // Bounds Validation Functions
@@ -234,7 +235,7 @@ pub fn validate_signer_shrink_guard(
 /// # Returns
 /// `true` if signer count is approaching MAX_SIGNERS (within 80%)
 pub fn is_signer_count_high(signer_count: usize) -> bool {
-    signer_count >= (MAX_SIGNERS as usize * 4 / 5)  // 80% threshold
+    signer_count >= (MAX_SIGNERS as usize * 4 / 5) // 80% threshold
 }
 
 /// Check if approval count is approaching practical limits.
@@ -245,7 +246,7 @@ pub fn is_signer_count_high(signer_count: usize) -> bool {
 /// # Returns
 /// `true` if approval count is high (within 50% of threshold)
 pub fn is_approval_count_high(approval_count: u32, threshold: u32) -> bool {
-    approval_count >= (threshold / 2)  // Within 50% of quorum
+    approval_count >= (threshold / 2) // Within 50% of quorum
 }
 
 /// Estimate time remaining until proposal expiry.
@@ -257,11 +258,7 @@ pub fn is_approval_count_high(approval_count: u32, threshold: u32) -> bool {
 /// # Returns
 /// Time remaining in ledgers, or 0 if already expired
 pub fn time_until_expiry(current_ledger: u64, expires_at_ledger: u64) -> u64 {
-    if current_ledger >= expires_at_ledger {
-        0
-    } else {
-        expires_at_ledger - current_ledger
-    }
+    expires_at_ledger.saturating_sub(current_ledger)
 }
 
 /// Estimate time until upgrade can be executed (ETA).
@@ -273,11 +270,7 @@ pub fn time_until_expiry(current_ledger: u64, expires_at_ledger: u64) -> u64 {
 /// # Returns
 /// Time remaining until ETA in ledgers, or 0 if ETA has passed
 pub fn time_until_upgrade_ready(current_ledger: u64, eta_ledger: u64) -> u64 {
-    if current_ledger >= eta_ledger {
-        0
-    } else {
-        eta_ledger - current_ledger
-    }
+    eta_ledger.saturating_sub(current_ledger)
 }
 
 #[cfg(test)]

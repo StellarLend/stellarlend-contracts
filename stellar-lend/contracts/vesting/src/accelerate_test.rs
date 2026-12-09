@@ -1,5 +1,3 @@
-﻿#![cfg(test)]
-
 use soroban_sdk::testutils::{Address as _, Events, Ledger};
 use soroban_sdk::{token, Address, Env};
 
@@ -33,6 +31,7 @@ fn advance(env: &Env, secs: u64) {
     env.ledger().with_mut(|li| li.timestamp += secs);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add_grant(
     env: &Env,
     client: &VestingContractClient,
@@ -179,7 +178,11 @@ fn claimable_equals_remainder_after_accelerate() {
     let g: Grant = client.get_grant(&grantee).unwrap();
     assert_eq!(g.total_amount, 1_000);
     assert_eq!(g.claimed_amount, 300);
-    assert_eq!(client.claimable_total(&grantee), 700, "700 should now be claimable");
+    assert_eq!(
+        client.claimable_total(&grantee),
+        700,
+        "700 should now be claimable"
+    );
 }
 
 #[test]
@@ -208,16 +211,20 @@ fn claim_after_accelerate_drains_exactly() {
 
     let drained = client.claim(&grantee);
     assert_eq!(drained, 800, "must drain exactly total - claimed = 800");
-    assert_eq!(token_client.balance(&grantee), 1_000, "grantee has full total");
-    assert_eq!(token_client.balance(&client.address), 0, "contract is empty");
+    assert_eq!(
+        token_client.balance(&grantee),
+        1_000,
+        "grantee has full total"
+    );
+    assert_eq!(
+        token_client.balance(&client.address),
+        0,
+        "contract is empty"
+    );
 
     // Second claim yields 0 (not an error, to allow idempotent calls).
     let second = client.try_claim(&grantee);
-    assert_eq!(
-        second,
-        Ok(Ok(0)),
-        "nothing left to claim"
-    );
+    assert_eq!(second, Ok(Ok(0)), "nothing left to claim");
 }
 
 #[test]
@@ -312,13 +319,21 @@ fn idempotent_double_accelerate() {
     assert_eq!(grant_after_second, grant_after_first);
 }
 
-
 #[test]
 fn double_accelerate_emits_single_event() {
     let (env, client, admin, _treasury, token_asset, _token_addr) = setup();
     let grantee = Address::generate(&env);
 
-    add_grant(&env, &client, &admin, &grantee, 1_000, 1_000, 0, &token_asset);
+    add_grant(
+        &env,
+        &client,
+        &admin,
+        &grantee,
+        1_000,
+        1_000,
+        0,
+        &token_asset,
+    );
 
     // `env.events().all()` only returns events from the most recent invocation.
     client.accelerate_grant(&admin, &grantee);
@@ -391,16 +406,7 @@ fn no_event_on_noop() {
     let (env, client, admin, _treasury, token_asset, _token_addr) = setup();
     let grantee = Address::generate(&env);
 
-    add_grant(
-        &env,
-        &client,
-        &admin,
-        &grantee,
-        1_000,
-        1,
-        0,
-        &token_asset,
-    );
+    add_grant(&env, &client, &admin, &grantee, 1_000, 1, 0, &token_asset);
 
     // Advance past full vesting and claim everything.
     advance(&env, 10);

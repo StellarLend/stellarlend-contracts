@@ -15,12 +15,11 @@ fn keeper_refreshes_grants_and_global_state() {
     let remaining = PERSISTENT_LIFETIME_THRESHOLD / 2;
 
     env.as_contract(&contract_id, || {
-        env.storage()
-            .persistent()
-            .set(&VestingKey::Admin, &grantee);
-        env.storage()
-            .persistent()
-            .set(&VestingKey::Grants(grantee.clone()), &Vec::<crate::Grant>::new(&env));
+        env.storage().persistent().set(&VestingKey::Admin, &grantee);
+        env.storage().persistent().set(
+            &VestingKey::Grants(grantee.clone()),
+            &Vec::<crate::Grant>::new(&env),
+        );
     });
 
     for _ in 0..5 {
@@ -78,7 +77,10 @@ fn grant_write_and_claim_refresh_the_grant_ttl() {
 
     env.as_contract(&contract_id, || {
         assert!(env.storage().persistent().get_ttl(&grant_key) > remaining);
-        let grants = env.storage().persistent().get::<_, Vec<crate::Grant>>(&grant_key);
+        let grants = env
+            .storage()
+            .persistent()
+            .get::<_, Vec<crate::Grant>>(&grant_key);
         assert!(grants.is_some());
     });
 }

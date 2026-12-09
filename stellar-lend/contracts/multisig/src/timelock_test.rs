@@ -97,21 +97,13 @@ fn test_create_proposal_ttl_must_exceed_delay() {
     assert_eq!(res_equal, Err(Ok(MultisigError::InvalidTtl)));
 
     // TTL < delay: rejected
-    let res_less = client.try_create_proposal(
-        &caller,
-        &ProposalAction::SetThreshold(3),
-        &hash,
-        &50u64,
-    );
+    let res_less =
+        client.try_create_proposal(&caller, &ProposalAction::SetThreshold(3), &hash, &50u64);
     assert_eq!(res_less, Err(Ok(MultisigError::InvalidTtl)));
 
     // TTL > delay: succeeds
-    let res_ok = client.try_create_proposal(
-        &caller,
-        &ProposalAction::SetThreshold(3),
-        &hash,
-        &101u64,
-    );
+    let res_ok =
+        client.try_create_proposal(&caller, &ProposalAction::SetThreshold(3), &hash, &101u64);
     assert!(res_ok.is_ok());
 }
 
@@ -132,12 +124,7 @@ fn test_execution_timelock_boundaries() {
     let s1 = signers.get(0).unwrap();
     let s2 = signers.get(1).unwrap();
 
-    let id = client.create_proposal(
-        &s1,
-        &ProposalAction::SetThreshold(3),
-        &hash,
-        &500u64,
-    );
+    let id = client.create_proposal(&s1, &ProposalAction::SetThreshold(3), &hash, &500u64);
 
     // Before quorum: get_executable_at is None
     assert_eq!(client.get_executable_at(&id), None);
@@ -181,12 +168,7 @@ fn test_execution_timelock_boundary_plus_one() {
     let s1 = signers.get(0).unwrap();
     let s2 = signers.get(1).unwrap();
 
-    let id = client.create_proposal(
-        &s1,
-        &ProposalAction::SetThreshold(3),
-        &hash,
-        &500u64,
-    );
+    let id = client.create_proposal(&s1, &ProposalAction::SetThreshold(3), &hash, &500u64);
 
     // Reach quorum at ledger 1050
     env.ledger().set_sequence_number(1_050);
@@ -390,7 +372,12 @@ fn test_set_execution_delay_exceeding_max_rejected_on_execution() {
 
     let invalid_delay = MAX_EXECUTION_DELAY_LEDGERS + 1;
     let hash = make_payload_hash(&env, b"invalid_delay_proposal");
-    let id = client.create_proposal(&s1, &ProposalAction::SetExecutionDelay(invalid_delay), &hash, &500u64);
+    let id = client.create_proposal(
+        &s1,
+        &ProposalAction::SetExecutionDelay(invalid_delay),
+        &hash,
+        &500u64,
+    );
 
     client.approve_proposal(&s1, &id);
     client.approve_proposal(&s2, &id);

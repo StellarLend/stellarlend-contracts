@@ -115,6 +115,7 @@ fn exhaustive_error_code_stability() {
     }
 
     // Verify uniqueness: no two variants share the same code
+    #[allow(clippy::needless_range_loop)]
     for i in 0..ALL_LENDING_ERRORS.len() {
         let (variant_i, code_i) = ALL_LENDING_ERRORS[i];
         for j in (i + 1)..ALL_LENDING_ERRORS.len() {
@@ -232,7 +233,10 @@ fn verify_error_code_ranges() {
             6000..=6999 => "6xxx: Bad debt",
             7000..=7999 => "7xxx: Params",
             8000..=8999 => "8xxx: Config",
-            _ => panic!("Error code {} for {:?} is outside documented ranges", code, variant),
+            _ => panic!(
+                "Error code {} for {:?} is outside documented ranges",
+                code, variant
+            ),
         };
         // If we get here without panicking, the code is in a valid range
         let _ = range_name; // Silence unused variable warning

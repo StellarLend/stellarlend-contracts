@@ -224,7 +224,9 @@ fn revoked_linear_claimable_equals_retained_vested() {
     c.add_grant("admin", "alice", 1_000, 0, 1_000, 0).unwrap();
 
     // Revoke at t=300: 300 vested (retained), 700 unvested (clawed back to treasury)
-    let clawback = c.revoke("admin", "alice", 300).expect("revoke should succeed");
+    let clawback = c
+        .revoke("admin", "alice", 300)
+        .expect("revoke should succeed");
     assert_eq!(clawback, 700);
 
     // Assert claimable_total == 300
@@ -247,11 +249,15 @@ fn revoked_linear_partial_claim_then_revoke() {
     c.add_grant("admin", "alice", 1_000, 0, 1_000, 0).unwrap();
 
     // Claim 100 at t=200
-    let claimed1 = c.claim_partial("alice", 100, 200).expect("partial claim should succeed");
+    let claimed1 = c
+        .claim_partial("alice", 100, 200)
+        .expect("partial claim should succeed");
     assert_eq!(claimed1, 100);
 
     // Revoke at t=500: at t=500, 500 vested, 500 unvested clawed back
-    let clawback = c.revoke("admin", "alice", 500).expect("revoke should succeed");
+    let clawback = c
+        .revoke("admin", "alice", 500)
+        .expect("revoke should succeed");
     assert_eq!(clawback, 500);
 
     // Claimable remainder should be 500 - 100 = 400

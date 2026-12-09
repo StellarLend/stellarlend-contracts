@@ -234,10 +234,7 @@ impl MultisigContract {
             .get::<MultisigDataKey, Proposal>(&proposal_key)
         {
             for approver in proposal.approvals.iter() {
-                ttl::bump_persistent(
-                    &env,
-                    &MultisigDataKey::ApprovalBinding(id, approver),
-                );
+                ttl::bump_persistent(&env, &MultisigDataKey::ApprovalBinding(id, approver));
             }
         }
 
@@ -427,7 +424,7 @@ impl MultisigContract {
                     .unwrap_or(0)
             });
         let next = nonce.checked_add(1).ok_or(MultisigError::NonceOverflow)?;
-        ttl::set_persistent(&env, &MultisigDataKey::NextNonce, &next);
+        ttl::set_persistent(env, &MultisigDataKey::NextNonce, &next);
         Ok(nonce)
     }
 
@@ -443,7 +440,7 @@ impl MultisigContract {
     }
 
     fn save_proposal(env: &Env, proposal: &Proposal) {
-        ttl::set_persistent(&env, &MultisigDataKey::Proposal(proposal.id), proposal);
+        ttl::set_persistent(env, &MultisigDataKey::Proposal(proposal.id), proposal);
     }
 
     fn next_proposal_id(env: &Env) -> Result<u64, MultisigError> {
@@ -456,7 +453,7 @@ impl MultisigContract {
         let new_count = count
             .checked_add(1)
             .ok_or(MultisigError::ProposalIdOverflow)?;
-        ttl::set_persistent(&env, &MultisigDataKey::ProposalCount, &new_count);
+        ttl::set_persistent(env, &MultisigDataKey::ProposalCount, &new_count);
         Ok(count)
     }
 
@@ -594,7 +591,8 @@ impl MultisigContract {
         Self::save_proposal(&env, &proposal);
         ttl::set_persistent(&env, &MultisigDataKey::ProposalNonce(id), &nonce);
         ttl::set_persistent(&env, &MultisigDataKey::ActionHash(id), &computed_hash);
-        ttl::set_persistent(&env,
+        ttl::set_persistent(
+            &env,
             &MultisigDataKey::ProposalSignerSetHash(id),
             &signer_set_hash,
         );
@@ -653,8 +651,7 @@ impl MultisigContract {
         // exact `(contract, proposal_id, signer_set, action, approver)` hash.
         // See APPROVAL_DOMAIN_BINDING.md for the full threat model.
         let action_hash = Self::stored_action_hash(&env, id, &proposal);
-        let binding =
-            Self::approval_auth_hash(&env, id, &caller, &signer_set_hash, &action_hash);
+        let binding = Self::approval_auth_hash(&env, id, &caller, &signer_set_hash, &action_hash);
         caller.require_auth_for_args((binding.clone(),).into_val(&env));
 
         if proposal.status == ProposalStatus::Expired
@@ -670,9 +667,7 @@ impl MultisigContract {
         if proposal.status == ProposalStatus::Cancelled {
             return Err(MultisigError::AlreadyCancelled);
         }
-        if proposal.status != ProposalStatus::Active
-            && proposal.status != ProposalStatus::Passed
-        {
+        if proposal.status != ProposalStatus::Active && proposal.status != ProposalStatus::Passed {
             return Err(MultisigError::ProposalNotPassed);
         }
         if proposal.approvals.contains(&caller) {
@@ -683,7 +678,8 @@ impl MultisigContract {
 
         // Persist the domain-separated binding for off-chain / indexer checks
         // and for `verify_approval_binding`.
-        ttl::set_persistent(&env,
+        ttl::set_persistent(
+            &env,
             &MultisigDataKey::ApprovalBinding(id, caller.clone()),
             &binding,
         );
@@ -744,9 +740,7 @@ impl MultisigContract {
         if proposal.status == ProposalStatus::Cancelled {
             return Err(MultisigError::AlreadyCancelled);
         }
-        if proposal.status != ProposalStatus::Active
-            && proposal.status != ProposalStatus::Passed
-        {
+        if proposal.status != ProposalStatus::Active && proposal.status != ProposalStatus::Passed {
             return Err(MultisigError::ProposalNotPassed);
         }
 
@@ -840,7 +834,9 @@ impl MultisigContract {
         if proposal.payload_hash != payload_hash {
             return Err(MultisigError::PayloadHashMismatch);
         }
-        if Self::stored_action_hash(&env, id, &proposal) != Self::action_hash(&env, &proposal.action) {
+        if Self::stored_action_hash(&env, id, &proposal)
+            != Self::action_hash(&env, &proposal.action)
+        {
             return Err(MultisigError::PayloadHashMismatch);
         }
 
@@ -876,7 +872,7 @@ impl MultisigContract {
                 if bounds::validate_signer_set(&signers, *new_threshold).is_err() {
                     return Err(MultisigError::InvalidThreshold);
                 }
-                ttl::set_persistent(&env, &MultisigDataKey::Threshold, new_threshold);
+                ttl::set_persistent(env, &MultisigDataKey::Threshold, new_threshold);
                 Ok(())
             }
             ProposalAction::RotateSigners(new_signers) => {
@@ -884,9 +880,9 @@ impl MultisigContract {
                 if bounds::validate_signer_set(new_signers, threshold).is_err() {
                     return Err(MultisigError::InvalidSigners);
                 }
-                ttl::set_persistent(&env, &MultisigDataKey::Signers, new_signers);
+                ttl::set_persistent(env, &MultisigDataKey::Signers, new_signers);
                 let signer_set_hash = Self::signer_set_hash(env, new_signers);
-                ttl::set_persistent(&env, &MultisigDataKey::SignerSetHash, &signer_set_hash);
+                ttl::set_persistent(env, &MultisigDataKey::SignerSetHash, &signer_set_hash);
                 Ok(())
             }
             ProposalAction::InvokeContract(contract, fn_symbol, args) => {
@@ -1033,7 +1029,9 @@ impl MultisigContract {
 
     /// Return the action hash pinned for a proposal, if any.
     pub fn get_action_hash(env: Env, id: u64) -> Option<BytesN<32>> {
-        env.storage().persistent().get(&MultisigDataKey::ActionHash(id))
+        env.storage()
+            .persistent()
+            .get(&MultisigDataKey::ActionHash(id))
     }
 
     /// Return the nonce allocated to a proposal.
@@ -1110,7 +1108,8 @@ impl MultisigContract {
         let nonce = Self::fetch_proposal_nonce(&env, id)?;
         let signer_set_hash = Self::current_signer_set_hash(&env);
         ttl::set_persistent(&env, &MultisigDataKey::ProposalNonce(id), &nonce);
-        ttl::set_persistent(&env,
+        ttl::set_persistent(
+            &env,
             &MultisigDataKey::ProposalSignerSetHash(id),
             &signer_set_hash,
         );

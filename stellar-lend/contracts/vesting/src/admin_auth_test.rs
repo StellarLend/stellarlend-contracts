@@ -68,7 +68,13 @@ fn mint(f: &Fixture, to: &Address, amount: i128) {
     token::StellarAssetClient::new(&f.env, &f.token_id).mint(to, &amount);
 }
 
-fn env_mock_auth(env: &Env, address: &Address, contract: &Address, fn_name: &str, args: Vec<soroban_sdk::Val>) {
+fn env_mock_auth(
+    env: &Env,
+    address: &Address,
+    contract: &Address,
+    fn_name: &str,
+    args: Vec<soroban_sdk::Val>,
+) {
     env.mock_auths(&[MockAuth {
         address,
         invoke: &MockAuthInvoke {
@@ -101,7 +107,10 @@ fn test_unauthorized_accelerate_grant_fails_without_admin_auth() {
 
     f.env.mock_auths(&[]);
     let res = f.client.try_accelerate_grant(&f.admin, &victim);
-    assert!(res.is_err(), "accelerate_grant should fail without admin auth");
+    assert!(
+        res.is_err(),
+        "accelerate_grant should fail without admin auth"
+    );
 }
 
 #[test]
@@ -112,7 +121,10 @@ fn test_unauthorized_transfer_grant_fails_without_admin_auth() {
 
     f.env.mock_auths(&[]);
     let res = f.client.try_transfer_grant(&f.admin, &from, &to);
-    assert!(res.is_err(), "transfer_grant should fail without admin auth");
+    assert!(
+        res.is_err(),
+        "transfer_grant should fail without admin auth"
+    );
 }
 
 #[test]
@@ -139,7 +151,9 @@ fn test_unauthorized_add_grant_fails_without_admin_auth() {
     let grantee = Address::generate(&f.env);
 
     f.env.mock_auths(&[]);
-    let res = f.client.try_add_grant(&f.admin, &grantee, &1_000, &START_TS, &0, &1_000);
+    let res = f
+        .client
+        .try_add_grant(&f.admin, &grantee, &1_000, &START_TS, &0, &1_000);
     assert!(res.is_err(), "add_grant should fail without admin auth");
 }
 
@@ -151,8 +165,13 @@ fn test_unauthorized_add_grant_milestone_fails_without_admin_auth() {
     milestones.push_back((START_TS + 100, 1_000i128));
 
     f.env.mock_auths(&[]);
-    let res = f.client.try_add_grant_milestone(&f.admin, &grantee, &1_000, &milestones);
-    assert!(res.is_err(), "add_grant_milestone should fail without admin auth");
+    let res = f
+        .client
+        .try_add_grant_milestone(&f.admin, &grantee, &1_000, &milestones);
+    assert!(
+        res.is_err(),
+        "add_grant_milestone should fail without admin auth"
+    );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -275,7 +294,8 @@ fn test_add_grant_and_revoke_and_transfer_and_accelerate_auth() {
             }],
         },
     }]);
-    f.client.add_grant(&f.admin, &victim, &amount, &START_TS, &0, &1_000);
+    f.client
+        .add_grant(&f.admin, &victim, &amount, &START_TS, &0, &1_000);
     assert_eq!(f.client.total_locked(), amount);
 
     // 2. transfer_grant
@@ -389,7 +409,8 @@ fn test_exploit_regression_unauthenticated_theft_prevented() {
             }],
         },
     }]);
-    f.client.add_grant(&f.admin, &victim, &amount, &START_TS, &0, &10_000);
+    f.client
+        .add_grant(&f.admin, &victim, &amount, &START_TS, &0, &10_000);
 
     // Attacker signs transactions with attacker key, but passes f.admin as caller
     // MockAuth gives only attacker auth:
@@ -405,7 +426,10 @@ fn test_exploit_regression_unauthenticated_theft_prevented() {
 
     // Step 1: Attacker tries transfer_grant(caller = admin, from = victim, to = attacker)
     let transfer_res = f.client.try_transfer_grant(&f.admin, &victim, &attacker);
-    assert!(transfer_res.is_err(), "Attacker transfer_grant must fail auth");
+    assert!(
+        transfer_res.is_err(),
+        "Attacker transfer_grant must fail auth"
+    );
 
     // Step 2: Attacker tries accelerate_grant(caller = admin, grantee = victim)
     f.env.mock_auths(&[MockAuth {
@@ -418,7 +442,10 @@ fn test_exploit_regression_unauthenticated_theft_prevented() {
         },
     }]);
     let accel_res = f.client.try_accelerate_grant(&f.admin, &victim);
-    assert!(accel_res.is_err(), "Attacker accelerate_grant must fail auth");
+    assert!(
+        accel_res.is_err(),
+        "Attacker accelerate_grant must fail auth"
+    );
 
     // Attacker token balance must remain 0
     let token_client = token::Client::new(&f.env, &f.token_id);
