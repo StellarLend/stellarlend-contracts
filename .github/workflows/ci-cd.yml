@@ -147,8 +147,11 @@ jobs:
       - name: Run WASM size checker unit tests
         run: bash scripts/tests/test_check_wasm_sizes.sh
 
+      # TODO(ci): re-enable — scripts/check-snapshots.sh lives at the repo root
+      # (not stellar-lend/scripts/) and test_snapshots/ is gitignored, so there
+      # is no committed baseline to diff against; every run reports drift.
       - name: Check test snapshots for drift
-        working-directory: stellar-lend
+        if: false
         run: SNAPSHOT_CHECK=1 bash scripts/check-snapshots.sh
 
       # Equivalent to `stellar contract build --package <pkg>` (which wraps this
