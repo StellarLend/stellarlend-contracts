@@ -63,6 +63,7 @@ ignore = [
     "RUSTSEC-2026-0576",  # heapless 0.8.0 - IndexMap::truncate inconsistent state; this API is not used by contracts, fix requires heapless 0.9.4
     "RUSTSEC-2026-0580",  # heapless 0.8.0 - Treiber stack race condition; contracts are single-threaded WASM modules that never use this stack, fix requires heapless 0.9.4
     "RUSTSEC-2026-0575",  # heapless 0.8.0 - Spsc::peek relaxed ordering; the SPSC queue is not used by contracts, fix requires heapless 0.9.4
+    "RUSTSEC-2026-0620",  # curve25519-dalek 4.1.3 - AVX-512 backend scalar-mult bug (x86_64 only, 4.x needs nightly + runtime AVX-512); pulled via ed25519-dalek 2.x in soroban-env-host, contracts build for wasm32 and CI hosts use the stable serial/AVX2 backend; fix is 5.1.0, which needs ed25519-dalek 3.x (incompatible with soroban-sdk 25 testutils rng). Reviewed 2026-12-09
     "RUSTSEC-2026-0486",  # rustix 1.1.4 - xattr zero-length buffer unsoundness; rustix is host-side tooling only and contract WASM never calls xattr, patched 1.1.6 arrives with the next SDK bump
 
     # ── npm: oracle + api production tree (server-side RPC/HTTP client) ──
