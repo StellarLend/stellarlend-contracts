@@ -24,8 +24,12 @@ fn make_pool(ra: i128, rb: i128) -> (Env, Address) {
     let env = Env::default();
     env.mock_all_auths();
     let id = env.register(AmmContract, ());
-    let token_a = env.register_stellar_asset_contract_v2(Address::generate(&env)).address();
-    let token_b = env.register_stellar_asset_contract_v2(Address::generate(&env)).address();
+    let token_a = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    let token_b = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
     let admin = Address::generate(&env);
     if ra > 0 {
         soroban_sdk::token::StellarAssetClient::new(&env, &token_a).mint(&admin, &ra);
@@ -73,7 +77,7 @@ fn doc_test_full_sequence() {
 
     // ---- §Minimum Repayment Formula verification ----
     // amount_in_min = ⌈1_000 × 100 / 900⌉ = 112
-    let amount_in = inverse_swap_in(1_000, 1_000, amount_out, fee_bps);
+    let amount_in = inverse_swap_in(1_000, 1_000, amount_out, fee_bps).unwrap();
     assert_eq!(
         amount_in, 112,
         "inverse formula gives 112 for worked example"
@@ -139,7 +143,7 @@ fn doc_test_under_repay_rollback() {
     let amm_client = AmmContractClient::new(&env, &amm_id);
 
     let amount_out: i128 = 100;
-    let amount_in_min: i128 = inverse_swap_in(1_000, 1_000, amount_out, 30);
+    let amount_in_min: i128 = inverse_swap_in(1_000, 1_000, amount_out, 30).unwrap();
     assert_eq!(amount_in_min, 112);
     let under_in: i128 = amount_in_min - 1; // 111
 
@@ -256,7 +260,7 @@ fn doc_test_fee_zero_and_max() {
         let amount_out: i128 = 100;
 
         client.flash_swap_a_for_b(&caller, &amount_out, &Bytes::new(&env));
-        let amount_in = inverse_swap_in(1_000, 1_000, amount_out, 0);
+        let amount_in = inverse_swap_in(1_000, 1_000, amount_out, 0).unwrap();
         client.repay_flash_swap(&caller, &amount_in);
 
         let (ra, rb) = client.get_reserves();
@@ -278,7 +282,7 @@ fn doc_test_fee_zero_and_max() {
         let amount_out: i128 = 50;
 
         client.flash_swap_a_for_b(&caller, &amount_out, &Bytes::new(&env));
-        let amount_in = inverse_swap_in(1_000, 1_000, amount_out, 9_999);
+        let amount_in = inverse_swap_in(1_000, 1_000, amount_out, 9_999).unwrap();
         client.repay_flash_swap(&caller, &amount_in);
 
         let (ra, rb) = client.get_reserves();

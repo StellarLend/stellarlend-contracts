@@ -48,8 +48,6 @@ mod fee_accrual_overflow_test;
 #[cfg(test)]
 mod fee_accrual_test;
 #[cfg(test)]
-mod init_once_test;
-#[cfg(test)]
 mod flash_swap_atomicity_test;
 #[cfg(test)]
 mod flash_swap_caller_binding_test;
@@ -57,6 +55,8 @@ mod flash_swap_caller_binding_test;
 mod flash_swap_protocol_doctest;
 #[cfg(test)]
 mod flash_swap_test;
+#[cfg(test)]
+mod init_once_test;
 #[cfg(test)]
 mod inverse_swap_doc_example_test;
 #[cfg(test)]
@@ -73,10 +73,8 @@ mod stored_fee_test;
 mod ttl_test;
 
 use soroban_sdk::token::Client as TokenClient;
+use soroban_sdk::{contract, contracterror, contractimpl, contracttype, Address, Bytes, Env, Vec};
 use stellar_lend_common::ttl;
-use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, Address, Bytes, Env, Vec,
-};
 
 use crate::liquidity_math::{
     calculate_burn_amounts, calculate_mint_shares, quote_optimal_amounts, LiquidityMathError,
@@ -539,8 +537,14 @@ impl AmmContract {
             let lp_key = LpBalanceKey::User(admin);
             ttl::set_persistent(&env, &lp_key, &shares);
 
-            let current_locked: i128 = env.storage().persistent().get(&LpBalanceKey::Locked).unwrap_or(0);
-            let new_locked = current_locked.checked_add(locked).ok_or(AmmPoolError::Overflow)?;
+            let current_locked: i128 = env
+                .storage()
+                .persistent()
+                .get(&LpBalanceKey::Locked)
+                .unwrap_or(0);
+            let new_locked = current_locked
+                .checked_add(locked)
+                .ok_or(AmmPoolError::Overflow)?;
             ttl::set_persistent(&env, &LpBalanceKey::Locked, &new_locked);
         } else {
             ttl::set_persistent(&env, &KEY_RES_A, &0_i128);
@@ -888,9 +892,17 @@ impl AmmContract {
 
         // Record locked liquidity to ensure sum(balances) + locked == total_supply holds.
         if locked > 0 {
-            let current_locked: i128 = env.storage().persistent().get(&LpBalanceKey::Locked).unwrap_or(0);
-            let new_locked = current_locked.checked_add(locked).ok_or(AmmPoolError::Overflow)?;
-            env.storage().persistent().set(&LpBalanceKey::Locked, &new_locked);
+            let current_locked: i128 = env
+                .storage()
+                .persistent()
+                .get(&LpBalanceKey::Locked)
+                .unwrap_or(0);
+            let new_locked = current_locked
+                .checked_add(locked)
+                .ok_or(AmmPoolError::Overflow)?;
+            env.storage()
+                .persistent()
+                .set(&LpBalanceKey::Locked, &new_locked);
         }
 
         Ok((add_a, add_b, shares))
@@ -1253,9 +1265,9 @@ impl AmmContract {
         // trade being priced now is not folded into the interval it just
         // closed.
         Self::update_oracle(env, ra, rb)?;
-        ttl::set_persistent(&env, &KEY_RES_A, &new_ra);
-        ttl::set_persistent(&env, &KEY_RES_B, &new_rb);
-        ttl::set_persistent(&env, &fee_key, &accrued_fee.saturating_add(fee));
+        ttl::set_persistent(env, &KEY_RES_A, &new_ra);
+        ttl::set_persistent(env, &KEY_RES_B, &new_rb);
+        ttl::set_persistent(env, &fee_key, &accrued_fee.saturating_add(fee));
 
         TokenClient::new(env, &token_out).transfer(&pool, trader, &amount_out);
         Ok(amount_out)
@@ -2010,7 +2022,12 @@ fn compute_swap_out(
 ///
 /// See: [FLASH_SWAP_PROTOCOL.md §Minimum Repayment Formula](../FLASH_SWAP_PROTOCOL.md)
 #[cfg(test)]
-pub(crate) fn inverse_swap_in(ra: i128, rb: i128, amount_out: i128, _fee_bps: i128) -> Option<i128> {
+pub(crate) fn inverse_swap_in(
+    ra: i128,
+    rb: i128,
+    amount_out: i128,
+    _fee_bps: i128,
+) -> Option<i128> {
     if amount_out < 0 || amount_out >= rb {
         return None;
     }
@@ -2064,7 +2081,7 @@ mod inline_test {
         let env = Env::default();
         env.mock_all_auths();
         let id = env.register(AmmContract, ());
-        let client = AmmContractClient::new(&env, &id);
+        let _client = AmmContractClient::new(&env, &id);
 
         let token_a = crate::swap_test_util::register_token(&env);
         let token_b = crate::swap_test_util::register_token(&env);
@@ -2081,7 +2098,9 @@ mod inline_test {
                 for &amt in amounts.iter() {
                     let id = env.register(AmmContract, ());
                     let client = AmmContractClient::new(&env, &id);
-                    crate::swap_test_util::bootstrap_pool(&env, &client, &admin, &token_a, &token_b, ra, rb);
+                    crate::swap_test_util::bootstrap_pool(
+                        &env, &client, &admin, &token_a, &token_b, ra, rb,
+                    );
                     // swap using stored fee (default 30 bps)
                     let res = client.try_swap_a_for_b(&trader, &amt, &0);
                     if res == Err(Ok(AmmPoolError::ZeroOutput)) {

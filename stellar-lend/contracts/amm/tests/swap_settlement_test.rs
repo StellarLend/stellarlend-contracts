@@ -75,14 +75,8 @@ fn swap_requires_auth() {
     // Drop every mocked authorization: nobody has signed anything.
     f.env.mock_auths(&[]);
 
-    assert!(f
-        .client
-        .try_swap_a_for_b(&f.trader, &1_000, &0)
-        .is_err());
-    assert!(f
-        .client
-        .try_swap_b_for_a(&f.trader, &1_000, &0)
-        .is_err());
+    assert!(f.client.try_swap_a_for_b(&f.trader, &1_000, &0).is_err());
+    assert!(f.client.try_swap_b_for_a(&f.trader, &1_000, &0).is_err());
     assert_eq!(f.client.get_reserves(), (RESERVE, RESERVE));
 }
 
@@ -127,7 +121,10 @@ fn slippage_bound_enforced() {
     let f = setup(RESERVE, RESERVE);
     let amount_in = 10_000_i128;
     let fee_bps = f.client.get_fee_bps();
-    let quoted = f.client.get_swap_quote(&amount_in, &fee_bps, &true).amount_out;
+    let quoted = f
+        .client
+        .get_swap_quote(&amount_in, &fee_bps, &true)
+        .amount_out;
 
     let reserves = f.client.get_reserves();
     let (t_a, t_b) = (f.bal_a(&f.trader), f.bal_b(&f.trader));
@@ -146,7 +143,10 @@ fn slippage_bound_enforced() {
     assert_eq!((f.bal_a(&f.trader), f.bal_b(&f.trader)), (t_a, t_b));
 
     // Exactly the quoted amount is accepted.
-    assert_eq!(f.client.swap_a_for_b(&f.trader, &amount_in, &quoted), quoted);
+    assert_eq!(
+        f.client.swap_a_for_b(&f.trader, &amount_in, &quoted),
+        quoted
+    );
 }
 
 #[test]
@@ -188,8 +188,12 @@ fn quote_matches_execution() {
     let f = setup(RESERVE, 3 * RESERVE);
     let fee_bps = f.client.get_fee_bps();
 
-    for (amount_in, a_for_b) in [(10_000_i128, true), (7_777, false), (123, true), (50_000, false)]
-    {
+    for (amount_in, a_for_b) in [
+        (10_000_i128, true),
+        (7_777, false),
+        (123, true),
+        (50_000, false),
+    ] {
         let quote = f.client.get_swap_quote(&amount_in, &fee_bps, &a_for_b);
         let out = if a_for_b {
             f.client.swap_a_for_b(&f.trader, &amount_in, &0)

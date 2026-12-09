@@ -57,9 +57,9 @@ fn on_ratio_deposit_pulls_both_desired() {
     let f = setup();
     let (a0, b0) = (f.bal(&f.token_a, &f.lp), f.bal(&f.token_b, &f.lp));
     let supply = f.client.get_total_supply();
-    let (a, b, shares) = f
-        .client
-        .add_liquidity(&f.lp, &100_000, &200_000, &100_000, &200_000, &1, &u64::MAX);
+    let (a, b, shares) =
+        f.client
+            .add_liquidity(&f.lp, &100_000, &200_000, &100_000, &200_000, &1, &u64::MAX);
     assert_eq!((a, b), (100_000, 200_000));
     assert_eq!(shares, 100_000 * supply / 2_000_000);
     assert_eq!(f.bal(&f.token_a, &f.lp), a0 - 100_000);
@@ -188,9 +188,9 @@ fn sandwich_makes_victim_deposit_revert() {
 
     let (a0, b0) = (f.bal(&f.token_a, &f.lp), f.bal(&f.token_b, &f.lp));
     let (ra, rb) = f.client.get_reserves();
-    let res = f.client.try_add_liquidity(
-        &f.lp, &a_des, &b_des, &a_min, &b_min, &0, &u64::MAX,
-    );
+    let res = f
+        .client
+        .try_add_liquidity(&f.lp, &a_des, &b_des, &a_min, &b_min, &0, &u64::MAX);
     assert_eq!(res, Err(Ok(AmmPoolError::SlippageExceeded)));
     // No tokens moved, reserves untouched.
     assert_eq!(f.bal(&f.token_a, &f.lp), a0);

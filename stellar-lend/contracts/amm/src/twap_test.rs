@@ -386,7 +386,15 @@ fn pool_in(env: &Env) -> (AmmContractClient<'static>, Address) {
     let admin = Address::generate(env);
     let token_a = register_token(env);
     let token_b = register_token(env);
-    bootstrap_pool(env, &client, &admin, &token_a, &token_b, 1_000_000_000, 1_000_000_000);
+    bootstrap_pool(
+        env,
+        &client,
+        &admin,
+        &token_a,
+        &token_b,
+        1_000_000_000,
+        1_000_000_000,
+    );
     fund_pool(env, &id, &token_a, &token_b, 1_000_000_000, 1_000_000_000);
     let trader = new_trader(env, &token_a, &token_b);
     let client: AmmContractClient<'static> = unsafe { core::mem::transmute(client) };

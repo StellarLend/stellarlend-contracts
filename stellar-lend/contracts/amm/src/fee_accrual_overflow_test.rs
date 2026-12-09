@@ -260,8 +260,16 @@ fn test_reinit_rejected_on_saturated_fees() {
     assert_eq!(res, Err(Ok(crate::AmmPoolError::AlreadyInitialized)));
 
     let (fee_a, fee_b) = client.get_accrued_fees();
-    assert_eq!(fee_a, i128::MAX, "rejected re-init must leave fee_a unchanged");
-    assert_eq!(fee_b, i128::MAX, "rejected re-init must leave fee_b unchanged");
+    assert_eq!(
+        fee_a,
+        i128::MAX,
+        "rejected re-init must leave fee_a unchanged"
+    );
+    assert_eq!(
+        fee_b,
+        i128::MAX,
+        "rejected re-init must leave fee_b unchanged"
+    );
 }
 
 // ---------------------------------------------------------------------------

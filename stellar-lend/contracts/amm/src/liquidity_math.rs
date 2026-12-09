@@ -288,19 +288,28 @@ mod tests {
 
     #[test]
     fn test_quote_on_ratio() {
-        assert_eq!(quote_optimal_amounts(100, 200, 1_000, 2_000), Ok((100, 200)));
+        assert_eq!(
+            quote_optimal_amounts(100, 200, 1_000, 2_000),
+            Ok((100, 200))
+        );
     }
 
     #[test]
     fn test_quote_excess_b() {
         // b_optimal = 100 * 2 = 200 <= 500 → (100, 200)
-        assert_eq!(quote_optimal_amounts(100, 500, 1_000, 2_000), Ok((100, 200)));
+        assert_eq!(
+            quote_optimal_amounts(100, 500, 1_000, 2_000),
+            Ok((100, 200))
+        );
     }
 
     #[test]
     fn test_quote_excess_a() {
         // b_optimal = 300 * 2 = 600 > 200 → a_optimal = 200 * 1000 / 2000 = 100
-        assert_eq!(quote_optimal_amounts(300, 200, 1_000, 2_000), Ok((100, 200)));
+        assert_eq!(
+            quote_optimal_amounts(300, 200, 1_000, 2_000),
+            Ok((100, 200))
+        );
     }
 
     #[test]

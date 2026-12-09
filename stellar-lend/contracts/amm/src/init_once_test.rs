@@ -67,7 +67,11 @@ fn test_init_pool_double_init_rejected() {
     // Second init_pool by admin fails with AlreadyInitialized
     let res_admin = client.try_init_pool(&admin, &20_000, &20_000, &token_a, &token_b);
     assert_eq!(res_admin, Err(Ok(AmmPoolError::AlreadyInitialized)));
-    assert_eq!(client.get_reserves(), (10_000, 10_000), "reserves unchanged");
+    assert_eq!(
+        client.get_reserves(),
+        (10_000, 10_000),
+        "reserves unchanged"
+    );
 
     // Second init_pool by non-admin fails with AlreadyInitialized
     let res_non_admin = client.try_init_pool(&non_admin, &20_000, &20_000, &token_a, &token_b);
@@ -134,13 +138,18 @@ fn test_bootstrap_via_first_add_liquidity_and_invariants() {
     assert_eq!(client.get_reserves(), (10_000, 40_000));
 
     // Verify invariants
-    assert_pool_invariants(&env, &pool, &token_a, &token_b, &[client.get_lp_balance(&alice)]);
+    assert_pool_invariants(
+        &env,
+        &pool,
+        &token_a,
+        &token_b,
+        &[client.get_lp_balance(&alice)],
+    );
 
     // Bob adds subsequent liquidity
     StellarAssetClient::new(&env, &token_b).mint(&bob, &20_000);
     StellarAssetClient::new(&env, &token_a).mint(&bob, &5_000);
-    let (_, _, bob_shares) =
-        client.add_liquidity(&bob, &5_000, &20_000, &0, &0, &0, &u64::MAX);
+    let (_, _, bob_shares) = client.add_liquidity(&bob, &5_000, &20_000, &0, &0, &0, &u64::MAX);
     assert!(bob_shares > 0);
 
     assert_pool_invariants(
@@ -211,8 +220,7 @@ fn test_rug_pull_regression() {
     assert_eq!(TokenClient::new(&env, &token_b).balance(&pool), 100_000);
 
     // Step 4: User can still redeem their liquidity safely
-    let (out_a, out_b) =
-        client.remove_liquidity(&user, &user_shares, &0, &0, &u64::MAX);
+    let (out_a, out_b) = client.remove_liquidity(&user, &user_shares, &0, &0, &u64::MAX);
     assert!(out_a > 90_000);
     assert!(out_b > 90_000);
 }

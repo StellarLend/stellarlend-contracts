@@ -223,7 +223,7 @@ fn edge_amount_out_one_unit() {
     // Smallest valid amount_out = 1.
     let ra = 1_000_000i128;
     let rb = 1_000_000i128;
-    let amount_in = inverse_swap_in(ra, rb, 1, 30);
+    let amount_in = inverse_swap_in(ra, rb, 1, 30).unwrap();
     assert!(amount_in > 0, "amount_in must be positive for amount_out=1");
 
     // Round-trip: forward swap with amount_in should produce >= 1 unit out.
@@ -240,7 +240,7 @@ fn edge_amount_out_near_reserve_b() {
     let ra = 1_000_000i128;
     let rb = 1_000_000i128;
     let amount_out = rb - 1;
-    let amount_in = inverse_swap_in(ra, rb, amount_out, 30);
+    let amount_in = inverse_swap_in(ra, rb, amount_out, 30).unwrap();
     assert!(amount_in > 0);
 
     // The required input should be very large (near full pool drain).
@@ -255,7 +255,7 @@ fn edge_zero_fee_round_trip() {
     let ra = 10_000i128;
     let rb = 20_000i128;
     let amount_out = 5_000i128;
-    let amount_in = inverse_swap_in(ra, rb, amount_out, 0);
+    let amount_in = inverse_swap_in(ra, rb, amount_out, 0).unwrap();
     assert!(amount_in > 0);
 
     let forward_out = swap_out(ra, rb, amount_in, 0).unwrap();
@@ -271,7 +271,7 @@ fn edge_max_fee_round_trip() {
     let ra = 10_000i128;
     let rb = 20_000i128;
     let amount_out = 1_000i128;
-    let amount_in = inverse_swap_in(ra, rb, amount_out, 9_999);
+    let amount_in = inverse_swap_in(ra, rb, amount_out, 9_999).unwrap();
     assert!(amount_in > 0);
 
     // With extreme fee, the forward swap produces much less than amount_in worth of output.
@@ -286,7 +286,7 @@ fn edge_tiny_reserves_round_trip() {
     let ra = 1i128;
     let rb = 2i128;
     let amount_out = 1i128;
-    let amount_in = inverse_swap_in(ra, rb, amount_out, 30);
+    let amount_in = inverse_swap_in(ra, rb, amount_out, 30).unwrap();
     // ceil(1*1 / (2-1)) = ceil(1/1) = 1
     assert_eq!(amount_in, 1);
 }
@@ -298,7 +298,7 @@ fn edge_k_invariant_satisfied_after_repayment() {
     let rb = 200_000i128;
     let amount_out = 50_000i128;
 
-    let amount_in = inverse_swap_in(ra, rb, amount_out, 30);
+    let amount_in = inverse_swap_in(ra, rb, amount_out, 30).unwrap();
 
     // Post-flash-swap pool state: reserve_b reduced by amount_out.
     let rb_after_debit = rb - amount_out;

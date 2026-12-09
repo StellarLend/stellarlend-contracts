@@ -41,8 +41,12 @@ fn setup_pool(ra: i128, rb: i128) -> (Env, soroban_sdk::Address) {
     let env = Env::default();
     env.mock_all_auths();
     let id = env.register(AmmContract, ());
-    let token_a = env.register_stellar_asset_contract_v2(soroban_sdk::Address::generate(&env)).address();
-    let token_b = env.register_stellar_asset_contract_v2(soroban_sdk::Address::generate(&env)).address();
+    let token_a = env
+        .register_stellar_asset_contract_v2(soroban_sdk::Address::generate(&env))
+        .address();
+    let token_b = env
+        .register_stellar_asset_contract_v2(soroban_sdk::Address::generate(&env))
+        .address();
     let admin = soroban_sdk::Address::generate(&env);
     if ra > 0 {
         soroban_sdk::token::StellarAssetClient::new(&env, &token_a).mint(&admin, &ra);
@@ -111,7 +115,7 @@ fn test_correct_repay_clears_flag_and_k_ok() {
     let amm = AmmContractClient::new(&env, &amm_id);
 
     let amount_out: i128 = 200;
-    let amount_in = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS);
+    let amount_in = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS).unwrap();
 
     let stub_id = env.register(SwapCallbackStub, ());
     let res =
@@ -133,7 +137,7 @@ fn test_under_repay_reverts_k_violation() {
     let amm = AmmContractClient::new(&env, &amm_id);
 
     let amount_out: i128 = 200;
-    let exact_in = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS);
+    let exact_in = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS).unwrap();
     let under_in = exact_in - 1;
 
     let stub_id = env.register(SwapCallbackStub, ());
@@ -158,7 +162,7 @@ fn test_under_repay_reserves_unchanged() {
     let amm = AmmContractClient::new(&env, &amm_id);
 
     let amount_out: i128 = 200;
-    let exact_in = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS);
+    let exact_in = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS).unwrap();
     let under_in = exact_in - 1;
 
     let stub_id = env.register(SwapCallbackStub, ());
@@ -179,7 +183,7 @@ fn test_under_repay_flag_cleared_on_rollback() {
     let amm = AmmContractClient::new(&env, &amm_id);
 
     let amount_out: i128 = 200;
-    let exact_in = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS);
+    let exact_in = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS).unwrap();
 
     let stub_id = env.register(SwapCallbackStub, ());
     let _ = SwapCallbackStubClient::new(&env, &stub_id).try_execute(
