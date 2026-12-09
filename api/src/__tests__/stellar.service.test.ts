@@ -1,4 +1,5 @@
 import { StellarService } from '../services/stellar.service';
+import { ForbiddenError, ValidationError } from '../utils/errors';
 import axios from 'axios';
 import {
   Account,
@@ -379,11 +380,9 @@ describe('StellarService', () => {
       const result = await service.buildDepositTransaction(
         mockAccountData.id,
         undefined,
-        '1000000',
-        VALID_USER_SECRET
-      );
+        '1000000');
 
-      expect(result).toBe('prepared_tx_xdr');
+      expect(result).toEqual({ xdr: 'prepared_tx_xdr', networkPassphrase: expect.any(String) });
     });
 
     it('should throw when deposit transaction building fails', async () => {
@@ -393,7 +392,7 @@ describe('StellarService', () => {
       mockSorobanServer.prepareTransaction.mockRejectedValue(new Error('prepare failed'));
 
       await expect(
-        service.buildDepositTransaction(VALID_USER_ADDRESS, undefined, '1000000', VALID_USER_SECRET)
+        service.buildDepositTransaction(VALID_USER_ADDRESS, undefined, '1000000')
       ).rejects.toThrow('Failed to build deposit transaction');
     });
 
@@ -403,7 +402,7 @@ describe('StellarService', () => {
       });
 
       await expect(
-        service.buildDepositTransaction(VALID_USER_ADDRESS, undefined, 'not-a-number', VALID_USER_SECRET)
+        service.buildDepositTransaction(VALID_USER_ADDRESS, undefined, 'not-a-number')
       ).rejects.toThrow('Failed to build deposit transaction');
     });
 
@@ -413,7 +412,7 @@ describe('StellarService', () => {
       });
 
       await expect(
-        service.buildDepositTransaction(VALID_USER_ADDRESS, undefined, '-1', VALID_USER_SECRET)
+        service.buildDepositTransaction(VALID_USER_ADDRESS, undefined, '-1')
       ).rejects.toThrow('Failed to build deposit transaction');
     });
 
@@ -423,7 +422,7 @@ describe('StellarService', () => {
       });
 
       await expect(
-        service.buildDepositTransaction(VALID_USER_ADDRESS, undefined, '1.5', VALID_USER_SECRET)
+        service.buildDepositTransaction(VALID_USER_ADDRESS, undefined, '1.5')
       ).rejects.toThrow('Failed to build deposit transaction');
     });
 
@@ -435,11 +434,9 @@ describe('StellarService', () => {
       const result = await service.buildDepositTransaction(
         VALID_USER_ADDRESS,
         VALID_ASSET_ADDRESS,
-        '1000000',
-        VALID_USER_SECRET
-      );
+        '1000000');
 
-      expect(result).toBe('prepared_tx_xdr');
+      expect(result).toEqual({ xdr: 'prepared_tx_xdr', networkPassphrase: expect.any(String) });
       expect(Address).toHaveBeenCalledWith(VALID_ASSET_ADDRESS);
     });
 
@@ -448,7 +445,7 @@ describe('StellarService', () => {
         data: { id: VALID_USER_ADDRESS, sequence: '123456789' },
       });
 
-      await service.buildDepositTransaction(VALID_USER_ADDRESS, undefined, '1000000', VALID_USER_SECRET);
+      await service.buildDepositTransaction(VALID_USER_ADDRESS, undefined, '1000000');
 
       expect(xdr.ScVal.scvVoid).toHaveBeenCalled();
     });
@@ -457,13 +454,13 @@ describe('StellarService', () => {
       mockedAxios.get.mockRejectedValue(new Error('Network error'));
 
       await expect(
-        service.buildDepositTransaction(VALID_USER_ADDRESS, undefined, '1000000', VALID_USER_SECRET)
+        service.buildDepositTransaction(VALID_USER_ADDRESS, undefined, '1000000')
       ).rejects.toThrow('Failed to build deposit transaction');
     });
 
     it('should reject a malformed user address before building', async () => {
       await expect(
-        service.buildDepositTransaction('not-an-address', undefined, '1000000', VALID_USER_SECRET)
+        service.buildDepositTransaction('not-an-address', undefined, '1000000')
       ).rejects.toThrow();
       expect(mockedAxios.get).not.toHaveBeenCalled();
     });
@@ -477,14 +474,14 @@ describe('StellarService', () => {
 
     it('should reject a non-positive deposit amount', async () => {
       await expect(
-        service.buildDepositTransaction(VALID_USER_ADDRESS, undefined, '0', VALID_USER_SECRET)
+        service.buildDepositTransaction(VALID_USER_ADDRESS, undefined, '0')
       ).rejects.toThrow();
       expect(mockedAxios.get).not.toHaveBeenCalled();
     });
 
     it('should reject a non-numeric deposit amount', async () => {
       await expect(
-        service.buildDepositTransaction(VALID_USER_ADDRESS, undefined, 'abc', VALID_USER_SECRET)
+        service.buildDepositTransaction(VALID_USER_ADDRESS, undefined, 'abc')
       ).rejects.toThrow();
       expect(mockedAxios.get).not.toHaveBeenCalled();
     });
@@ -494,9 +491,7 @@ describe('StellarService', () => {
         service.buildDepositTransaction(
           VALID_USER_ADDRESS,
           'not-a-contract',
-          '1000000',
-          VALID_USER_SECRET
-        )
+          '1000000')
       ).rejects.toThrow();
       expect(mockedAxios.get).not.toHaveBeenCalled();
     });
@@ -509,11 +504,9 @@ describe('StellarService', () => {
       const result = await service.buildDepositTransaction(
         VALID_USER_ADDRESS,
         VALID_CONTRACT_ID,
-        '1000000',
-        VALID_USER_SECRET
-      );
+        '1000000');
 
-      expect(result).toBe('prepared_tx_xdr');
+      expect(result).toEqual({ xdr: 'prepared_tx_xdr', networkPassphrase: expect.any(String) });
     });
   });
 
@@ -526,11 +519,9 @@ describe('StellarService', () => {
       const result = await service.buildBorrowTransaction(
         VALID_USER_ADDRESS,
         VALID_USER_ADDRESS,
-        '1000000',
-        VALID_USER_SECRET
-      );
+        '1000000');
 
-      expect(result).toBe('prepared_tx_xdr');
+      expect(result).toEqual({ xdr: 'prepared_tx_xdr', networkPassphrase: expect.any(String) });
       expect(mockSorobanServer.prepareTransaction).toHaveBeenCalledWith('mock_transaction');
     });
 
@@ -541,7 +532,7 @@ describe('StellarService', () => {
       mockSorobanServer.prepareTransaction.mockRejectedValue(new Error('prepare failed'));
 
       await expect(
-        service.buildBorrowTransaction(VALID_USER_ADDRESS, undefined, '1000000', VALID_USER_SECRET)
+        service.buildBorrowTransaction(VALID_USER_ADDRESS, undefined, '1000000')
       ).rejects.toThrow('Failed to build borrow transaction');
     });
 
@@ -551,7 +542,7 @@ describe('StellarService', () => {
       });
 
       await expect(
-        service.buildBorrowTransaction(VALID_USER_ADDRESS, undefined, 'abc', VALID_USER_SECRET)
+        service.buildBorrowTransaction(VALID_USER_ADDRESS, undefined, 'abc')
       ).rejects.toThrow('Failed to build borrow transaction');
     });
 
@@ -561,7 +552,7 @@ describe('StellarService', () => {
       });
 
       await expect(
-        service.buildBorrowTransaction(VALID_USER_ADDRESS, undefined, '-1000', VALID_USER_SECRET)
+        service.buildBorrowTransaction(VALID_USER_ADDRESS, undefined, '-1000')
       ).rejects.toThrow('Failed to build borrow transaction');
     });
 
@@ -571,7 +562,7 @@ describe('StellarService', () => {
       });
 
       await expect(
-        service.buildBorrowTransaction(VALID_USER_ADDRESS, undefined, '', VALID_USER_SECRET)
+        service.buildBorrowTransaction(VALID_USER_ADDRESS, undefined, '')
       ).rejects.toThrow('Failed to build borrow transaction');
     });
 
@@ -579,13 +570,13 @@ describe('StellarService', () => {
       mockedAxios.get.mockRejectedValue(new Error('Network error'));
 
       await expect(
-        service.buildBorrowTransaction(VALID_USER_ADDRESS, undefined, '1000000', VALID_USER_SECRET)
+        service.buildBorrowTransaction(VALID_USER_ADDRESS, undefined, '1000000')
       ).rejects.toThrow('Failed to build borrow transaction');
     });
 
     it('should reject a malformed user address before building', async () => {
       await expect(
-        service.buildBorrowTransaction('not-an-address', undefined, '1000000', VALID_USER_SECRET)
+        service.buildBorrowTransaction('not-an-address', undefined, '1000000')
       ).rejects.toThrow();
       expect(mockedAxios.get).not.toHaveBeenCalled();
     });
@@ -599,14 +590,14 @@ describe('StellarService', () => {
 
     it('should reject a non-positive borrow amount', async () => {
       await expect(
-        service.buildBorrowTransaction(VALID_USER_ADDRESS, undefined, '0', VALID_USER_SECRET)
+        service.buildBorrowTransaction(VALID_USER_ADDRESS, undefined, '0')
       ).rejects.toThrow();
       expect(mockedAxios.get).not.toHaveBeenCalled();
     });
 
     it('should reject a non-numeric borrow amount', async () => {
       await expect(
-        service.buildBorrowTransaction(VALID_USER_ADDRESS, undefined, 'abc', VALID_USER_SECRET)
+        service.buildBorrowTransaction(VALID_USER_ADDRESS, undefined, 'abc')
       ).rejects.toThrow();
       expect(mockedAxios.get).not.toHaveBeenCalled();
     });
@@ -616,9 +607,7 @@ describe('StellarService', () => {
         service.buildBorrowTransaction(
           VALID_USER_ADDRESS,
           'not-a-contract',
-          '1000000',
-          VALID_USER_SECRET
-        )
+          '1000000')
       ).rejects.toThrow();
       expect(mockedAxios.get).not.toHaveBeenCalled();
     });
@@ -631,11 +620,9 @@ describe('StellarService', () => {
       const result = await service.buildBorrowTransaction(
         VALID_USER_ADDRESS,
         VALID_CONTRACT_ID,
-        '1000000',
-        VALID_USER_SECRET
-      );
+        '1000000');
 
-      expect(result).toBe('prepared_tx_xdr');
+      expect(result).toEqual({ xdr: 'prepared_tx_xdr', networkPassphrase: expect.any(String) });
     });
   });
 
@@ -648,11 +635,9 @@ describe('StellarService', () => {
       const result = await service.buildRepayTransaction(
         VALID_USER_ADDRESS,
         undefined,
-        '1000000',
-        VALID_USER_SECRET
-      );
+        '1000000');
 
-      expect(result).toBe('prepared_tx_xdr');
+      expect(result).toEqual({ xdr: 'prepared_tx_xdr', networkPassphrase: expect.any(String) });
       expect(mockSorobanServer.prepareTransaction).toHaveBeenCalledWith('mock_transaction');
     });
 
@@ -663,7 +648,7 @@ describe('StellarService', () => {
       mockSorobanServer.prepareTransaction.mockRejectedValue(new Error('prepare failed'));
 
       await expect(
-        service.buildRepayTransaction(VALID_USER_ADDRESS, undefined, '1000000', VALID_USER_SECRET)
+        service.buildRepayTransaction(VALID_USER_ADDRESS, undefined, '1000000')
       ).rejects.toThrow('Failed to build repay transaction');
     });
 
@@ -673,7 +658,7 @@ describe('StellarService', () => {
       });
 
       await expect(
-        service.buildRepayTransaction(VALID_USER_ADDRESS, undefined, '123abc', VALID_USER_SECRET)
+        service.buildRepayTransaction(VALID_USER_ADDRESS, undefined, '123abc')
       ).rejects.toThrow('Failed to build repay transaction');
     });
 
@@ -683,7 +668,7 @@ describe('StellarService', () => {
       });
 
       await expect(
-        service.buildRepayTransaction(VALID_USER_ADDRESS, undefined, '-5', VALID_USER_SECRET)
+        service.buildRepayTransaction(VALID_USER_ADDRESS, undefined, '-5')
       ).rejects.toThrow('Failed to build repay transaction');
     });
 
@@ -691,7 +676,7 @@ describe('StellarService', () => {
       mockedAxios.get.mockRejectedValue(new Error('Network error'));
 
       await expect(
-        service.buildRepayTransaction(VALID_USER_ADDRESS, undefined, '1000000', VALID_USER_SECRET)
+        service.buildRepayTransaction(VALID_USER_ADDRESS, undefined, '1000000')
       ).rejects.toThrow('Failed to build repay transaction');
     });
   });
@@ -705,11 +690,9 @@ describe('StellarService', () => {
       const result = await service.buildWithdrawTransaction(
         VALID_USER_ADDRESS,
         undefined,
-        '1000000',
-        VALID_USER_SECRET
-      );
+        '1000000');
 
-      expect(result).toBe('prepared_tx_xdr');
+      expect(result).toEqual({ xdr: 'prepared_tx_xdr', networkPassphrase: expect.any(String) });
       expect(mockSorobanServer.prepareTransaction).toHaveBeenCalledWith('mock_transaction');
     });
 
@@ -720,7 +703,7 @@ describe('StellarService', () => {
       mockSorobanServer.prepareTransaction.mockRejectedValue(new Error('prepare failed'));
 
       await expect(
-        service.buildWithdrawTransaction(VALID_USER_ADDRESS, undefined, '1000000', VALID_USER_SECRET)
+        service.buildWithdrawTransaction(VALID_USER_ADDRESS, undefined, '1000000')
       ).rejects.toThrow('Failed to build withdraw transaction');
     });
 
@@ -730,7 +713,7 @@ describe('StellarService', () => {
       });
 
       await expect(
-        service.buildWithdrawTransaction(VALID_USER_ADDRESS, undefined, 'abc', VALID_USER_SECRET)
+        service.buildWithdrawTransaction(VALID_USER_ADDRESS, undefined, 'abc')
       ).rejects.toThrow('Failed to build withdraw transaction');
     });
 
@@ -740,7 +723,7 @@ describe('StellarService', () => {
       });
 
       await expect(
-        service.buildWithdrawTransaction(VALID_USER_ADDRESS, undefined, '-1000', VALID_USER_SECRET)
+        service.buildWithdrawTransaction(VALID_USER_ADDRESS, undefined, '-1000')
       ).rejects.toThrow('Failed to build withdraw transaction');
     });
 
@@ -748,8 +731,56 @@ describe('StellarService', () => {
       mockedAxios.get.mockRejectedValue(new Error('Network error'));
 
       await expect(
-        service.buildWithdrawTransaction(VALID_USER_ADDRESS, undefined, '1000000', VALID_USER_SECRET)
+        service.buildWithdrawTransaction(VALID_USER_ADDRESS, undefined, '1000000')
       ).rejects.toThrow('Failed to build withdraw transaction');
+    });
+  });
+
+  describe('submitSignedTransaction', () => {
+    const OTHER_ADDRESS = 'GCEZWKCA5VLDNRLN3RPRJMRZOX3Z6G5CHCGSNFHEYVXM3XOJMDS674JZ';
+
+    it('submits signed XDR when source account matches expectedSourceAddress', async () => {
+      (TransactionBuilder.fromXDR as jest.Mock) = jest.fn().mockReturnValue({
+        source: VALID_USER_ADDRESS,
+      });
+      mockedAxios.post.mockResolvedValue({
+        data: { hash: 'tx_hash_ok', ledger: 12345 },
+      });
+
+      const result = await service.submitSignedTransaction('signed_xdr', VALID_USER_ADDRESS);
+
+      expect(result).toEqual({
+        success: true,
+        transactionHash: 'tx_hash_ok',
+        status: 'success',
+        ledger: 12345,
+      });
+      expect(mockedAxios.post).toHaveBeenCalledWith(
+        expect.stringContaining('/transactions'),
+        { tx: 'signed_xdr' }
+      );
+    });
+
+    it('throws ForbiddenError (403) when source account differs from expectedSourceAddress', async () => {
+      (TransactionBuilder.fromXDR as jest.Mock) = jest.fn().mockReturnValue({
+        source: OTHER_ADDRESS,
+      });
+
+      await expect(
+        service.submitSignedTransaction('signed_xdr', VALID_USER_ADDRESS)
+      ).rejects.toThrow(ForbiddenError);
+      expect(mockedAxios.post).not.toHaveBeenCalled();
+    });
+
+    it('throws ValidationError (400) when XDR cannot be parsed', async () => {
+      (TransactionBuilder.fromXDR as jest.Mock) = jest.fn().mockImplementation(() => {
+        throw new Error('bad xdr');
+      });
+
+      await expect(
+        service.submitSignedTransaction('not_valid_xdr', VALID_USER_ADDRESS)
+      ).rejects.toThrow(ValidationError);
+      expect(mockedAxios.post).not.toHaveBeenCalled();
     });
   });
 
