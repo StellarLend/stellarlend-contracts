@@ -1,4 +1,6 @@
 [default]
+# `exclude` is only accepted together with `workspace`.
+workspace = true
 exclude = [
     "stellarlend-client",
 ]
