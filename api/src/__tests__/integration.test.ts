@@ -138,6 +138,7 @@ describe('API Integration Tests', () => {
       // At least some requests should succeed (before rate limit)
       expect(responses.some(r => r.status === 200 || r.status === 400)).toBe(true);
     });
+  });
 
   describe('Concurrent Requests', () => {
     it('should handle concurrent deposit requests', async () => {

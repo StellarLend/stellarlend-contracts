@@ -6,6 +6,7 @@ import {
   Account,
   BASE_FEE,
   Contract,
+  Keypair,
   xdr,
   Address,
   nativeToScVal,

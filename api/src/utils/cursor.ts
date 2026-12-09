@@ -51,17 +51,17 @@ export function decodeCursor(cursorString: string): Cursor {
 
   let plain: string;
   try {
-    const buf = Buffer.from(cursor, 'base64');
+    const buf = Buffer.from(cursorString, 'base64');
     // Basic validation of base64 characters
-    if (/[^A-Za-z0-9+/=_-]/.test(cursor)) {
+    if (/[^A-Za-z0-9+/=_-]/.test(cursorString)) {
       throw new Error('Invalid base64 characters');
     }
-    decoded = buf.toString('utf-8');
+    plain = buf.toString('utf-8');
   } catch (error) {
     throw new CursorError(`Cursor decode failed: ${(error as Error).message}`);
   }
 
-  const parts = decoded.split(CURSOR_SEPARATOR);
+  const parts = plain.split(CURSOR_SEPARATOR);
   if (parts.length !== 2) {
     throw new CursorError('Invalid cursor format: expected "ledger_sequence:event_index"');
   }

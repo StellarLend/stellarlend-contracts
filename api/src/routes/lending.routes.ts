@@ -21,13 +21,13 @@ const SUPPORTED_HOOK_NAMES = new Set(['indexer']);
 
 router.use('/hooks', verifyHookHmac);
 router.post('/hooks', lendingController.processHook);
-router.post('/hooks/:name', (req, res, next) => {
+router.post('/hooks/:name', (req, res) => {
   if (!SUPPORTED_HOOK_NAMES.has(req.params.name)) {
     res.status(404).json({ error: 'Not Found' });
     return;
   }
 
-  lendingController.processHook(req, res, next);
+  lendingController.processHook(req, res);
 });
 
 router.post('/token', (req, res) => {

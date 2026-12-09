@@ -29,7 +29,7 @@ export const errorHandler = (
   res: Response,
   next: NextFunction
 ): void | Response => {
-  const errorObject =
+  const errorObject: Error & { type?: string } =
     err && typeof err === 'object'
       ? (err as Error & { type?: string })
       : new Error('Internal server error');

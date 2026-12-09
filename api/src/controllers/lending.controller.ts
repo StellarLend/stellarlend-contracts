@@ -329,6 +329,36 @@ export const submit = async (req: AuthRequest, res: Response, next: NextFunction
   }
 };
 
+/**
+ * `GET /api/health` — shallow liveness check of Horizon and Soroban RPC.
+ * Errors propagate to the health router's `safeHandler`.
+ */
+export const healthCheck = async (_req: Request, res: Response): Promise<void> => {
+  const services = await stellarService.healthCheck();
+  const isHealthy = services.horizon && services.sorobanRpc;
+
+  res.status(isHealthy ? 200 : 503).json({
+    status: isHealthy ? 'healthy' : 'unhealthy',
+    timestamp: new Date().toISOString(),
+    services,
+  });
+};
+
+/**
+ * `GET /api/health/healthz` — deep check that pings the lending contract.
+ */
+export const deepHealthCheck = async (_req: Request, res: Response): Promise<void> => {
+  const result = await stellarService.pingContract();
+  const isHealthy = result.rpc && result.contract;
+
+  res.status(isHealthy ? 200 : 503).json({
+    rpc: result.rpc,
+    contract: result.contract,
+    ledger: result.ledger,
+    timestamp: new Date().toISOString(),
+  });
+};
+
 export const processHook = async (_req: Request, res: Response) => {
   return res.status(200).json({ success: true });
 };
