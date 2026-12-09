@@ -82,7 +82,7 @@ pub enum BridgeError {
     /// Contract is already initialized.
     AlreadyInitialized = 34,
     /// An admin has already been configured.
-    AdminAlreadySet = 34,
+    AdminAlreadySet = 35,
 }
 
 /// Identifies the origin of an inbound bridge message.
