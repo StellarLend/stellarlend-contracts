@@ -14,6 +14,8 @@ import type {
     AssetPriceBounds,
 } from '../types/index.js';
 
+import { Keypair } from '@stellar/stellar-sdk';
+
 import { scalePrice } from '../config.js';
 import { logger } from '../utils/logger.js';
 
@@ -26,7 +28,6 @@ export interface ValidatorConfig {
 }
 
 /**
-/**
  * Cached price entry with the source timestamp used for freshness checks.
  */
 interface CachedPrice {
@@ -35,7 +36,6 @@ interface CachedPrice {
     volume24h?: number;
 }
 
-/**
 /**
  * Default validator configuration
  */
@@ -416,9 +416,9 @@ export class PriceValidator {
         }
 
         const scaledFallbackPrice = scalePrice(fallback.price);
-        if (!Number.isSafeInteger(scaledFallbackPrice)) {
+        if (!isRepresentableScaledPrice(scaledFallbackPrice)) {
             logger.warn(`Scaled cached fallback price for ${asset} is not a safe integer`, {
-                scaledFallbackPrice,
+                scaledFallbackPrice: scaledFallbackPrice.toString(),
             });
             return result;
         }
@@ -429,7 +429,7 @@ export class PriceValidator {
             timestamp: fallback.timestamp,
             source: `cached:${raw.source}`,
             confidence: this.calculateFallbackConfidence(fallbackAge, maxFallbackStaleness),
-            volume24h: fallback.volume24h,
+            volume24h: fallback.volume24h !== undefined ? BigInt(Math.trunc(fallback.volume24h)) : undefined,
             signer: raw.signer,
             signature: raw.signature,
         };
@@ -444,55 +444,6 @@ export class PriceValidator {
             price: validatedPrice,
             errors: [],
         };
-
-        // Bypass the pending/cached duplicate checks by temporarily clearing the
-        // cache entry for this asset: the fallback is by definition the cached
-        // value, so comparing it against itself would always fail.
-        const asset = raw.asset.toUpperCase();
-        const savedCached = this.cachedPrices.get(asset);
-        const savedPending = this.pendingPrices.get(asset);
-        this.cachedPrices.delete(asset);
-        this.pendingPrices.delete(asset);
-
-        let fallbackResult: ValidationResult;
-        try {
-            fallbackResult = this.validate(fallbackRaw);
-        } finally {
-            // Restore the original cache/pending state so the fallback path does
-            // not mutate observable state beyond the new pending entry that
-            // validate() may have set.
-            if (savedCached !== undefined) {
-                this.cachedPrices.set(asset, savedCached);
-            }
-            if (savedPending !== undefined) {
-                this.pendingPrices.set(asset, savedPending);
-            }
-        }
-
-        if (!fallbackResult.isValid) {
-            // The cached price failed a non-staleness invariant. Return the
-            // original staleness result so callers see the actual rejection
-            // reason rather than a confusing fallback failure.
-            logger.warn('Price fallback rejected by non-staleness invariant', {
-                asset,
-                fallbackErrors: fallbackResult.errors,
-            });
-            return result;
-        }
-
-        // Restore the original pending entry if one existed, otherwise keep the
-        // fallback pending entry so the caller can commit it.
-        if (savedPending !== undefined) {
-            this.pendingPrices.set(asset, savedPending);
-        }
-
-        logger.info('Using cached price fallback', {
-            asset,
-            fallbackPrice: fallback.price,
-            fallbackTimestamp: fallback.timestamp,
-        });
-
-        return fallbackResult;
     }
 
     /**
@@ -598,6 +549,25 @@ export class PriceValidator {
     }
 
     /**
+     * Normalize the trusted-signer map: drop empty entries and de-duplicate
+     * signer keys. Keys are kept as given (they are matched against
+     * `RawPriceData.source` and the upper-cased asset code).
+     */
+    private normalizeTrustedSigners(input: Record<string, string[]>): Record<string, string[]> {
+        const output: Record<string, string[]> = {};
+        for (const [key, signers] of Object.entries(input)) {
+            if (!Array.isArray(signers)) {
+                continue;
+            }
+            const unique = Array.from(new Set(signers.filter((s) => typeof s === 'string' && s.length > 0)));
+            if (unique.length > 0) {
+                output[key] = unique;
+            }
+        }
+        return output;
+    }
+
+    /**
      * Validate the validator configuration.
      */
     private validateConfig(config: ValidatorConfig): void {
@@ -620,10 +590,6 @@ export class PriceValidator {
         ) {
             throw new Error('maxFallbackStalenessSeconds must be a non-negative finite number');
         }
-
-        // Clamp to a safe [0.1, 1] window so downstream consumers always
-        // receive a meaningful confidence value.
-        return Math.max(0.1, Math.min(1, confidence));
     }
 
     /**
@@ -676,7 +642,6 @@ export class PriceValidator {
             });
             return false;
         }
-        return Math.max(0, Math.min(100, confidence));
     }
 
     /**
@@ -692,30 +657,6 @@ export class PriceValidator {
             raw.timestamp.toString(),
             raw.source ?? '',
         ].join('|');
-    }
-
-    /**
-     * Reset all internal state. Intended for tests and operational
-     * recovery; not for use in normal flows.
-     */
-    reset(): void {
-        this.cachedPrices.clear();
-        this.pendingPrices.clear();
-    }
-
-    /**
-     * Expose the currently pending price for an asset, if any. Useful for
-     * observability and for tests that need to assert on state transitions.
-     */
-    getPendingPrice(asset: string): PendingPrice | undefined {
-        return this.pendingPrices.get(asset.toUpperCase());
-    }
-
-    /**
-     * Expose the currently cached price for an asset, if any.
-     */
-    getCachedPrice(asset: string): CachedPrice | undefined {
-        return this.cachedPrices.get(asset.toUpperCase());
     }
 
     /**
@@ -739,7 +680,7 @@ export class PriceValidator {
             }
         }
 
-        return Math.max(0, min(1, confidence));
+        return Math.max(0, Math.min(1, confidence));
     }
 
     /**
@@ -764,4 +705,16 @@ export class PriceValidator {
         }
         return cached;
     }
+}
+
+/**
+ * Factory for a {@link PriceValidator}.
+ */
+export function createValidator(
+    config: Partial<ValidatorConfig> = {},
+    assetBounds: Record<string, AssetPriceBounds> = {},
+    trustedSigners: Record<string, string[]> = {},
+    signatureDomain?: string,
+): PriceValidator {
+    return new PriceValidator(config, assetBounds, trustedSigners, signatureDomain);
 }

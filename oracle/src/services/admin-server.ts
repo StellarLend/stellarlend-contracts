@@ -190,11 +190,6 @@ export class AdminServer {
                 return;
             }
 
-        const rawBody = await this.readBody(req);
-        if (!rawBody || rawBody.length === 0) {
-            this.sendResponse(res, 400, { error: 'Empty request body' });
-            return;
-        }
             // --- Timestamp check (must come before signature) ---
             const timestampHeader = headers['x-timestamp'];
             if (!timestampHeader || Array.isArray(timestampHeader)) {
@@ -256,53 +251,31 @@ export class AdminServer {
                 return;
             }
 
-        const parseResult = reloadPayloadSchema.safeParse(payload);
-        if (!parseResult.success) {
-            const firstIssue = parseResult.error.issues[0];
-            const path = firstIssue.path.join('.');
-            const errorMessage = path ? `${path}: ${firstIssue.message}` : firstIssue.message;
-            this.sendResponse(res, 400, { error: errorMessage, details: parseResult.error.issues });
-            return;
-        }
-
-        const normalizedBounds: Record<string, { minPrice: number; maxPrice: number }> = {};
-        if (parseResult.data.bounds) {
-            for (const [asset, range] of Object.entries(parseResult.data.bounds)) {
-                normalizedBounds[asset.toUpperCase()] = {
-                    minPrice: range.minPrice,
-                    maxPrice: range.maxPrice,
-                };
-            }
-        }
-
-        try {
-            this.validator.reloadConfig(
-                parseResult.data.validatorConfig ?? {},
-                normalizedBounds
-            );
-            this.sendResponse(res, 200, {
-                status: 'ok',
-                updatedBounds: Object.keys(normalizedBounds),
-            });
-            const body = payload as {
-                validatorConfig?: Partial<ValidatorConfig>;
-                bounds?: Record<string, { minPrice: number; maxPrice: number }>;
-            };
-
-            if (!body.validatorConfig && !body.bounds) {
-                this.sendResponse(res, 400, { error: 'Payload must include validatorConfig or bounds' });
+            const parseResult = reloadPayloadSchema.safeParse(payload);
+            if (!parseResult.success) {
+                const firstIssue = parseResult.error.issues[0];
+                const path = firstIssue.path.join('.');
+                const errorMessage = path ? `${path}: ${firstIssue.message}` : firstIssue.message;
+                this.sendResponse(res, 400, { error: errorMessage, details: parseResult.error.issues });
                 return;
             }
 
-            const bounds = this.normalizeBounds(body.bounds ?? {});
-            if (bounds instanceof Error) {
-                this.sendResponse(res, 400, { error: bounds.message });
-                return;
+            const normalizedBounds: Record<string, { minPrice: number; maxPrice: number }> = {};
+            if (parseResult.data.bounds) {
+                for (const [asset, range] of Object.entries(parseResult.data.bounds)) {
+                    normalizedBounds[asset.toUpperCase()] = {
+                        minPrice: range.minPrice,
+                        maxPrice: range.maxPrice,
+                    };
+                }
             }
 
             try {
-                this.validator.reloadConfig(body.validatorConfig ?? {}, bounds);
-                this.sendResponse(res, 200, { status: 'ok', updatedBounds: Object.keys(bounds) });
+                this.validator.reloadConfig(parseResult.data.validatorConfig ?? {}, normalizedBounds);
+                this.sendResponse(res, 200, {
+                    status: 'ok',
+                    updatedBounds: Object.keys(normalizedBounds),
+                });
             } catch (error) {
                 logger.error('Failed to reload validator config', { error });
                 this.sendResponse(res, 500, { error: 'Unable to reload config' });

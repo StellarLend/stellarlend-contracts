@@ -206,7 +206,7 @@ export class OracleService {
     // Instantiate providers from configuration
     const providers: BasePriceProvider[] = (config.providers || [])
       .filter((p) => p && p.enabled)
-      .map((p) => {
+      .map((p): BasePriceProvider | null => {
         switch (p.name?.toLowerCase()) {
           case "coingecko":
             return createCoinGeckoProvider(p.apiKey);

@@ -233,8 +233,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): OracleServiceC
         adminHost: parsed.ADMIN_HOST,
         adminHmacSecret: parsed.ADMIN_HMAC_SECRET,
         logLevel: parsed.LOG_LEVEL,
-        adminApiPort: parsed.ADMIN_API_PORT,
-        adminHmacSecret: parsed.ADMIN_HMAC_SECRET,
         providers: getProviderConfigs(parsed),
     };
 }

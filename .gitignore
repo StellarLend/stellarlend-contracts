@@ -48,3 +48,7 @@ stellar-lend/contracts/lending/target_check/
 # Generated test coverage
 /oracle/coverage/
 /api/coverage/
+
+# TypeScript build output
+oracle/dist/
+api/dist/
