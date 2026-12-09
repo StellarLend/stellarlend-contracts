@@ -116,7 +116,7 @@ class TestLoadThresholds(unittest.TestCase):
 
 
 class TestThresholdConfig(unittest.TestCase):
-    def test_config_omits_excluded_legacy_crates(self):
+    def test_config_omits_excluded_legacy_crates_and_gates_amm(self):
         config_path = Path(__file__).resolve().parents[1] / "coverage_thresholds.json"
         with config_path.open() as handle:
             thresholds = json.load(handle)
@@ -124,7 +124,8 @@ class TestThresholdConfig(unittest.TestCase):
         self.assertEqual(thresholds["flat_threshold"], 70.0)
         self.assertIn("contracts/vesting/src", thresholds["per_crate"])
         self.assertNotIn("contracts/hello-world/src", thresholds["per_crate"])
-        self.assertNotIn("contracts/amm/src", thresholds["per_crate"])
+        # AMM ships in release builds and is coverage-gated since #2528.
+        self.assertIn("contracts/amm/src", thresholds["per_crate"])
 
     def test_cobertura_report_is_not_committed(self):
         """Generated Cobertura reports must not be tracked in the repository."""
