@@ -92,7 +92,10 @@ fn check_reserve_invariant(env: &Env, asset: &Address, checkpoint: &str) {
     // Compute expected balance from internal accounting
     let expected_balance = match compute_expected_reserve(env, asset) {
         Ok(value) => value,
-        Err(error) => panic!("RESERVE INVARIANT ARITHMETIC ERROR [{}]: {:?}", checkpoint, error),
+        Err(error) => panic!(
+            "RESERVE INVARIANT ARITHMETIC ERROR [{}]: {:?}",
+            checkpoint, error
+        ),
     };
 
     // Assert equality - panic immediately if drift detected
@@ -122,10 +125,7 @@ pub fn sum_cross_asset_collateral(env: &Env, asset: &Address) -> Result<i128, Le
 
     let mut sum = 0i128;
 
-    let borrowers: Option<Vec<Address>> = env
-        .storage()
-        .instance()
-        .get(&DataKey::BorrowerList);
+    let borrowers: Option<Vec<Address>> = env.storage().instance().get(&DataKey::BorrowerList);
     if let Some(borrowers) = borrowers {
         for i in 0..borrowers.len() {
             let user = borrowers.get(i).ok_or(LendingError::Overflow)?;

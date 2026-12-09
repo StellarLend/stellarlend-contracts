@@ -213,9 +213,7 @@ fn test_expected_reserve_two_assets() {
         env.storage()
             .persistent()
             .set(&DataKey::TotalDeposits, &1_000i128);
-        env.storage()
-            .persistent()
-            .set(&DataKey::BadDebt, &100i128);
+        env.storage().persistent().set(&DataKey::BadDebt, &100i128);
         env.storage()
             .persistent()
             .set(&DataKey::TotalCollateralAsset(asset_a.clone()), &250i128);

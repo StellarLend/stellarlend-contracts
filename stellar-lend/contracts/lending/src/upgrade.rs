@@ -346,7 +346,8 @@ pub fn upgrade_init(
         return Err(LendingError::InvalidUpgradeConfig);
     }
 
-    let admin = crate::LendingContract::get_admin(env.clone()).ok_or(LendingError::NotInitialized)?;
+    let admin =
+        crate::LendingContract::get_admin(env.clone()).ok_or(LendingError::NotInitialized)?;
     let mut approvers = Vec::new(env);
     approvers.push_back(admin.clone());
 

@@ -24,7 +24,10 @@ fn initialize_requires_caller_authorization() {
     let admin = Address::generate(&env);
 
     let result = client.try_initialize(&admin);
-    assert!(result.is_err(), "initialize must require admin authorization");
+    assert!(
+        result.is_err(),
+        "initialize must require admin authorization"
+    );
     assert_eq!(client.get_admin(), None);
 }
 
@@ -69,9 +72,7 @@ fn receive_rejects_before_initialize_without_mutation() {
         result
     );
 
-    assert!(!env.as_contract(&id, || {
-        env.storage().instance().has(&DataKey::Admin)
-    }));
+    assert!(!env.as_contract(&id, || { env.storage().instance().has(&DataKey::Admin) }));
 }
 
 #[test]

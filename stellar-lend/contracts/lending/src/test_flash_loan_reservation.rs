@@ -64,9 +64,7 @@ impl ReservationCheckingReceiver {
             .unwrap();
 
         // Observe the active reservation while inside the callback.
-        let observed = env.as_contract(&lending_contract, || {
-            get_flash_loan_reserved(&env, &asset)
-        });
+        let observed = env.as_contract(&lending_contract, || get_flash_loan_reserved(&env, &asset));
         env.storage()
             .instance()
             .set(&Symbol::new(&env, "observed_reserved"), &observed);
@@ -74,7 +72,11 @@ impl ReservationCheckingReceiver {
         // Repay principal + fee via token transfer.
         let token = TokenClient::new(&env, &asset);
         let repay_amount = amount.checked_add(fee).expect("repay overflow");
-        token.transfer(&env.current_contract_address(), &lending_contract, &repay_amount);
+        token.transfer(
+            &env.current_contract_address(),
+            &lending_contract,
+            &repay_amount,
+        );
     }
 }
 

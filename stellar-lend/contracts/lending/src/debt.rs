@@ -319,7 +319,8 @@ pub fn accrue_index(current_index: i128, elapsed: u64, rate_bps: i128) -> i128 {
         let step2 = step1.checked_mul(elapsed as i128)?;
         let denominator = secs_per_year.checked_mul(bps_denom)?;
         step2.checked_div(denominator)
-    })().unwrap_or(0);
+    })()
+    .unwrap_or(0);
 
     let new_index = current_index.checked_add(delta).unwrap_or(current_index);
 

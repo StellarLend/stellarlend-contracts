@@ -744,7 +744,9 @@ pub fn deposit_collateral_asset_internal(
     user.require_auth();
 
     let total_col = load_total_collateral_asset(env, asset);
-    let new_total_col = total_col.checked_add(amount).ok_or(LendingError::Overflow)?;
+    let new_total_col = total_col
+        .checked_add(amount)
+        .ok_or(LendingError::Overflow)?;
     if params.supply_cap > 0 && new_total_col > params.supply_cap {
         return Err(LendingError::SupplyCapExceeded);
     }
@@ -768,7 +770,7 @@ pub fn deposit_collateral_asset_internal(
         &DataKey::TotalCollateralAsset(asset.clone()),
         &new_total_supplied,
     );
-    crate::ttl::bump_global(&env, &DataKey::TotalCollateralAsset(asset.clone()));
+    crate::ttl::bump_global(env, &DataKey::TotalCollateralAsset(asset.clone()));
 
     debug_assert_eq!(new_total_supplied, new_total_col);
     extend_collateral_asset_ttl(env, user, asset);
@@ -853,7 +855,7 @@ pub fn withdraw_asset_internal(
         &DataKey::TotalCollateralAsset(asset.clone()),
         &new_total_supplied,
     );
-    crate::ttl::bump_global(&env, &DataKey::TotalCollateralAsset(asset.clone()));
+    crate::ttl::bump_global(env, &DataKey::TotalCollateralAsset(asset.clone()));
 
     extend_collateral_asset_ttl(env, user, asset);
 
@@ -1016,7 +1018,7 @@ pub fn borrow_asset_internal(
     env.storage()
         .persistent()
         .set(&DataKey::TotalDebtAsset(asset.clone()), &new_total_debt);
-    crate::ttl::bump_global(&env, &DataKey::TotalDebtAsset(asset.clone()));
+    crate::ttl::bump_global(env, &DataKey::TotalDebtAsset(asset.clone()));
 
     extend_debt_asset_ttl(env, user, asset);
 
@@ -1169,7 +1171,7 @@ pub fn repay_asset_internal(
         &DataKey::TotalDebtAsset(asset.clone()),
         &new_total_debt_asset,
     );
-    crate::ttl::bump_global(&env, &DataKey::TotalDebtAsset(asset.clone()));
+    crate::ttl::bump_global(env, &DataKey::TotalDebtAsset(asset.clone()));
 
     extend_debt_asset_ttl(env, user, asset);
 
@@ -1179,6 +1181,7 @@ pub fn repay_asset_internal(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::DEFAULT_ORACLE_MAX_AGE_SECS;
     use soroban_sdk::testutils::{Address as _, Ledger as _};
 
     /// Register a contract to host the storage frame.
@@ -1198,7 +1201,7 @@ mod tests {
                 &DataKey::OraclePrice(asset.clone()),
                 &PriceRecord { price, timestamp },
             );
-            crate::ttl::bump_global(&env, &DataKey::OraclePrice(asset.clone()));
+            crate::ttl::bump_global(env, &DataKey::OraclePrice(asset.clone()));
         });
     }
 
@@ -1226,7 +1229,7 @@ mod tests {
     fn get_price_for_asset_missing_feed_fails() {
         let (env, id) = setup();
         let asset = Address::generate(&env);
-        let contract_id = env.register(crate::LendingContract, ());
+        let _contract_id = env.register(crate::LendingContract, ());
 
         assert!(matches!(
             price_of(&env, &id, &asset),

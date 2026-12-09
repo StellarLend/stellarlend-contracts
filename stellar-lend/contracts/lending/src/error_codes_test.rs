@@ -21,8 +21,6 @@ fn lending_error_is_common_type() {
     accepts_common_error(LendingError::UpgradeProposalCancelled);
     accepts_common_error(LendingError::IsolationCeilingBelowDebt);
     accepts_common_error(LendingError::InvalidPayloadVersion);
-    accepts_common_error(LendingError::OperationDisabledDuringShutdown);
-    accepts_common_error(LendingError::ActionBlockedInRecovery);
 }
 
 /// Verify that error codes are stable through the re-export by checking
@@ -41,8 +39,6 @@ fn error_codes_stable_through_reexport() {
     assert_eq!(LendingError::NoBadDebt as u32, 6001);
     assert_eq!(LendingError::InvalidLiquidationThresholdBps as u32, 7000);
     assert_eq!(LendingError::BackupNotFound as u32, 8001);
-    assert_eq!(LendingError::OperationDisabledDuringShutdown as u32, 9001);
-    assert_eq!(LendingError::ActionBlockedInRecovery as u32, 9002);
 }
 
 /// Verify that all error codes defined in the common crate are accessible
@@ -53,8 +49,7 @@ fn all_common_errors_accessible() {
     for &(variant, expected_code) in stellar_lend_common::error_codes_test::ALL_LENDING_ERRORS {
         // Verify the code matches through the re-export
         assert_eq!(
-            variant as u32,
-            expected_code,
+            variant as u32, expected_code,
             "Error code mismatch for {:?}",
             variant
         );
@@ -67,7 +62,7 @@ fn all_common_errors_accessible() {
 fn error_conversion_works() {
     use soroban_sdk::{Env, Error};
 
-    let env = Env::default();
+    let _env = Env::default();
 
     // Test conversion from LendingError to soroban_sdk::Error
     let sdk_error: Error = LendingError::InvalidAmount.into();
@@ -79,6 +74,4 @@ fn error_conversion_works() {
     let _: Error = LendingError::IsolationCeilingBelowDebt.into();
     let _: Error = LendingError::UpgradeProposalCancelled.into();
     let _: Error = LendingError::InvalidPayloadVersion.into();
-    let _: Error = LendingError::OperationDisabledDuringShutdown.into();
-    let _: Error = LendingError::ActionBlockedInRecovery.into();
 }

@@ -68,7 +68,14 @@ fn set_price(env: &Env, id: &Address, asset: &Address, price: i128) {
 }
 
 /// Configure `asset` with an explicit `decimals` value.
-fn configure(env: &Env, id: &Address, client: &LendingContractClient, admin: &Address, asset: &Address, decimals: u32) {
+fn configure(
+    env: &Env,
+    id: &Address,
+    client: &LendingContractClient,
+    admin: &Address,
+    asset: &Address,
+    decimals: u32,
+) {
     client.set_asset_params_v2(
         admin,
         asset,
@@ -214,10 +221,7 @@ fn overflow_fails_closed() {
     );
 
     // 10^decimals overflows i128 above 38 decimals.
-    assert_eq!(
-        value_in_base(1, ONE_USD, 39),
-        Err(LendingError::Overflow)
-    );
+    assert_eq!(value_in_base(1, ONE_USD, 39), Err(LendingError::Overflow));
 
     // Overflow inside the multiply is reported, not silently truncated.
     assert_eq!(

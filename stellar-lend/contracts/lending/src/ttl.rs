@@ -39,7 +39,9 @@ pub fn bump_global(env: &Env, key: &DataKey) {
     if env.storage().persistent().has(key) {
         let extend_to = env.storage().max_ttl().min(GLOBAL_BUMP_AMOUNT);
         let threshold = GLOBAL_BUMP_THRESHOLD.min(extend_to / 2);
-        env.storage().persistent().extend_ttl(key, threshold, extend_to);
+        env.storage()
+            .persistent()
+            .extend_ttl(key, threshold, extend_to);
     }
 }
 
