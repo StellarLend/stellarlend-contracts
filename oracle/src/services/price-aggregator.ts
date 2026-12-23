@@ -12,7 +12,7 @@ import type {
 } from '../types/index.js';
 import { BasePriceProvider } from '../providers/base-provider.js';
 import { PriceValidator } from './price-validator.js';
-import { PriceCache } from './cache.js';
+import type { PriceCacheLike } from './cache.js';
 import { scalePrice, MAD_Z_SCORE_THRESHOLD } from '../config.js';
 import { logger } from '../utils/logger.js';
 
@@ -53,7 +53,7 @@ const DEFAULT_CONFIG: Required<AggregatorConfig> = {
 export class PriceAggregator {
     private providers: BasePriceProvider[];
     private validator: PriceValidator;
-    private cache: PriceCache;
+    private cache: PriceCacheLike;
     private config: AggregatorConfig;
     private cacheTimestamps: Map<string, number> = new Map();
     private pendingRequests: Map<string, Promise<AggregatedPrice | null>> = new Map();
@@ -61,7 +61,7 @@ export class PriceAggregator {
     constructor(
         providers: BasePriceProvider[],
         validator: PriceValidator,
-        cache: PriceCache,
+        cache: PriceCacheLike,
         config: Partial<AggregatorConfig> = {},
     ) {
         this.providers = providers
@@ -425,7 +425,7 @@ export class PriceAggregator {
 export function createAggregator(
     providers: BasePriceProvider[],
     validator: PriceValidator,
-    cache: PriceCache,
+    cache: PriceCacheLike,
     config?: Partial<AggregatorConfig>,
 ): PriceAggregator {
     return new PriceAggregator(providers, validator, cache, config);

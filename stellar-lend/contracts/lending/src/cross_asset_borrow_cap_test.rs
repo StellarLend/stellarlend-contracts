@@ -118,13 +118,16 @@ fn test_repay_then_reborrow_under_cap() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
 fn test_cap_considers_accrual() {
     let (env, client, id, admin, user) = setup();
-    // Pin the ledger to a known timestamp so accrual is deterministic.
+    // Pin both timestamp and sequence so accrual is independent of default ledger state.
     const T0: u64 = 1_700_000_000;
+    const T0_SEQUENCE: u32 = 1_000;
     const ELAPSED: u64 = 31_536_000; // exactly one year
-    env.ledger().with_mut(|l| l.timestamp = T0);
+    env.ledger().with_mut(|l| {
+        l.timestamp = T0;
+        l.sequence_number = T0_SEQUENCE;
+    });
 
     let asset = env.register(MockAsset, ());
     set_price(&env, &id, &asset, 10_000_000);
@@ -142,20 +145,34 @@ fn test_cap_considers_accrual() {
     client.deposit_collateral_asset(&user, &asset, &10_000i128);
     let borrowed = client.borrow_asset(&user, &asset, &principal);
     assert_eq!(borrowed, principal);
-
-    // Without any accrual, borrowing exactly `cap - principal` must succeed.
-    let headroom = cap - principal;
-    let res = client.try_borrow_asset(&user, &asset, &headroom);
-    assert!(
-        res.is_ok(),
-        "borrow of cap - principal should succeed pre-accrual"
-    );
+    assert_eq!(client.get_asset_debt_view(&user, &asset), principal);
 
     // Advance a fixed amount of time so interest accrues on the outstanding debt.
-    env.ledger().with_mut(|l| l.timestamp = T0 + ELAPSED);
+    env.ledger().with_mut(|l| {
+        l.timestamp = T0 + ELAPSED;
+        l.sequence_number = T0_SEQUENCE + 1;
+    });
+    // Refresh the oracle record at the new time so the borrow reaches the cap
+    // check instead of failing with a stale-price error.
+    set_price(&env, &id, &asset, 10_000_000);
 
-    // Any further borrow now pushes accrued debt over the cap and must be rejected
-    // with the cap error (not a health-factor error, since collateral is ample).
-    let res = client.try_borrow_asset(&user, &asset, &headroom);
-    assert!(matches!(res, Err(Ok(LendingError::BorrowCapExceeded))));
+    // Read the expected accrued debt from the contract view, not a hard-coded value.
+    let accrued_debt = client.get_asset_debt_view(&user, &asset);
+    assert!(
+        accrued_debt > principal,
+        "interest should have accrued: {accrued_debt} <= {principal}"
+    );
+    assert!(
+        accrued_debt < cap,
+        "fixture requires accrued debt below cap, got {accrued_debt}"
+    );
+
+    // A borrow that pushes accrued debt past the cap must be rejected with the cap
+    // error (collateral is ample, so no LTV or health-factor error applies).
+    let over_cap_borrow = cap - accrued_debt + 1;
+    let res = client.try_borrow_asset(&user, &asset, &over_cap_borrow);
+    assert!(
+        matches!(res, Err(Ok(LendingError::BorrowCapExceeded))),
+        "expected BorrowCapExceeded for borrow {over_cap_borrow} on accrued debt {accrued_debt}"
+    );
 }
