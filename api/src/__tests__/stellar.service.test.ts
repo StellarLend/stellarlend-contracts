@@ -27,6 +27,8 @@ describe('StellarService', () => {
   let mockSorobanServer: {
     getHealth: jest.Mock;
     prepareTransaction: jest.Mock;
+    sendTransaction: jest.Mock;
+    getTransaction: jest.Mock;
   };
 
   beforeEach(() => {
@@ -37,6 +39,15 @@ describe('StellarService', () => {
       prepareTransaction: jest.fn().mockResolvedValue({
         sign: jest.fn(),
         toXDR: jest.fn().mockReturnValue('prepared_tx_xdr'),
+      }),
+      sendTransaction: jest.fn().mockResolvedValue({
+        status: 'PENDING',
+        hash: 'tx_hash_ok',
+        latestLedger: 12345,
+      }),
+      getTransaction: jest.fn().mockResolvedValue({
+        status: 'SUCCESS',
+        ledger: 12345,
       }),
     };
 
@@ -440,14 +451,14 @@ describe('StellarService', () => {
       expect(Address).toHaveBeenCalledWith(VALID_ASSET_ADDRESS);
     });
 
-    it('uses void scval when asset address is undefined', async () => {
+    it('omits the asset argument when asset address is undefined', async () => {
       mockedAxios.get.mockResolvedValue({
         data: { id: VALID_USER_ADDRESS, sequence: '123456789' },
       });
 
       await service.buildDepositTransaction(VALID_USER_ADDRESS, undefined, '1000000');
 
-      expect(xdr.ScVal.scvVoid).toHaveBeenCalled();
+      expect(xdr.ScVal.scvVoid).not.toHaveBeenCalled();
     });
 
     it('throws when the account lookup fails', async () => {
@@ -740,25 +751,18 @@ describe('StellarService', () => {
     const OTHER_ADDRESS = 'GCEZWKCA5VLDNRLN3RPRJMRZOX3Z6G5CHCGSNFHEYVXM3XOJMDS674JZ';
 
     it('submits signed XDR when source account matches expectedSourceAddress', async () => {
-      (TransactionBuilder.fromXDR as jest.Mock) = jest.fn().mockReturnValue({
-        source: VALID_USER_ADDRESS,
-      });
-      mockedAxios.post.mockResolvedValue({
-        data: { hash: 'tx_hash_ok', ledger: 12345 },
-      });
+      const parsedTx = { source: VALID_USER_ADDRESS };
+      (TransactionBuilder.fromXDR as jest.Mock) = jest.fn().mockReturnValue(parsedTx);
 
       const result = await service.submitSignedTransaction('signed_xdr', VALID_USER_ADDRESS);
 
       expect(result).toEqual({
         success: true,
         transactionHash: 'tx_hash_ok',
-        status: 'success',
-        ledger: 12345,
+        status: 'pending',
       });
-      expect(mockedAxios.post).toHaveBeenCalledWith(
-        expect.stringContaining('/transactions'),
-        { tx: 'signed_xdr' }
-      );
+      expect(mockSorobanServer.sendTransaction).toHaveBeenCalledWith(parsedTx);
+      expect(mockedAxios.post).not.toHaveBeenCalled();
     });
 
     it('throws ForbiddenError (403) when source account differs from expectedSourceAddress', async () => {
@@ -769,7 +773,7 @@ describe('StellarService', () => {
       await expect(
         service.submitSignedTransaction('signed_xdr', VALID_USER_ADDRESS)
       ).rejects.toThrow(ForbiddenError);
-      expect(mockedAxios.post).not.toHaveBeenCalled();
+      expect(mockSorobanServer.sendTransaction).not.toHaveBeenCalled();
     });
 
     it('throws ValidationError (400) when XDR cannot be parsed', async () => {
@@ -780,7 +784,7 @@ describe('StellarService', () => {
       await expect(
         service.submitSignedTransaction('not_valid_xdr', VALID_USER_ADDRESS)
       ).rejects.toThrow(ValidationError);
-      expect(mockedAxios.post).not.toHaveBeenCalled();
+      expect(mockSorobanServer.sendTransaction).not.toHaveBeenCalled();
     });
   });
 

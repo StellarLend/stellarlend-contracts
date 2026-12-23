@@ -1,9 +1,19 @@
 import crypto from 'crypto';
 import request from 'supertest';
 import { z } from 'zod';
-import { validateBody, lendingRequestSchema, submitRequestSchema } from '../middleware/validation';
-import { I128String, StellarAddress } from '../utils/validators';
+import {
+  validateBody,
+  lendingRequestSchema,
+  submitRequestSchema,
+  depositValidation,
+  borrowValidation,
+  repayValidation,
+  withdrawValidation,
+} from '../middleware/validation';
+import { generateToken } from '../middleware/auth';
+import { I128String, PositiveI128String, StellarAddress } from '../utils/validators';
 import { ValidationError } from '../utils/errors';
+import logger from '../utils/logger';
 
 const mockStellarService = {
   buildDepositTransaction: jest.fn(),
@@ -27,6 +37,13 @@ const I128_MAX = '170141183460469231731687303715884105727';
 const I128_MIN = '-170141183460469231731687303715884105728';
 const I128_OVERFLOW = '170141183460469231731687303715884105728';
 const I128_UNDERFLOW = '-170141183460469231731687303715884105729';
+
+// Lending routes authenticate before validating, so every request carries a token.
+const postLending = (path: string, body: object) =>
+  request(app)
+    .post(path)
+    .set('Authorization', `Bearer ${generateToken(VALID_USER_ADDRESS)}`)
+    .send(body);
 
 describe('Validation Middleware', () => {
   beforeEach(() => {
@@ -279,13 +296,13 @@ describe('Validation Middleware', () => {
       validateBody(schema)(req, {} as any, next);
 
       expect(warnSpy).toHaveBeenCalledWith(
-        'Request body validation failed',
+        'Request validation failed',
         expect.objectContaining({
-          method: 'POST',
           path: '/api/lending/deposit',
-          error: expect.stringContaining('userSecret'),
+          field: 'userSecret',
         })
       );
+      expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('shh');
 
       warnSpy.mockRestore();
     });
@@ -305,12 +322,9 @@ describe('Validation Middleware', () => {
 
   describe('Deposit Validation Endpoint (/api/lending/deposit)', () => {
     it('should reject empty userAddress', async () => {
-      const response = await request(app)
-        .post('/api/lending/deposit')
-        .send({
-          amount: '1000000',
-          userSecret: VALID_USER_SECRET,
-        });
+      const response = await postLending('/api/lending/deposit', {
+        amount: '1000000',
+      });
 
       expect(response.status).toBe(400);
       expect(response.body.success).toBe(false);
@@ -319,13 +333,10 @@ describe('Validation Middleware', () => {
     });
 
     it('should reject malformed userAddress before controller execution', async () => {
-      const response = await request(app)
-        .post('/api/lending/deposit')
-        .send({
-          userAddress: 'invalid_address',
-          amount: '1000000',
-          userSecret: VALID_USER_SECRET,
-        });
+      const response = await postLending('/api/lending/deposit', {
+        userAddress: 'invalid_address',
+        amount: '1000000',
+      });
 
       expect(response.status).toBe(400);
       expect(response.body.success).toBe(false);
@@ -333,33 +344,21 @@ describe('Validation Middleware', () => {
       expect(mockStellarService.buildDepositTransaction).not.toHaveBeenCalled();
     });
 
-    it('should accept valid contract address for userAddress', async () => {
-      const response = await request(app)
-        .post('/api/lending/deposit')
-        .send({
-          userAddress: VALID_CONTRACT_ADDRESS,
-          amount: '1000000',
-          userSecret: VALID_USER_SECRET,
-        });
+    it('should accept a contract userAddress in validation but require it to match the token', async () => {
+      const response = await postLending('/api/lending/deposit', {
+        userAddress: VALID_CONTRACT_ADDRESS,
+        amount: '1000000',
+      });
 
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBe('mock transaction failure');
-      expect(mockStellarService.buildDepositTransaction).toHaveBeenCalledWith(
-        VALID_CONTRACT_ADDRESS,
-        undefined,
-        '1000000',
-        VALID_USER_SECRET
-      );
+      expect(response.status).toBe(403);
+      expect(mockStellarService.buildDepositTransaction).not.toHaveBeenCalled();
     });
 
     it('should reject zero amount', async () => {
-      const response = await request(app)
-        .post('/api/lending/deposit')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          amount: '0',
-          userSecret: VALID_USER_SECRET,
-        });
+      const response = await postLending('/api/lending/deposit', {
+        userAddress: VALID_USER_ADDRESS,
+        amount: '0',
+      });
 
       expect(response.status).toBe(400);
       expect(response.body.error).toContain('greater than zero');
@@ -367,26 +366,20 @@ describe('Validation Middleware', () => {
     });
 
     it('should reject negative amount', async () => {
-      const response = await request(app)
-        .post('/api/lending/deposit')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          amount: '-1000',
-          userSecret: VALID_USER_SECRET,
-        });
+      const response = await postLending('/api/lending/deposit', {
+        userAddress: VALID_USER_ADDRESS,
+        amount: '-1000',
+      });
 
       expect(response.status).toBe(400);
       expect(mockStellarService.buildDepositTransaction).not.toHaveBeenCalled();
     });
 
     it('should reject non-integer amount', async () => {
-      const response = await request(app)
-        .post('/api/lending/deposit')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          amount: '1.5',
-          userSecret: VALID_USER_SECRET,
-        });
+      const response = await postLending('/api/lending/deposit', {
+        userAddress: VALID_USER_ADDRESS,
+        amount: '1.5',
+      });
 
       expect(response.status).toBe(400);
       expect(response.body.error).toContain('integer string');
@@ -394,13 +387,10 @@ describe('Validation Middleware', () => {
     });
 
     it('should reject i128 amount overflow', async () => {
-      const response = await request(app)
-        .post('/api/lending/deposit')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          amount: I128_OVERFLOW,
-          userSecret: VALID_USER_SECRET,
-        });
+      const response = await postLending('/api/lending/deposit', {
+        userAddress: VALID_USER_ADDRESS,
+        amount: I128_OVERFLOW,
+      });
 
       expect(response.status).toBe(400);
       expect(response.body.error).toContain('signed 128-bit');
@@ -408,169 +398,129 @@ describe('Validation Middleware', () => {
     });
 
     it('should accept boundary amount equal to 1', async () => {
-      const response = await request(app)
-        .post('/api/lending/deposit')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          amount: '1',
-          userSecret: VALID_USER_SECRET,
-        });
+      const response = await postLending('/api/lending/deposit', {
+        userAddress: VALID_USER_ADDRESS,
+        amount: '1',
+      });
 
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBe('mock transaction failure');
+      expect(response.status).toBe(200);
+      expect(response.body).toBe('mock_deposit_tx');
       expect(mockStellarService.buildDepositTransaction).toHaveBeenCalledWith(
         VALID_USER_ADDRESS,
         undefined,
-        '1',
-        VALID_USER_SECRET
+        '1'
       );
     });
 
     it('should accept boundary amount equal to i128::MAX', async () => {
-      const response = await request(app)
-        .post('/api/lending/deposit')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          amount: I128_MAX,
-          userSecret: VALID_USER_SECRET,
-        });
+      const response = await postLending('/api/lending/deposit', {
+        userAddress: VALID_USER_ADDRESS,
+        amount: I128_MAX,
+      });
 
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBe('mock transaction failure');
+      expect(response.status).toBe(200);
+      expect(response.body).toBe('mock_deposit_tx');
       expect(mockStellarService.buildDepositTransaction).toHaveBeenCalledWith(
         VALID_USER_ADDRESS,
         undefined,
-        I128_MAX,
-        VALID_USER_SECRET
+        I128_MAX
       );
     });
 
-    it('should reject missing userSecret authorization credential', async () => {
+    it('should reject unauthenticated requests', async () => {
       const response = await request(app)
         .post('/api/lending/deposit')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          amount: '1000000',
-        });
+        .send({ userAddress: VALID_USER_ADDRESS, amount: '1000000' });
 
-      expect(response.status).toBe(400);
-      expect(response.body.error).toContain('userSecret');
+      expect(response.status).toBe(401);
       expect(mockStellarService.buildDepositTransaction).not.toHaveBeenCalled();
     });
 
-    it('should reject whitespace-only userSecret', async () => {
-      const response = await request(app)
-        .post('/api/lending/deposit')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          amount: '1000000',
-          userSecret: '    ',
-        });
+    it('should reject a userSecret field without leaking its value', async () => {
+      const response = await postLending('/api/lending/deposit', {
+        userAddress: VALID_USER_ADDRESS,
+        amount: '1000000',
+        userSecret: VALID_USER_SECRET,
+      });
 
       expect(response.status).toBe(400);
-      expect(response.body.error).toContain('User secret is required');
+      expect(response.body.error).toContain('userSecret');
+      expect(JSON.stringify(response.body)).not.toContain(VALID_USER_SECRET);
       expect(mockStellarService.buildDepositTransaction).not.toHaveBeenCalled();
     });
 
     it('should allow valid body with optional assetAddress', async () => {
-      const response = await request(app)
-        .post('/api/lending/deposit')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          assetAddress: VALID_ASSET_ADDRESS,
-          amount: '1000000',
-          userSecret: VALID_USER_SECRET,
-        });
+      const response = await postLending('/api/lending/deposit', {
+        userAddress: VALID_USER_ADDRESS,
+        assetAddress: VALID_ASSET_ADDRESS,
+        amount: '1000000',
+      });
 
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBe('mock transaction failure');
+      expect(response.status).toBe(200);
+      expect(response.body).toBe('mock_deposit_tx');
       expect(mockStellarService.buildDepositTransaction).toHaveBeenCalledWith(
         VALID_USER_ADDRESS,
         VALID_ASSET_ADDRESS,
-        '1000000',
-        VALID_USER_SECRET
+        '1000000'
       );
     });
 
     it('should normalize empty string assetAddress to undefined', async () => {
-      const response = await request(app)
-        .post('/api/lending/deposit')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          assetAddress: '',
-          amount: '1000000',
-          userSecret: VALID_USER_SECRET,
-        });
+      const response = await postLending('/api/lending/deposit', {
+        userAddress: VALID_USER_ADDRESS,
+        assetAddress: '',
+        amount: '1000000',
+      });
 
-      expect(response.status).toBe(400);
+      expect(response.status).toBe(200);
       expect(mockStellarService.buildDepositTransaction).toHaveBeenCalledWith(
         VALID_USER_ADDRESS,
         undefined,
-        '1000000',
-        VALID_USER_SECRET
+        '1000000'
       );
     });
 
-    it('should normalize whitespace-only assetAddress to undefined', async () => {
-      const response = await request(app)
-        .post('/api/lending/deposit')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          assetAddress: '   ',
-          amount: '1000000',
-          userSecret: VALID_USER_SECRET,
-        });
-
-      expect(response.status).toBe(400);
-      expect(mockStellarService.buildDepositTransaction).toHaveBeenCalledWith(
-        VALID_USER_ADDRESS,
-        undefined,
-        '1000000',
-        VALID_USER_SECRET
-      );
-    });
-
-    it('should reject malformed assetAddress when provided', async () => {
-      const response = await request(app)
-        .post('/api/lending/deposit')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          assetAddress: 'invalid_asset_address',
-          amount: '1000000',
-          userSecret: VALID_USER_SECRET,
-        });
+    it('should reject whitespace-only assetAddress', async () => {
+      const response = await postLending('/api/lending/deposit', {
+        userAddress: VALID_USER_ADDRESS,
+        assetAddress: '   ',
+        amount: '1000000',
+      });
 
       expect(response.status).toBe(400);
       expect(response.body.error).toContain('assetAddress');
       expect(mockStellarService.buildDepositTransaction).not.toHaveBeenCalled();
     });
 
-    it('should safely strip unexpected/extraneous fields from payload', async () => {
-      const response = await request(app)
-        .post('/api/lending/deposit')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          amount: '1000000',
-          userSecret: VALID_USER_SECRET,
-          maliciousField: 'attack_payload',
-          __proto__: { polluted: true },
-        });
+    it('should reject malformed assetAddress when provided', async () => {
+      const response = await postLending('/api/lending/deposit', {
+        userAddress: VALID_USER_ADDRESS,
+        assetAddress: 'invalid_asset_address',
+        amount: '1000000',
+      });
 
       expect(response.status).toBe(400);
-      expect(mockStellarService.buildDepositTransaction).toHaveBeenCalledWith(
-        VALID_USER_ADDRESS,
-        undefined,
-        '1000000',
-        VALID_USER_SECRET
-      );
+      expect(response.body.error).toContain('assetAddress');
+      expect(mockStellarService.buildDepositTransaction).not.toHaveBeenCalled();
+    });
+
+    it('should reject unexpected/extraneous fields in payload', async () => {
+      const response = await postLending('/api/lending/deposit', {
+        userAddress: VALID_USER_ADDRESS,
+        amount: '1000000',
+        maliciousField: 'attack_payload',
+      });
+
+      expect(response.status).toBe(400);
+      expect(response.body.error).toContain('maliciousField');
+      expect(JSON.stringify(response.body)).not.toContain('attack_payload');
+      expect(mockStellarService.buildDepositTransaction).not.toHaveBeenCalled();
     });
   });
 
   describe('Borrow Validation Endpoint (/api/lending/borrow)', () => {
     it('should reject empty request body', async () => {
-      const response = await request(app)
-        .post('/api/lending/borrow')
-        .send({});
+      const response = await postLending('/api/lending/borrow', {});
 
       expect(response.status).toBe(400);
       expect(response.body.success).toBe(false);
@@ -578,46 +528,36 @@ describe('Validation Middleware', () => {
     });
 
     it('should validate and forward valid borrow request', async () => {
-      const response = await request(app)
-        .post('/api/lending/borrow')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          assetAddress: VALID_ASSET_ADDRESS,
-          amount: '500000',
-          userSecret: VALID_USER_SECRET,
-        });
+      const response = await postLending('/api/lending/borrow', {
+        userAddress: VALID_USER_ADDRESS,
+        assetAddress: VALID_ASSET_ADDRESS,
+        amount: '500000',
+      });
 
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBe('mock transaction failure');
+      expect(response.status).toBe(200);
+      expect(response.body).toBe('mock_borrow_tx');
       expect(mockStellarService.buildBorrowTransaction).toHaveBeenCalledWith(
         VALID_USER_ADDRESS,
         VALID_ASSET_ADDRESS,
-        '500000',
-        VALID_USER_SECRET
+        '500000'
       );
     });
 
     it('should reject invalid amount in borrow request', async () => {
-      const response = await request(app)
-        .post('/api/lending/borrow')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          amount: '0',
-          userSecret: VALID_USER_SECRET,
-        });
+      const response = await postLending('/api/lending/borrow', {
+        userAddress: VALID_USER_ADDRESS,
+        amount: '0',
+      });
 
       expect(response.status).toBe(400);
       expect(mockStellarService.buildBorrowTransaction).not.toHaveBeenCalled();
     });
 
     it('should reject malformed userAddress before controller execution', async () => {
-      const response = await request(app)
-        .post('/api/lending/borrow')
-        .send({
-          userAddress: 'invalid_address',
-          amount: '1000000',
-          userSecret: VALID_USER_SECRET,
-        });
+      const response = await postLending('/api/lending/borrow', {
+        userAddress: 'invalid_address',
+        amount: '1000000',
+      });
 
       expect(response.status).toBe(400);
       expect(response.body.success).toBe(false);
@@ -626,9 +566,7 @@ describe('Validation Middleware', () => {
 
   describe('Repay Validation Endpoint (/api/lending/repay)', () => {
     it('should reject empty request body', async () => {
-      const response = await request(app)
-        .post('/api/lending/repay')
-        .send({});
+      const response = await postLending('/api/lending/repay', {});
 
       expect(response.status).toBe(400);
       expect(response.body.success).toBe(false);
@@ -636,45 +574,35 @@ describe('Validation Middleware', () => {
     });
 
     it('should validate and forward valid repay request', async () => {
-      const response = await request(app)
-        .post('/api/lending/repay')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          amount: '250000',
-          userSecret: VALID_USER_SECRET,
-        });
+      const response = await postLending('/api/lending/repay', {
+        userAddress: VALID_USER_ADDRESS,
+        amount: '250000',
+      });
 
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBe('mock transaction failure');
+      expect(response.status).toBe(200);
+      expect(response.body).toBe('mock_repay_tx');
       expect(mockStellarService.buildRepayTransaction).toHaveBeenCalledWith(
         VALID_USER_ADDRESS,
         undefined,
-        '250000',
-        VALID_USER_SECRET
+        '250000'
       );
     });
 
     it('should reject invalid userAddress in repay request', async () => {
-      const response = await request(app)
-        .post('/api/lending/repay')
-        .send({
-          userAddress: 'bad_address',
-          amount: '250000',
-          userSecret: VALID_USER_SECRET,
-        });
+      const response = await postLending('/api/lending/repay', {
+        userAddress: 'bad_address',
+        amount: '250000',
+      });
 
       expect(response.status).toBe(400);
       expect(mockStellarService.buildRepayTransaction).not.toHaveBeenCalled();
     });
 
     it('should reject i128 amount overflow', async () => {
-      const response = await request(app)
-        .post('/api/lending/repay')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          amount: I128_OVERFLOW,
-          userSecret: VALID_USER_SECRET,
-        });
+      const response = await postLending('/api/lending/repay', {
+        userAddress: VALID_USER_ADDRESS,
+        amount: I128_OVERFLOW,
+      });
 
       expect(response.status).toBe(400);
     });
@@ -682,9 +610,7 @@ describe('Validation Middleware', () => {
 
   describe('Withdraw Validation Endpoint (/api/lending/withdraw)', () => {
     it('should reject empty request body', async () => {
-      const response = await request(app)
-        .post('/api/lending/withdraw')
-        .send({});
+      const response = await postLending('/api/lending/withdraw', {});
 
       expect(response.status).toBe(400);
       expect(response.body.success).toBe(false);
@@ -692,34 +618,30 @@ describe('Validation Middleware', () => {
     });
 
     it('should validate and forward valid withdraw request', async () => {
-      const response = await request(app)
-        .post('/api/lending/withdraw')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          assetAddress: VALID_ASSET_ADDRESS,
-          amount: '100000',
-          userSecret: VALID_USER_SECRET,
-        });
+      const response = await postLending('/api/lending/withdraw', {
+        userAddress: VALID_USER_ADDRESS,
+        assetAddress: VALID_ASSET_ADDRESS,
+        amount: '100000',
+      });
 
-      expect(response.status).toBe(400);
-      expect(response.body.error).toBe('mock transaction failure');
+      expect(response.status).toBe(200);
+      expect(response.body).toBe('mock_withdraw_tx');
       expect(mockStellarService.buildWithdrawTransaction).toHaveBeenCalledWith(
         VALID_USER_ADDRESS,
         VALID_ASSET_ADDRESS,
-        '100000',
-        VALID_USER_SECRET
+        '100000'
       );
     });
 
-    it('should reject missing userSecret in withdraw request', async () => {
-      const response = await request(app)
-        .post('/api/lending/withdraw')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          amount: '100000',
-        });
+    it('should reject a userSecret field in withdraw request', async () => {
+      const response = await postLending('/api/lending/withdraw', {
+        userAddress: VALID_USER_ADDRESS,
+        amount: '100000',
+        userSecret: VALID_USER_SECRET,
+      });
 
       expect(response.status).toBe(400);
+      expect(response.body.error).toContain('userSecret');
       expect(mockStellarService.buildWithdrawTransaction).not.toHaveBeenCalled();
     });
   });
@@ -729,14 +651,11 @@ describe('Validation Middleware', () => {
       const invalidPayload = {
         userAddress: 'invalid_address',
         amount: '-10',
-        userSecret: '',
       };
 
       const responses = await Promise.all(
         Array.from({ length: 5 }, () =>
-          request(app)
-            .post('/api/lending/deposit')
-            .send(invalidPayload)
+          postLending('/api/lending/deposit', invalidPayload)
         )
       );
 
@@ -755,20 +674,17 @@ describe('Validation Middleware', () => {
       const validPayload = {
         userAddress: VALID_USER_ADDRESS,
         amount: '1000000',
-        userSecret: VALID_USER_SECRET,
       };
 
       const responses = await Promise.all(
         Array.from({ length: 5 }, () =>
-          request(app)
-            .post('/api/lending/deposit')
-            .send(validPayload)
+          postLending('/api/lending/deposit', validPayload)
         )
       );
 
       for (const res of responses) {
-        expect(res.status).toBe(400); // Fails in controller mock, but passed validation
-        expect(res.body.error).toBe('mock transaction failure');
+        expect(res.status).toBe(200);
+        expect(res.body).toBe('mock_deposit_tx');
       }
       expect(mockStellarService.buildDepositTransaction).toHaveBeenCalledTimes(5);
     });
@@ -777,19 +693,15 @@ describe('Validation Middleware', () => {
       const validPayload = {
         userAddress: VALID_USER_ADDRESS,
         amount: '1000000',
-        userSecret: VALID_USER_SECRET,
       };
       const invalidPayload = {
         userAddress: 'bad_address',
         amount: '0',
-        userSecret: '   ',
       };
 
       const requests = Array.from({ length: 20 }, (_, idx) => {
         const isValid = idx % 2 === 0;
-        return request(app)
-          .post('/api/lending/deposit')
-          .send(isValid ? validPayload : invalidPayload)
+        return postLending('/api/lending/deposit', isValid ? validPayload : invalidPayload)
           .then(res => ({ idx, isValid, status: res.status, body: res.body }));
       });
 
@@ -797,7 +709,8 @@ describe('Validation Middleware', () => {
 
       for (const r of results) {
         if (r.isValid) {
-          expect(r.body.error).toBe('mock transaction failure');
+          expect(r.status).toBe(200);
+          expect(r.body).toBe('mock_deposit_tx');
         } else {
           expect(r.status).toBe(400);
           expect(r.body.error).toContain('userAddress');
@@ -837,13 +750,10 @@ describe('Validation Middleware', () => {
     });
 
     it('should reject zero amount', async () => {
-      const response = await request(app)
-        .post('/api/lending/withdraw')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          amount: '0',
-          userSecret: VALID_USER_SECRET,
-        });
+      const response = await postLending('/api/lending/withdraw', {
+        userAddress: VALID_USER_ADDRESS,
+        amount: '0',
+      });
 
       expect(response.status).toBe(400);
     });
@@ -851,13 +761,11 @@ describe('Validation Middleware', () => {
 
   describe('Authorization credential and normalization regressions', () => {
     it('rejects a non-string userSecret credential without leaking its value', async () => {
-      const response = await request(app)
-        .post('/api/lending/deposit')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          amount: '1000000',
-          userSecret: 123456789,
-        });
+      const response = await postLending('/api/lending/deposit', {
+        userAddress: VALID_USER_ADDRESS,
+        amount: '1000000',
+        userSecret: 123456789,
+      });
 
       expect(response.status).toBe(400);
       expect(response.body.error).toContain('userSecret');
@@ -866,59 +774,30 @@ describe('Validation Middleware', () => {
       expect(mockStellarService.buildDepositTransaction).not.toHaveBeenCalled();
     });
 
-    it('trims surrounding whitespace from the userSecret credential before forwarding', async () => {
-      const response = await request(app)
-        .post('/api/lending/deposit')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          amount: '1000000',
-          userSecret: `  ${VALID_USER_SECRET}  `,
-        });
-
-      expect(response.status).toBe(400);
-      expect(mockStellarService.buildDepositTransaction).toHaveBeenCalledWith(
-        VALID_USER_ADDRESS,
-        undefined,
-        '1000000',
-        VALID_USER_SECRET
-      );
-    });
-
     it('trims surrounding whitespace from userAddress and amount before forwarding', async () => {
-      const response = await request(app)
-        .post('/api/lending/deposit')
-        .send({
-          userAddress: `  ${VALID_USER_ADDRESS}  `,
-          amount: ' 1000000 ',
-          userSecret: VALID_USER_SECRET,
-        });
+      const response = await postLending('/api/lending/deposit', {
+        userAddress: `  ${VALID_USER_ADDRESS}  `,
+        amount: ' 1000000 ',
+      });
 
-      expect(response.status).toBe(400);
+      expect(response.status).toBe(200);
       expect(mockStellarService.buildDepositTransaction).toHaveBeenCalledWith(
         VALID_USER_ADDRESS,
         undefined,
-        '1000000',
-        VALID_USER_SECRET
+        '1000000'
       );
     });
 
-    it('normalizes a null assetAddress to undefined', async () => {
-      const response = await request(app)
-        .post('/api/lending/deposit')
-        .send({
-          userAddress: VALID_USER_ADDRESS,
-          assetAddress: null,
-          amount: '1000000',
-          userSecret: VALID_USER_SECRET,
-        });
+    it('rejects a null assetAddress', async () => {
+      const response = await postLending('/api/lending/deposit', {
+        userAddress: VALID_USER_ADDRESS,
+        assetAddress: null,
+        amount: '1000000',
+      });
 
       expect(response.status).toBe(400);
-      expect(mockStellarService.buildDepositTransaction).toHaveBeenCalledWith(
-        VALID_USER_ADDRESS,
-        undefined,
-        '1000000',
-        VALID_USER_SECRET
-      );
+      expect(response.body.error).toContain('assetAddress');
+      expect(mockStellarService.buildDepositTransaction).not.toHaveBeenCalled();
     });
   });
 });

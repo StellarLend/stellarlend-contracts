@@ -80,6 +80,10 @@ Every current `DataKey` variant appears exactly once in this table.
 | `UtilizationHistory` | `persistent()` | Ring-buffered utilization samples | Extended via `ttl::bump_global` on sample record and by keeper `bump_ttl()`. |
 | `CloseFactorBps` | `instance()` | Governing close-factor cap in basis points | Instance lifetime. |
 | `LiquidationIncentiveBps` | `instance()` | Governing liquidation incentive in basis points | Instance lifetime. |
+| `BorrowIndex` | `instance()` | `i128` global cumulative borrow (interest) index, scaled by `INDEX_SCALE` | Instance lifetime; seeded by `initialize`, advanced by `touch_borrow_index`, extended on every entrypoint mutation. |
+| `LastIndexUpdate` | `instance()` | `u64` timestamp of the last global borrow-index update | Instance lifetime (extended on every entrypoint mutation). |
+| `BorrowIndexAsset(Address)` | `instance()` | `i128` per-asset cumulative borrow index for cross-asset debt | Instance lifetime; seeded from `BorrowIndex` on first per-asset touch, extended on every entrypoint mutation. |
+| `LastIndexUpdateAsset(Address)` | `instance()` | `u64` timestamp of the last per-asset borrow-index update | Instance lifetime (extended on every entrypoint mutation). |
 | `ReservedForFlashLoan(Address)` | `temporary()` | `i128` per-asset amount reserved for active flash loans | Ledger-scoped temporary storage; defaults to `0` when absent, removed when released to `0`, and auto-expires at ledger close. |
 
 ## TTL Bump Cadence & Keeper API
