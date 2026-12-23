@@ -15,6 +15,7 @@ is executed.
 | `RotateSigners` | `Vec<Address>` | Replaces the entire signer set |
 | `InvokeContract` | `Address, Symbol, Vec<Val>` | Cross-contract call to a lending upgrade entrypoint |
 | `SetExecutionDelay` | `u32` | Updates the minimum execution delay (in ledgers) between quorum and execution |
+| `UpgradeSelf` | `BytesN<32>` | Upgrades the multisig's own WASM via `env.deployer().update_current_contract_wasm`; increments `version()` and emits `Upgraded` |
 
 ## Security Properties
 
@@ -29,6 +30,15 @@ is executed.
    marked `Expired` and cannot be executed.
 6. **Idempotency guard** – A proposal in `Executed` or `Cancelled` state panics
    on re-execution attempts.
+7. **Self-upgrade delay guard** – `UpgradeSelf` carries only the new WASM hash.
+   `create_proposal` rejects it with `InvalidDelay` unless the configured
+   execution delay is at least `MIN_UPGRADE_THRESHOLD_DELAY_LEDGERS` (600,000
+   ledgers), and dispatch re-checks the live delay so a later
+   `SetExecutionDelay` cannot lower it below that minimum. The action hash
+   covers the variant and WASM hash.
+8. **Batch rejection** – `batch_execute` rejects any proposal carrying
+   `UpgradeSelf` with `InvalidAction`; an upgrade must be the last effect of a
+   transaction and is only executable through `execute_proposal`.
 
 ## Cross-Contract Failure Semantics
 
