@@ -813,7 +813,7 @@ impl AmmContract {
     /// # Errors
     /// Returns [`AmmPoolError::FeeBpsOutOfRange`] when `fee_bps > MAX_FEE_BPS`.
     pub fn set_fee_bps(env: Env, admin: Address, fee_bps: i128) -> Result<(), AmmPoolError> {
-        Self::require_admin(&env, &admin)?;
+        Self::require_stored_admin(&env, &admin)?;
         if fee_bps < 0 || fee_bps > MAX_FEE_BPS {
             return Err(AmmPoolError::FeeBpsOutOfRange);
         }
@@ -854,7 +854,7 @@ impl AmmContract {
         admin: Address,
         min_swap_in: i128,
     ) -> Result<(), AmmPoolError> {
-        Self::require_admin(&env, &admin)?;
+        Self::require_stored_admin(&env, &admin)?;
         if min_swap_in < 0 {
             return Err(AmmPoolError::NonPositiveAmount);
         }
@@ -892,7 +892,7 @@ impl AmmContract {
         admin: Address,
         min_liquidity: i128,
     ) -> Result<(), AmmPoolError> {
-        Self::require_admin(&env, &admin)?;
+        Self::require_stored_admin(&env, &admin)?;
         if min_liquidity < 0 {
             return Err(AmmPoolError::NonPositiveAmount);
         }
