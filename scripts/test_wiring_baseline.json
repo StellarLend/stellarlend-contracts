@@ -89,8 +89,6 @@
     "stellar-lend/contracts/lending/src/health_factor_edge_test.rs::health_factor_at_liquidation_threshold_is_exactly_scaled_one",
     "stellar-lend/contracts/lending/src/health_factor_edge_test.rs::health_factor_overflow_returns_i128_max_sentinel",
     "stellar-lend/contracts/lending/src/initialization_guard_test.rs::test_flash_loan_before_init_panics_not_initialized",
-    "stellar-lend/contracts/lending/src/interest_ordering_time_test.rs::test_repay_more_than_owed_panics",
-    "stellar-lend/contracts/lending/src/interest_ordering_time_test.rs::test_repay_with_no_debt_panics",
     "stellar-lend/contracts/lending/src/interest_rate_regression_test.rs::jump_multiplier_overflow_returns_error_not_panic",
     "stellar-lend/contracts/lending/src/interest_rate_regression_test.rs::multiplier_overflow_returns_error_not_panic",
     "stellar-lend/contracts/lending/src/interest_rate_regression_test.rs::surcharge_slope_overflow_returns_error_not_panic",
