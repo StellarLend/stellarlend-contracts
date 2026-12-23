@@ -330,6 +330,9 @@ mod ttl_test;
 #[cfg(test)]
 mod bps_inverse_proptest;
 
+#[cfg(test)]
+mod normalize_price_test;
+
 #[cfg(any(test, feature = "testutils"))]
 pub mod error_codes_test;
 
