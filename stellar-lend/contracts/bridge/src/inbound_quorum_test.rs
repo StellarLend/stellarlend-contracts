@@ -21,8 +21,9 @@ mod inbound_quorum_tests {
             validators.push_back(BytesN::from_array(env, &k.verifying_key().to_bytes()));
         }
 
+        let admin = Address::generate(env);
         let bridge_id = Bytes::from_slice(env, b"test_inbound_bridge");
-        client.initialize(&validators, &bridge_id);
+        client.initialize(&admin, &validators, &bridge_id);
 
         let sdk_keys: Vec<BytesN<32>> = {
             let mut v = Vec::new(env);
@@ -35,8 +36,7 @@ mod inbound_quorum_tests {
     }
 
     fn register_source(client: &BridgeClient, env: &Env) -> SourceDomain {
-        let admin = Address::generate(env);
-        client.set_admin(&admin);
+        let admin = client.get_admin().unwrap();
         let source = SourceDomain {
             chain_id: 1u32,
             contract: BytesN::from_array(env, &[0xABu8; 32]),

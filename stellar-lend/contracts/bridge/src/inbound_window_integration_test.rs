@@ -9,7 +9,7 @@
 
 use super::*;
 use soroban_sdk::{
-    testutils::{Address as _, Ledger as _},
+    testutils::Ledger as _,
     Address, Bytes, Env,
 };
 
@@ -18,10 +18,7 @@ use soroban_sdk::{
 fn fresh_bridge() -> (Env, BridgeClient<'static>, Address, SourceDomain) {
     let env = Env::default();
     env.mock_all_auths();
-    let cid = env.register(Bridge, ());
-    let client = BridgeClient::new(&env, &cid);
-    let admin = Address::generate(&env);
-    client.set_admin(&admin);
+    let (_cid, client, admin) = crate::test_util::setup_with_admin(&env);
     let source = SourceDomain {
         chain_id: 1,
         network_passphrase: Bytes::from_slice(&env, b"testnet"),

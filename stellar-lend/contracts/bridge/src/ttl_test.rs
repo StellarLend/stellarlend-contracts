@@ -1,4 +1,3 @@
-use soroban_sdk::testutils::Address as _;
 use soroban_sdk::{
     testutils::{storage::Persistent as _, Ledger},
     Bytes, BytesN, Env, Vec,
@@ -69,13 +68,7 @@ fn keeper_refreshes_validators_and_consumed_message_markers() {
 fn consuming_inbound_message_keeps_validator_and_replay_state_alive() {
     let env = Env::default();
     env.mock_all_auths();
-    let contract_id = env.register(Bridge, ());
-    let client = BridgeClient::new(&env, &contract_id);
-    let admin = soroban_sdk::Address::generate(&env);
-    let mut validators = Vec::new(&env);
-    validators.push_back(BytesN::from_array(&env, &[1; 32]));
-    client.initialize(&validators, &Bytes::new(&env));
-    client.set_admin(&admin);
+    let (contract_id, client, admin) = crate::test_util::setup_with_admin(&env);
     client.set_inbound_cap(&admin, &1_000_i128, &86_400_u64);
     let source = SourceDomain {
         chain_id: 2,
