@@ -33,7 +33,6 @@
     "stellar-lend/contracts/multisig/src/action_allowlist_test.rs",
     "stellar-lend/contracts/multisig/src/boundary_conditions_test.rs",
     "stellar-lend/contracts/multisig/src/invoke_contract_with_args_test.rs",
-    "stellar-lend/contracts/multisig/src/quorum_edge_test.rs",
     "stellar-lend/contracts/multisig/src/upgrade_e2e_test.rs",
     "stellar-lend/cross_asset_test/src/cross_asset_price_authorization_test.rs"
   ],

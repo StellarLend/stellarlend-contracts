@@ -1428,7 +1428,7 @@ mod replay_protection_test;
 
 // Pre-existing test modules from an older API version - not wired until
 // updated to match the current contract interface:
-// quorum_edge_test, upgrade_e2e_test, invoke_contract_with_args_test.
+// upgrade_e2e_test, cross_contract_error_test, invoke_contract_with_args_test.
 // Note: boundary_conditions_test.rs contains placeholder code and is not yet wired.
 // Note: action_allowlist_test.rs tests removed functionality and is not wired.
 // Note: bounds.rs is not a test file (enforcing its limits tracked separately).
@@ -1441,6 +1441,9 @@ mod revoke_approval_test;
 
 #[cfg(test)]
 mod live_quorum_test;
+
+#[cfg(test)]
+mod quorum_edge_test;
 
 #[cfg(test)]
 mod action_hash_binding_test;

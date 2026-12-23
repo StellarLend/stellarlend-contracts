@@ -13,23 +13,19 @@ These test modules are declared in `lib.rs` and passing:
 - `signer_shrink_guard_test.rs` - Quorum bricking prevention
 - `replay_protection_test.rs` - Replay attack prevention
 - `cross_contract_error_test.rs` - Cross-contract failure rollback, retryability, and batch atomicity tests
+- `quorum_edge_test.rs` - Duplicate approvals, approvals from rotated-out signers, live threshold after the execution delay
 
 ## ✅ Newly Wired (Needs Minor Updates)
 
 These modules are now declared in `lib.rs` but may need minor API updates:
 
-### `quorum_edge_test.rs` - Status: **Needs API Update**
-- Tests: Duplicate approval counting, threshold enforcement
+### `upgrade_e2e_test.rs` - Status: **Needs API Update**
+- Tests: Full proposal lifecycle (create → approve → execute)
 - Issues:
   - References `MIN_THRESHOLD_DELAY_LEDGERS` constant (not in current API)
   - Uses `InsufficientApprovals` error (should be `QuorumNotReached`)
   - Uses `initialize(&admin, &threshold)` (current: `initialize(&signers, &threshold)`)
-  - Uses `set_signers()` method (signers now set in initialize)
-- Fix: Update to current API patterns from `execution_router_test.rs`
-
-### `upgrade_e2e_test.rs` - Status: **Needs API Update**
-- Tests: Full proposal lifecycle (create → approve → execute)
-- Issues: Same as `quorum_edge_test.rs`
+  - Uses `set_signers()` method (signer changes now go through `ProposalAction::RotateSigners`)
 - Fix: Update initialization pattern and error variants
 
 ### `invoke_contract_with_args_test.rs` - Status: **Nearly Complete**
@@ -63,7 +59,6 @@ These modules are now declared in `lib.rs` but may need minor API updates:
 ## Next Steps
 
 1. **Quick Wins** (Priority: High)
-   - Update `quorum_edge_test.rs` API calls
    - Update `upgrade_e2e_test.rs` API calls
    - Verify `invoke_contract_with_args_test.rs` compiles
 
