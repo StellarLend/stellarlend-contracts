@@ -8,6 +8,7 @@
 #   3. wasm             - WASM size checker tests + size budget enforcement
 #   4. fuzz-smoke       - lending fuzz targets build/smoke + bridge tests
 #   5. api-service      - npm ci, lint, build, test for api/ service
+#   6. oracle-service   - npm ci, build, vitest for oracle/ service
 #
 # Run individual sections via the --only flag (see "USAGE" below), or run the
 # whole pipeline with no arguments.
@@ -33,6 +34,7 @@ Sections (matching CI jobs and steps in .github/workflows/ci-cd.yml):
   wasm            WASM size checker unit tests and size budget enforcement
   fuzz-smoke      fuzz smoke tests for lending contracts & bridge build
   api-service     npm ci, lint, build, and test for api/ Express service
+  oracle-service  npm ci, build, and vitest for oracle/ service
   all             (default) run primary CI pipeline sections
 EOF
 }
@@ -82,8 +84,8 @@ run_check() {
 # ─── PREREQUISITES ────────────────────────────────────────────────────────────
 echo -e "\n${BLUE}📋 Checking prerequisites...${NC}"
 
-# Check Rust installation
-if ! command -v rustc &> /dev/null; then
+# Check Rust installation (not needed for the Node-only sections)
+if [ "$ONLY" != "api-service" ] && [ "$ONLY" != "oracle-service" ] && ! command -v rustc &> /dev/null; then
     echo -e "${RED}❌ Rust not installed. Please install Rust first.${NC}"
     exit 1
 fi
@@ -164,6 +166,22 @@ if should_run api-service; then
     run_check "API Lint" "(cd '$REPO_ROOT/api' && npm run lint)"
     run_check "API Build (TypeScript)" "(cd '$REPO_ROOT/api' && npm run build)"
     run_check "API Tests" "(cd '$REPO_ROOT/api' && npm test)"
+fi
+
+# ─── 6. ORACLE-SERVICE (matches CI job: oracle-service) ───────────────────────
+if should_run oracle-service; then
+    echo -e "\n${BLUE}🔮 [oracle-service] Oracle Service Checks (tsc, vitest)${NC}"
+    echo "====================================================="
+
+    if ! command -v node &> /dev/null || ! command -v npm &> /dev/null; then
+        echo -e "${YELLOW}⚠️ node/npm not installed; skipping oracle-service checks${NC}"
+    else
+        run_check "Oracle Dependencies Install" "(cd '$REPO_ROOT/oracle' && npm ci)"
+        run_check "Oracle Build (TypeScript)" "(cd '$REPO_ROOT/oracle' && npm run build)"
+        # Keep this vitest command and exclude glob in sync with the
+        # oracle-service job in .github/workflows/ci-cd.yml.
+        run_check "Oracle Tests" "(cd '$REPO_ROOT/oracle' && npx vitest run --config vitest.config.ts --exclude '**/tests/{failure-scenarios,edge-cases,price-validator,cache-failure-paths,contract-updater-failure-boundary,coingecko,binance,config,base-provider,admin-server,services-index,oracle-configuration,oracle-integration.failure}.test.ts')"
+    fi
 fi
 
 # ─── SUMMARY ──────────────────────────────────────────────────────────────────
