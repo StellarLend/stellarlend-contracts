@@ -2,6 +2,7 @@ use crate::{LendingContract, LendingContractClient, PauseType};
 use soroban_sdk::{
     contract, contractimpl,
     testutils::{Address as _, Ledger},
+    token::{Client as TokenClient, StellarAssetClient},
     Address, Bytes, Env, Symbol,
 };
 
@@ -23,21 +24,6 @@ fn setup() -> (
     let receiver = Address::generate(&env);
 
     client.initialize(&admin);
-
-    // Seed treasury liquidity for flash loans.
-    // NOTE: The reference implementation stores treasury balances under:
-    // DataKey::Treasury(asset). In tests we only need enough liquidity to
-    // reach the pause/emergency gates, so any asset address works.
-    let asset = Address::generate(&env);
-
-    // We rely on the fact that flash_loan reads treasury balance only after
-    // pause/emergency checks; thus we can set balances even without full
-    // token accounting. Must wrap in env.as_contract to access storage.
-    env.as_contract(&lending_id, || {
-        env.storage()
-            .persistent()
-            .set(&(crate::DataKey::Treasury(asset.clone())), &1_000_000i128);
-    });
 
     (env, client, admin, user, receiver)
 }
@@ -121,7 +107,6 @@ fn repay_flash_loan_rejected_during_emergency_shutdown() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with HostError Error(Storage, MissingValue)"]
 fn flash_loan_allowed_when_unpaused_and_normal_emergency_state() {
     let (env, client, _admin, initiator, _receiver) = setup();
 
@@ -137,18 +122,11 @@ fn flash_loan_allowed_when_unpaused_and_normal_emergency_state() {
     let receiver_client = FlashReceiverOkClient::new(&env, &receiver_id);
     receiver_client.set_lending_contract(&client.address);
 
-    let asset = Address::generate(&env);
-    // Seed treasury liquidity for this specific asset.
-    env.as_contract(&client.address, || {
-        env.storage()
-            .persistent()
-            .set(&(crate::DataKey::Treasury(asset.clone())), &1_000_000i128);
-        // Fund receiver so repay_flash_loan can succeed.
-        env.storage().persistent().set(
-            &(crate::DataKey::Balance(asset.clone(), receiver_addr.clone())),
-            &0i128,
-        );
-    });
+    let asset_admin = Address::generate(&env);
+    let asset = env.register_stellar_asset_contract(asset_admin);
+    StellarAssetClient::new(&env, &asset).mint(&client.address, &1_000_000);
+    client.set_flash_fee(&0);
+    client.set_max_flash_bps(&10_000);
 
     let params = Bytes::new(&env);
     client.flash_loan(&initiator, &receiver_addr, &asset, &10, &params);
@@ -156,7 +134,7 @@ fn flash_loan_allowed_when_unpaused_and_normal_emergency_state() {
 
 // -----------------------------------------------------------------------------
 // Minimal flash loan receiver used for the unpaused success case.
-// It repays via calling `repay_flash_loan` on the LendingContract.
+// It repays by transferring the borrowed token back to the LendingContract.
 // -----------------------------------------------------------------------------
 
 #[contract]
@@ -183,14 +161,13 @@ impl FlashReceiverOk {
             .instance()
             .get(&Symbol::new(&env, "lending"))
             .unwrap();
-        let total = amount.saturating_add(fee);
-        env.as_contract(&lending, || {
-            let tre_key = crate::DataKey::Treasury(asset);
-            let tre_bal: i128 = env.storage().persistent().get(&tre_key).unwrap_or(0);
-            let new_tre_bal = tre_bal
-                .checked_add(total)
-                .expect("flash repayment overflow");
-            env.storage().persistent().set(&tre_key, &new_tre_bal);
-        });
+        let repayment = amount
+            .checked_add(fee)
+            .expect("flash repayment overflow");
+        TokenClient::new(&env, &asset).transfer(
+            &env.current_contract_address(),
+            &lending,
+            &repayment,
+        );
     }
 }
