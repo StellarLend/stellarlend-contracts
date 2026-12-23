@@ -9,6 +9,7 @@
     "contracts/bridge/src": 55.0,
     "cross_asset_test/src": 82.0,
     "contracts/vesting/src": 80.0,
-    "contracts/amm/src": 60.0
+    "contracts/amm/src": 60.0,
+    "contracts/amm_factory/src": 80.0
   }
 }

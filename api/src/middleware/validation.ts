@@ -92,10 +92,26 @@ export const submitRequestSchema = z
   })
   .strict();
 
+export const positionParamsSchema = z.object({
+  address: StellarAddress,
+});
+
+export const validateParams =
+  (schema: ZodSchema) => (req: Request, _res: Response, next: NextFunction) => {
+    try {
+      const parsed = schema.parse(req.params);
+      req.params = parsed as Request['params'];
+      return next();
+    } catch (error) {
+      handleValidationFailure(error, req, next);
+    }
+  };
+
 export const depositValidation = [validateBody(lendingRequestSchema)];
 export const borrowValidation = [validateBody(lendingRequestSchema)];
 export const repayValidation = [validateBody(lendingRequestSchema)];
 export const withdrawValidation = [validateBody(lendingRequestSchema)];
 export const submitValidation = [validateBody(submitRequestSchema)];
+export const positionParamsValidation = [validateParams(positionParamsSchema)];
 
 export { I128String, PositiveI128String, StellarAddress };

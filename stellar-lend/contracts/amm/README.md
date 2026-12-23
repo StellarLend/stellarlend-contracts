@@ -16,6 +16,7 @@ minting, and flash swaps.
 | [SWAP_BOUND_INVARIANTS.md](./SWAP_BOUND_INVARIANTS.md) | Output-bound and k-monotonicity invariants proven by property tests |
 | [SWAP_SYMMETRY.md](./SWAP_SYMMETRY.md) | Forward/backward swap symmetry proofs |
 | [FEE_ACCOUNTING.md](./FEE_ACCOUNTING.md) | Per-side fee accumulator model |
+| [FEE_TIERS_DECISION.md](./FEE_TIERS_DECISION.md) | Design decision on deferred dynamic fee tiers (not implemented) |
 | [MINT_INVARIANTS.md](./MINT_INVARIANTS.md) | LP share minting edge cases and invariants |
 | [SQRT_PRECISION.md](./SQRT_PRECISION.md) | Integer square root precision guarantees |
 | [TWAP.md](./TWAP.md) | On-chain TWAP oracle: ring buffer, `consult`, overflow and manipulation properties |

@@ -12,6 +12,7 @@ These test modules are declared in `lib.rs` and passing:
 - `approval_binding_test.rs` - Approval binding and nonce tests
 - `signer_shrink_guard_test.rs` - Quorum bricking prevention
 - `replay_protection_test.rs` - Replay attack prevention
+- `cross_contract_error_test.rs` - Cross-contract failure rollback, retryability, and batch atomicity tests
 - `quorum_edge_test.rs` - Duplicate approvals, approvals from rotated-out signers, live threshold after the execution delay
 
 ## ✅ Newly Wired (Needs Minor Updates)
@@ -32,14 +33,6 @@ These modules are now declared in `lib.rs` but may need minor API updates:
 - Defines mock `TargetContract` inline
 - Issues: Minor - may need `create_proposal` API updates
 - Fix: Verify argument encoding matches current `ProposalAction::InvokeContract`
-
-### `cross_contract_error_test.rs` - Status: **Major Rewrite Needed**
-- Tests: Error propagation from InvokeContract targets
-- Issues:
-  - Uses placeholder helper functions (`test_create_cross_contract_proposal`, etc.)
-  - References `is_nonce_consumed()` method (need to check if this exists)
-  - Mock contract behavior setup not implemented
-- Fix: Implement real test helpers using patterns from `execution_router_test.rs`
 
 ## ❌ Not Wired (Out of Scope or Deprecated)
 
