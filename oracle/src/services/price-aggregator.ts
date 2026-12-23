@@ -15,6 +15,7 @@ import { PriceValidator } from './price-validator.js';
 import type { PriceCacheLike } from './cache.js';
 import { scalePrice, MAD_Z_SCORE_THRESHOLD } from '../config.js';
 import { logger } from '../utils/logger.js';
+import { NOOP_METRICS, secondsSince, type MetricsRecorder } from '../utils/metrics.js';
 
 /**
  * Aggregator configuration
@@ -63,6 +64,7 @@ export class PriceAggregator {
         validator: PriceValidator,
         cache: PriceCacheLike,
         config: Partial<AggregatorConfig> = {},
+        private readonly metrics: MetricsRecorder = NOOP_METRICS,
     ) {
         this.providers = providers
             .filter((p) => p.isEnabled)
@@ -231,13 +233,22 @@ export class PriceAggregator {
         for (const provider of this.providers) {
             if (provider.isCooledDown) {
                 logger.warn(`Skipping provider ${provider.name} due to active cooldown`);
+                this.metrics.recordProviderRequest(provider.name, 'skipped');
                 continue;
             }
 
             const maxAttempts = this.config.providerRetries + 1;
             for (let attempt = 1; attempt <= maxAttempts; attempt++) {
                 try {
-                    const rawPrice = await provider.fetchPrice(asset);
+                    const startedAt = performance.now();
+                    let rawPrice: RawPriceData;
+                    try {
+                        rawPrice = await provider.fetchPrice(asset);
+                    } catch (error) {
+                        this.metrics.recordProviderRequest(provider.name, 'error', secondsSince(startedAt));
+                        throw error;
+                    }
+                    this.metrics.recordProviderRequest(provider.name, 'success', secondsSince(startedAt));
                     const validation = this.validator.validate(rawPrice);
 
                     if (validation.isValid && validation.price && validation.price.price > 0n) {
@@ -306,6 +317,12 @@ export class PriceAggregator {
                     .filter((p) => !filtered.includes(p))
                     .map((p) => ({ source: p.source, price: p.price.toString() })),
             });
+            // Outliers are kept when dropping them would leave too few sources.
+            if (activePrices === filtered) {
+                for (let i = filtered.length; i < prices.length; i++) {
+                    this.metrics.recordPriceRejected(asset, ['mad_outlier']);
+                }
+            }
         }
 
         const aggregatedPrice = this.config.useWeightedMedian
@@ -427,8 +444,9 @@ export function createAggregator(
     validator: PriceValidator,
     cache: PriceCacheLike,
     config?: Partial<AggregatorConfig>,
+    metrics?: MetricsRecorder,
 ): PriceAggregator {
-    return new PriceAggregator(providers, validator, cache, config);
+    return new PriceAggregator(providers, validator, cache, config, metrics);
 }
 
 /**

@@ -7,8 +7,9 @@
  */
 
 import { StrKey } from "@stellar/stellar-sdk";
-import { loadConfig, type OracleServiceConfig } from "./config.js";
+import { ASSET_MAPPINGS, loadConfig, type OracleServiceConfig } from "./config.js";
 import { configureLogger, logger } from "./utils/logger.js";
+import { OracleMetrics } from "./utils/metrics.js";
 import {
   createCoinGeckoProvider,
   createBinanceProvider,
@@ -264,6 +265,20 @@ export class OracleService {
         ? config.cacheTtlSeconds
         : 30;
 
+    // Metrics are only collected when the admin server can serve them.
+    const metrics =
+      config.metricsEnabled !== false && config.adminApiPort
+        ? new OracleMetrics({
+            assets: [
+              ...ASSET_MAPPINGS.map((mapping) => mapping.symbol),
+              ...Object.keys(assetAddresses),
+            ],
+            providers: this.configuredProviders
+              .filter((p) => p.enabled)
+              .map((p) => p.name),
+          })
+        : undefined;
+
     // Instantiate validator
     const validator =
       dependencies.validator ??
@@ -273,6 +288,9 @@ export class OracleService {
           maxStalenessSeconds: safeStaleness,
         },
         config.priceBounds,
+        undefined,
+        undefined,
+        metrics,
       );
 
     // Instantiate cache
@@ -304,7 +322,8 @@ export class OracleService {
 
     // Instantiate aggregator
     this.aggregator =
-      dependencies.aggregator ?? createAggregator(providers, validator, cache);
+      dependencies.aggregator ??
+      createAggregator(providers, validator, cache, undefined, metrics);
 
     // Instantiate contract updater
     this.contractUpdater =
@@ -317,6 +336,7 @@ export class OracleService {
         maxRetries: config.maxRetries ?? 3,
         retryDelayMs: config.retryDelayMs ?? 1000,
         assetAddresses,
+        metrics,
       });
 
     // Instantiate optional admin server
@@ -328,6 +348,7 @@ export class OracleService {
         host: config.adminHost,
         hmacSecret: config.adminHmacSecret!,
         validator,
+        metrics,
       });
     }
 

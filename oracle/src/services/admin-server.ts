@@ -9,12 +9,15 @@ import { z } from 'zod';
 import type { PriceValidator, ValidatorConfig } from './price-validator.js';
 import { logger } from '../utils/logger.js';
 import { isSupportedAsset } from '../config.js';
+import { METRICS_CONTENT_TYPE } from '../utils/metrics.js';
 
 export interface AdminServerOptions {
     port: number;
     host?: string;
     hmacSecret: string;
     validator: PriceValidator;
+    /** Source for `GET /metrics`; the route returns 404 when omitted. */
+    metrics?: { expose(): string };
 }
 
 const validatorConfigSchema = z
@@ -108,12 +111,21 @@ export function signRequest(secret: string, timestampMs: number, rawBody: Buffer
         .digest('hex');
 }
 
+/** Message signed for `GET /metrics`, which has no body. */
+export const METRICS_SIGNED_MESSAGE = 'GET /metrics';
+
+function isLoopbackAddress(address: string): boolean {
+    const normalized = address.replace(/^::ffff:/i, '');
+    return normalized === '::1' || /^127\.\d+\.\d+\.\d+$/.test(normalized);
+}
+
 export class AdminServer {
     private server?: http.Server;
     private readonly port: number;
     private readonly host: string;
     private readonly hmacSecret: string;
     private readonly validator: PriceValidator;
+    private readonly metrics?: { expose(): string };
 
     /**
      * In-memory replay cache: maps a recently-seen signature to the timestamp
@@ -127,6 +139,7 @@ export class AdminServer {
         this.host = options.host ?? '127.0.0.1';
         this.hmacSecret = options.hmacSecret;
         this.validator = options.validator;
+        this.metrics = options.metrics;
     }
 
     start(): Promise<void> {
@@ -178,6 +191,11 @@ export class AdminServer {
         try {
             const { url, method, headers } = req;
 
+            if (this.metrics && method === 'GET' && url?.split('?')[0] === '/metrics') {
+                this.handleMetrics(req, res, this.metrics);
+                return;
+            }
+
             if (url !== '/reload-config' || method !== 'POST') {
                 res.writeHead(404, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ error: 'Not found' }));
@@ -191,23 +209,8 @@ export class AdminServer {
             }
 
             // --- Timestamp check (must come before signature) ---
-            const timestampHeader = headers['x-timestamp'];
-            if (!timestampHeader || Array.isArray(timestampHeader)) {
-                this.sendResponse(res, 401, { error: 'Missing x-timestamp header' });
-                return;
-            }
-
-            const timestampMs = Number(timestampHeader);
-            if (!Number.isFinite(timestampMs) || timestampMs <= 0) {
-                this.sendResponse(res, 401, { error: 'Invalid x-timestamp value' });
-                return;
-            }
-
-            const now = Date.now();
-            if (Math.abs(now - timestampMs) > TIMESTAMP_WINDOW_MS) {
-                this.sendResponse(res, 401, { error: 'Request timestamp outside acceptable window' });
-                return;
-            }
+            const timestampMs = this.readTimestamp(req, res);
+            if (timestampMs === undefined) return;
 
             // --- Signature check ---
             const signature = headers['x-signature'];
@@ -289,6 +292,65 @@ export class AdminServer {
             logger.warn('Unexpected admin handler error', { error });
             if (!res.headersSent) this.sendResponse(res, 500, { error: 'Internal server error' });
         }
+    }
+
+    /**
+     * Serve metrics. Unauthenticated only when the socket is bound to loopback;
+     * on any other interface the request must be HMAC-signed. The bound address
+     * is checked rather than the configured host, which may be a name.
+     */
+    private handleMetrics(
+        req: IncomingMessage,
+        res: ServerResponse,
+        metrics: { expose(): string },
+    ): void {
+        const bound = this.server?.address();
+        const isLoopback =
+            typeof bound === 'object' && bound !== null && isLoopbackAddress(bound.address);
+
+        if (!isLoopback) {
+            const timestampMs = this.readTimestamp(req, res);
+            if (timestampMs === undefined) return;
+
+            const signature = req.headers['x-signature'];
+            if (!signature || Array.isArray(signature)) {
+                this.sendResponse(res, 401, { error: 'Missing signature header' });
+                return;
+            }
+            const expected = signRequest(this.hmacSecret, timestampMs, METRICS_SIGNED_MESSAGE);
+            if (
+                !/^[0-9a-fA-F]{64}$/.test(signature) ||
+                !crypto.timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(expected, 'hex'))
+            ) {
+                this.sendResponse(res, 403, { error: 'Invalid signature' });
+                return;
+            }
+        }
+
+        const body = metrics.expose();
+        res.writeHead(200, { 'Content-Type': METRICS_CONTENT_TYPE });
+        res.end(body);
+    }
+
+    /** Validate `x-timestamp`; responds with 401 and returns undefined if unusable. */
+    private readTimestamp(req: IncomingMessage, res: ServerResponse): number | undefined {
+        const timestampHeader = req.headers['x-timestamp'];
+        if (!timestampHeader || Array.isArray(timestampHeader)) {
+            this.sendResponse(res, 401, { error: 'Missing x-timestamp header' });
+            return undefined;
+        }
+
+        const timestampMs = Number(timestampHeader);
+        if (!Number.isFinite(timestampMs) || timestampMs <= 0) {
+            this.sendResponse(res, 401, { error: 'Invalid x-timestamp value' });
+            return undefined;
+        }
+
+        if (Math.abs(Date.now() - timestampMs) > TIMESTAMP_WINDOW_MS) {
+            this.sendResponse(res, 401, { error: 'Request timestamp outside acceptable window' });
+            return undefined;
+        }
+        return timestampMs;
     }
 
     private readBody(req: IncomingMessage): Promise<Buffer> {

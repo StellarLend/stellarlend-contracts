@@ -25,6 +25,7 @@ import {
 } from '@stellar/stellar-sdk';
 import type { Account, FeeBumpTransaction, Transaction } from '@stellar/stellar-sdk';
 import { scalePrice } from '../config.js';
+import { NOOP_METRICS, secondsSince, type MetricsRecorder } from '../utils/metrics.js';
 import type { ContractUpdaterAdapter, LatestUpdate, UpdateSubmission } from './contract-updater.js';
 
 export const DEFAULT_TX_POLL_TIMEOUT_MS = 60_000;
@@ -83,6 +84,7 @@ export interface SorobanAdapterConfig {
   pollIntervalMs?: number;
   assetAddresses?: Record<string, string>;
   server?: SorobanRpcServerLike;
+  metrics?: MetricsRecorder;
 }
 
 const sleep = (ms: number): Promise<void> =>
@@ -171,6 +173,7 @@ export class SorobanAdapter implements ContractUpdaterAdapter {
   private readonly txPollTimeoutMs: number;
   private readonly pollIntervalMs: number;
   private readonly assetAddresses: Record<string, string>;
+  private readonly metrics: MetricsRecorder;
 
   constructor(config: SorobanAdapterConfig) {
     this.adminSecretKey = config.adminSecretKey;
@@ -180,6 +183,7 @@ export class SorobanAdapter implements ContractUpdaterAdapter {
     this.txPollTimeoutMs = config.txPollTimeoutMs ?? DEFAULT_TX_POLL_TIMEOUT_MS;
     this.pollIntervalMs = config.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     this.assetAddresses = config.assetAddresses ?? {};
+    this.metrics = config.metrics ?? NOOP_METRICS;
 
     try {
       this.adminKeypair = Keypair.fromSecret(config.adminSecretKey);
@@ -248,6 +252,7 @@ export class SorobanAdapter implements ContractUpdaterAdapter {
     const scaledPrice = toScaledPrice(submission.price);
     const timestampSeconds = toTimestampSeconds(submission.observedAt);
     const signature = this.signPricePayload(assetScVal, scaledPrice, timestampSeconds);
+    const startedAt = performance.now();
 
     try {
       const account = await this.server.getAccount(this.adminKeypair.publicKey());
@@ -298,6 +303,8 @@ export class SorobanAdapter implements ContractUpdaterAdapter {
         ? 'INVALID_ASSET'
         : 'RPC_ERROR';
       throw new SorobanAdapterError(code, message);
+    } finally {
+      this.metrics.observeSubmissionLatency(secondsSince(startedAt));
     }
   }
 
