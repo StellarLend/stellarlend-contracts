@@ -347,6 +347,20 @@ describe('Oracle Configuration Management', () => {
                 buildService({ ...baseConfig, redisUrl: 'rediss://user:pass@cache:6380' }),
             ).toBeDefined();
         });
+
+        it('requires redisUrl when recovery state persistence uses Redis', () => {
+            expect(() => new OracleService({
+                ...baseConfig,
+                recoveryPolicy: {
+                    enabled: true,
+                    preserveUserIntent: true,
+                    idempotentRetries: true,
+                    resumeFromPersistedState: true,
+                    statePersistence: 'redis',
+                    timeoutSeconds: 60,
+                },
+            })).toThrow(/redisUrl is required/);
+        });
     });
 
     /* ------------------------------------------------------------------ */
