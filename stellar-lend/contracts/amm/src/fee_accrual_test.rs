@@ -28,8 +28,9 @@ fn setup_pool(ra: i128, rb: i128) -> (Env, AmmContractClient<'static>, Address) 
     env.mock_all_auths();
     let id = env.register(AmmContract, ());
     let client = AmmContractClient::new(&env, &id);
-    client.init_pool(&ra, &rb).unwrap();
     let admin = Address::generate(&env);
+    client.init_pool(&0, &0);
+    client.add_liquidity(&admin, &ra, &rb);
     // SAFETY: env outlives the returned client via the tuple
     let client: AmmContractClient<'static> = unsafe { core::mem::transmute(client) };
     (env, client, admin)
@@ -119,7 +120,7 @@ fn test_fee_never_exceeds_amount_in() {
     let (_env, client, admin) = setup_pool(10_000, 10_000);
     let amount_in: i128 = 5_000;
     let fee_bps: i128 = 4_999; // within MAX_FEE_BPS (5_000)
-    client.set_fee_bps(&admin, &fee_bps).unwrap();
+    client.set_fee_bps(&admin, &fee_bps);
     let fee = amount_in * fee_bps / 10_000;
     assert!(fee <= amount_in, "fee must not exceed amount_in");
 
@@ -139,7 +140,7 @@ fn test_fee_never_exceeds_amount_in() {
 fn test_zero_fee_swap() {
     let (_env, client, admin) = setup_pool(10_000, 10_000);
     // Set stored fee to 0 so swaps accrue no fee.
-    client.set_fee_bps(&admin, &0).unwrap();
+    client.set_fee_bps(&admin, &0);
 
     client.swap_a_for_b(&1_000);
     let (fee_a, _fee_b) = client.get_accrued_fees();
@@ -215,7 +216,7 @@ fn test_max_fee_bps() {
     let (_env, client, admin) = setup_pool(10_000, 10_000);
     let amount_in: i128 = 1_000;
     let fee_bps: i128 = MAX_FEE_BPS; // 5_000 bps = 50 %
-    client.set_fee_bps(&admin, &fee_bps).unwrap();
+    client.set_fee_bps(&admin, &fee_bps);
     let expected_fee = amount_in * fee_bps / 10_000;
 
     client.swap_a_for_b(&amount_in);
@@ -229,18 +230,18 @@ fn test_max_fee_bps() {
 
 #[test]
 fn test_liquidity_ops_preserve_fees() {
-    let (_env, client, _admin) = setup_pool(10_000, 10_000);
+    let (_env, client, admin) = setup_pool(10_000, 10_000);
     client.swap_a_for_b(&500);
     let (fee_a_before, _) = client.get_accrued_fees();
 
-    client.add_liquidity(&100, &200);
+    client.add_liquidity(&admin, &100, &200);
     let (fa_after_add, _) = client.get_accrued_fees();
     assert_eq!(
         fa_after_add, fee_a_before,
         "add_liquidity must not alter fee_a"
     );
 
-    client.remove_liquidity(&50, &100);
+    client.remove_liquidity(&admin, &50);
     let (fa_after_rem, _) = client.get_accrued_fees();
     assert_eq!(
         fa_after_rem, fee_a_before,
@@ -253,7 +254,7 @@ fn test_liquidity_ops_preserve_fees() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn test_reinit_resets_fees() {
+fn test_reinit_is_rejected_after_lp_minting() {
     let (_env, client, _admin) = setup_pool(10_000, 10_000);
     client.swap_a_for_b(&500);
     assert!(
@@ -261,10 +262,8 @@ fn test_reinit_resets_fees() {
         "fee_a should be positive after swap"
     );
 
-    client.init_pool(&20_000, &20_000);
-    let (fee_a, fee_b) = client.get_accrued_fees();
-    assert_eq!(fee_a, 0, "re-init must reset fee_a");
-    assert_eq!(fee_b, 0, "re-init must reset fee_b");
+    assert!(client.try_init_pool(&20_000, &20_000).is_err());
+    assert!(client.get_accrued_fees().0 > 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -275,7 +274,7 @@ fn test_reinit_resets_fees() {
 fn test_analytical_fee_sequence() {
     let (_env, client, admin) = setup_pool(100_000, 100_000);
     let fee_bps: i128 = 50;
-    client.set_fee_bps(&admin, &fee_bps).unwrap();
+    client.set_fee_bps(&admin, &fee_bps);
 
     let swaps_a = [1_000_i128, 2_000, 3_000, 4_000, 5_000];
     let swaps_b = [500_i128, 1_500, 2_500];

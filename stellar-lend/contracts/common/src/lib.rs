@@ -5,6 +5,8 @@
 
 #![no_std]
 
+pub mod ttl;
+
 use soroban_sdk::contracterror;
 
 /// Denominator for basis-point arithmetic (`10_000` = 100 %).

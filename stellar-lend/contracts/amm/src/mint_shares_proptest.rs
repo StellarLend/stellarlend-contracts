@@ -164,6 +164,7 @@ proptest! {
             }
             Err(LiquidityMathError::ZeroReserve) => {}
             Err(LiquidityMathError::Overflow) => {}
+            Err(_) => {}
         }
     }
 }

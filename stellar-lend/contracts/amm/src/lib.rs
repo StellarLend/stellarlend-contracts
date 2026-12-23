@@ -1,12 +1,11 @@
 #![no_std]
 
 pub mod liquidity_math;
+mod lp_token;
 pub mod math;
 
 #[cfg(test)]
 mod fee_accrual_overflow_test;
-#[cfg(test)]
-mod stored_fee_test;
 #[cfg(test)]
 mod fee_accrual_test;
 #[cfg(test)]
@@ -18,11 +17,16 @@ mod flash_swap_protocol_doctest;
 #[cfg(test)]
 mod flash_swap_test;
 #[cfg(test)]
+mod lp_token_test;
+#[cfg(test)]
 mod mint_shares_proptest;
 #[cfg(test)]
 mod sqrt_precision_test;
+#[cfg(test)]
+mod stored_fee_test;
 
-use soroban_sdk::{contract, contractimpl, Address, Bytes, Env, Symbol, Vec};
+use crate::liquidity_math::{calculate_burn_amounts, calculate_mint_shares, LiquidityMathError};
+use soroban_sdk::{contract, contracterror, contractimpl, Address, Bytes, Env, Symbol, Vec};
 
 pub struct FeeTier {
     pub min_reserve: u128,
@@ -30,7 +34,6 @@ pub struct FeeTier {
 }
 
 const FEE_TIERS_KEY: &str = "fee_tiers";
-
 
 // ---------------------------------------------------------------------------
 // Storage keys
@@ -147,6 +150,12 @@ pub enum AmmPoolError {
     UnauthorizedCaller = 7,
     /// fee_bps is out of the valid range `0..=MAX_FEE_BPS`
     FeeBpsOutOfRange = 8,
+    /// LP share balance is insufficient for the requested operation.
+    InsufficientLpBalance = 9,
+    /// Liquidity amounts and LP shares must be positive.
+    InvalidLpAmount = 10,
+    /// The pool cannot be reinitialized after LP shares are minted.
+    PoolAlreadyInitialized = 11,
 }
 
 #[contract]
@@ -163,6 +172,9 @@ impl AmmContract {
     /// Resets both fee accumulators to zero.
     pub fn init_pool(env: Env, a: i128, b: i128) -> Result<(), AmmPoolError> {
         Self::assert_no_active_flash_swap(&env)?;
+        if lp_token::total_supply(&env) > 0 {
+            return Err(AmmPoolError::PoolAlreadyInitialized);
+        }
         env.storage().persistent().set(&KEY_RES_A, &a);
         env.storage().persistent().set(&KEY_RES_B, &b);
         env.storage().persistent().set(&KEY_FEE_A, &0_i128);
@@ -244,7 +256,7 @@ impl AmmContract {
     /// when `KEY_FLASH_ACTIVE == true`.
     ///
     /// See: [FLASH_SWAP_PROTOCOL.md §Reentrancy Guard](../FLASH_SWAP_PROTOCOL.md)
-    fn assert_no_active_flash_swap(env: &Env) {
+    fn assert_no_active_flash_swap(env: &Env) -> Result<(), AmmPoolError> {
         let active: bool = env
             .storage()
             .instance()
@@ -256,35 +268,77 @@ impl AmmContract {
         Ok(())
     }
 
-    /// Simple add liquidity: increase reserves and assert k monotonicity
-    /// (k must not decrease).
-    pub fn add_liquidity(env: Env, add_a: i128, add_b: i128) -> Result<(), AmmPoolError> {
+    /// Add liquidity and mint proportional LP shares to `provider`.
+    pub fn add_liquidity(
+        env: Env,
+        provider: Address,
+        add_a: i128,
+        add_b: i128,
+    ) -> Result<i128, AmmPoolError> {
         Self::assert_no_active_flash_swap(&env)?;
+        provider.require_auth();
+        if add_a <= 0 || add_b <= 0 {
+            return Err(AmmPoolError::InvalidLpAmount);
+        }
         let ra: i128 = env.storage().persistent().get(&KEY_RES_A).unwrap_or(0);
         let rb: i128 = env.storage().persistent().get(&KEY_RES_B).unwrap_or(0);
         let new_ra = ra.checked_add(add_a).ok_or(AmmPoolError::Overflow)?;
         let new_rb = rb.checked_add(add_b).ok_or(AmmPoolError::Overflow)?;
         assert_k_monotonic(ra, rb, new_ra, new_rb, true)?;
+        let supply = lp_token::total_supply(&env);
+        let (shares, locked) =
+            calculate_mint_shares(supply, add_a, add_b, ra, rb).map_err(|error| match error {
+                LiquidityMathError::Overflow => AmmPoolError::Overflow,
+                _ => AmmPoolError::InvalidLpAmount,
+            })?;
+        if locked > 0 {
+            lp_token::mint(&env, &env.current_contract_address(), locked);
+        }
+        lp_token::mint(&env, &provider, shares);
         env.storage().persistent().set(&KEY_RES_A, &new_ra);
         env.storage().persistent().set(&KEY_RES_B, &new_rb);
-        Ok(())
+        Ok(shares)
     }
 
-    /// Simple remove liquidity: decrease reserves and assert k monotonicity
-    /// (k must not increase).
-    pub fn remove_liquidity(env: Env, rem_a: i128, rem_b: i128) -> Result<(), AmmPoolError> {
+    /// Burn `shares` from `owner` and return their proportional reserves.
+    pub fn remove_liquidity(
+        env: Env,
+        owner: Address,
+        shares: i128,
+    ) -> Result<(i128, i128), AmmPoolError> {
         Self::assert_no_active_flash_swap(&env)?;
+        owner.require_auth();
+        if shares <= 0 {
+            return Err(AmmPoolError::InvalidLpAmount);
+        }
+        if lp_token::balance_of(&env, &owner) < shares {
+            return Err(AmmPoolError::InsufficientLpBalance);
+        }
         let ra: i128 = env.storage().persistent().get(&KEY_RES_A).unwrap_or(0);
         let rb: i128 = env.storage().persistent().get(&KEY_RES_B).unwrap_or(0);
-        if rem_a > ra || rem_b > rb {
-            return Err(AmmPoolError::InsufficientReserves);
-        }
-        let new_ra = ra - rem_a;
-        let new_rb = rb - rem_b;
+        let supply = lp_token::total_supply(&env);
+        let (rem_a, rem_b) =
+            calculate_burn_amounts(shares, supply, ra, rb).map_err(|error| match error {
+                LiquidityMathError::Overflow => AmmPoolError::Overflow,
+                _ => AmmPoolError::InsufficientLpBalance,
+            })?;
+        let new_ra = ra.checked_sub(rem_a).ok_or(AmmPoolError::Overflow)?;
+        let new_rb = rb.checked_sub(rem_b).ok_or(AmmPoolError::Overflow)?;
         assert_k_monotonic(ra, rb, new_ra, new_rb, false)?;
+        lp_token::burn_shares(&env, &owner, shares);
         env.storage().persistent().set(&KEY_RES_A, &new_ra);
         env.storage().persistent().set(&KEY_RES_B, &new_rb);
-        Ok(())
+        Ok((rem_a, rem_b))
+    }
+
+    /// Read the LP share balance. Kept as an alias of the SEP-41 `balance`.
+    pub fn get_lp_balance(env: Env, owner: Address) -> i128 {
+        lp_token::balance_of(&env, &owner)
+    }
+
+    /// Read the LP share total supply.
+    pub fn get_total_supply(env: Env) -> i128 {
+        lp_token::total_supply(&env)
     }
 
     /// Swap from A -> B using Uniswap-style formula with the stored fee.
@@ -299,8 +353,8 @@ impl AmmContract {
     /// The fee accumulator (`KEY_FEE_A`) uses saturating addition. If the
     /// counter reaches `i128::MAX` it stops incrementing but never panics.
     /// This guarantees the swap cannot be halted by fee-accumulation overflow.
-    pub fn swap_a_for_b(env: Env, amount_in: i128) -> i128 {
-        Self::assert_no_active_flash_swap(&env);
+    pub fn swap_a_for_b(env: Env, amount_in: i128) -> Result<i128, AmmPoolError> {
+        Self::assert_no_active_flash_swap(&env)?;
         if amount_in <= 0 {
             return Err(AmmPoolError::NonPositiveAmount);
         }
@@ -320,11 +374,17 @@ impl AmmContract {
         let fee = compute_fee(amount_in, fee_bps)?;
 
         // Uniswap v2 style: amount_in_with_fee = amount_in * (10000 - fee_bps)
-        let fee_adj = 10_000_i128.checked_sub(fee_bps).ok_or(AmmPoolError::Overflow)?;
-        let amount_in_with_fee = amount_in.checked_mul(fee_adj).ok_or(AmmPoolError::Overflow)?;
+        let fee_adj = 10_000_i128
+            .checked_sub(fee_bps)
+            .ok_or(AmmPoolError::Overflow)?;
+        let amount_in_with_fee = amount_in
+            .checked_mul(fee_adj)
+            .ok_or(AmmPoolError::Overflow)?;
 
         // numerator = amount_in_with_fee * reserve_out
-        let numerator = amount_in_with_fee.checked_mul(rb).ok_or(AmmPoolError::Overflow)?;
+        let numerator = amount_in_with_fee
+            .checked_mul(rb)
+            .ok_or(AmmPoolError::Overflow)?;
         // denominator = reserve_in * 10000 + amount_in_with_fee
         let denom_part = ra.checked_mul(10_000_i128).ok_or(AmmPoolError::Overflow)?;
         let denominator = denom_part
@@ -404,7 +464,8 @@ impl AmmContract {
     ///
     /// Identical to [`swap_a_for_b`]: the fee accumulator saturates at
     /// `i128::MAX` and never panics on addition.
-    pub fn swap_b_for_a(env: Env, amount_in: i128) -> i128 {
+    pub fn swap_b_for_a(env: Env, amount_in: i128) -> Result<i128, AmmPoolError> {
+        Self::assert_no_active_flash_swap(&env)?;
         if amount_in <= 0 {
             return Err(AmmPoolError::NonPositiveAmount);
         }
@@ -424,11 +485,17 @@ impl AmmContract {
         let fee = compute_fee(amount_in, fee_bps)?;
 
         // Mirror of swap_a_for_b with A and B roles swapped.
-        let fee_adj = 10_000_i128.checked_sub(fee_bps).ok_or(AmmPoolError::Overflow)?;
-        let amount_in_with_fee = amount_in.checked_mul(fee_adj).ok_or(AmmPoolError::Overflow)?;
+        let fee_adj = 10_000_i128
+            .checked_sub(fee_bps)
+            .ok_or(AmmPoolError::Overflow)?;
+        let amount_in_with_fee = amount_in
+            .checked_mul(fee_adj)
+            .ok_or(AmmPoolError::Overflow)?;
 
         // reserve_out is A, reserve_in is B
-        let numerator = amount_in_with_fee.checked_mul(ra).ok_or(AmmPoolError::Overflow)?;
+        let numerator = amount_in_with_fee
+            .checked_mul(ra)
+            .ok_or(AmmPoolError::Overflow)?;
         let denom_part = rb.checked_mul(10_000_i128).ok_or(AmmPoolError::Overflow)?;
         let denominator = denom_part
             .checked_add(amount_in_with_fee)
@@ -508,7 +575,11 @@ impl AmmContract {
     /// - `"Insufficient reserves: amount_out would drain reserve_b"` — `amount_out ≥ reserve_b`.
     ///
     /// See: [FLASH_SWAP_PROTOCOL.md §Call Sequence](../FLASH_SWAP_PROTOCOL.md)
-    pub fn flash_swap_a_for_b(env: Env, amount_out: i128, params: Bytes) -> i128 {
+    pub fn flash_swap_a_for_b(
+        env: Env,
+        amount_out: i128,
+        params: Bytes,
+    ) -> Result<i128, AmmPoolError> {
         // `params` is reserved for a future callback variant.  Bound to
         // a local so the parameter is used (no dead-binding lint).
         let _ = params;
@@ -580,7 +651,7 @@ impl AmmContract {
     ///   Soroban then rolls back all storage changes, including the Op-1 debit.
     ///
     /// See: [FLASH_SWAP_PROTOCOL.md §Verify-K Repay Invariant](../FLASH_SWAP_PROTOCOL.md)
-    pub fn repay_flash_swap(env: Env, amount_in: i128) {
+    pub fn repay_flash_swap(env: Env, amount_in: i128) -> Result<(), AmmPoolError> {
         if amount_in <= 0 {
             return Err(AmmPoolError::NonPositiveAmount);
         }
@@ -617,9 +688,7 @@ impl AmmContract {
             .get(&KEY_K_BEFORE)
             .ok_or(AmmPoolError::InvariantViolation)?;
 
-        let new_ra: i128 = ra
-            .checked_add(amount_in)
-            .ok_or(AmmPoolError::Overflow)?;
+        let new_ra: i128 = ra.checked_add(amount_in).ok_or(AmmPoolError::Overflow)?;
 
         // ---- Verify-k: k must not have decreased. ----
         // After the optimistic debit, reserve_b holds `rb` (already
@@ -746,7 +815,9 @@ fn assert_k_monotonic(
     after_b: i128,
     expect_increase: bool,
 ) -> Result<(), AmmPoolError> {
-    let k_before = before_a.checked_mul(before_b).ok_or(AmmPoolError::Overflow)?;
+    let k_before = before_a
+        .checked_mul(before_b)
+        .ok_or(AmmPoolError::Overflow)?;
     let k_after = after_a.checked_mul(after_b).ok_or(AmmPoolError::Overflow)?;
     if expect_increase {
         if k_after < k_before {
@@ -769,7 +840,10 @@ fn assert_k_monotonic(
 ///
 /// Uses checked arithmetic; panics on overflow.
 fn compute_fee(amount_in: i128, fee_bps: i128) -> Result<i128, AmmPoolError> {
-    amount_in.checked_mul(fee_bps).ok_or(AmmPoolError::Overflow)? / 10_000
+    Ok(amount_in
+        .checked_mul(fee_bps)
+        .ok_or(AmmPoolError::Overflow)?
+        / 10_000)
 }
 
 /// Inverse of the verify-k condition: returns the **minimum** `amount_in`
@@ -830,7 +904,7 @@ mod test {
         for &ra in reserve_sizes.iter() {
             for &rb in reserve_sizes.iter() {
                 for &amt in amounts.iter() {
-                    client.init_pool(&ra, &rb).unwrap();
+                    client.init_pool(&ra, &rb);
                     // swap using stored fee (default 30 bps)
                     let _out = client.swap_a_for_b(&amt);
                     let (new_ra, new_rb) = client.get_reserves();
@@ -857,12 +931,13 @@ mod test {
         let id = env.register(AmmContract, ());
         let client = AmmContractClient::new(&env, &id);
 
-        client.init_pool(&1000, &2000).unwrap();
-        client.add_liquidity(&100, &200);
+        client.init_pool(&0, &0);
+        let provider = Address::generate(&env);
+        client.add_liquidity(&provider, &100_000, &200_000);
         let (ra1, rb1) = client.get_reserves();
         let k1 = ra1.checked_mul(rb1).unwrap();
 
-        client.remove_liquidity(&50, &100);
+        client.remove_liquidity(&provider, &50_000);
         let (ra2, rb2) = client.get_reserves();
         let k2 = ra2.checked_mul(rb2).unwrap();
 

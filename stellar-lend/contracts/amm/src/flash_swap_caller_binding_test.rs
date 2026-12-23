@@ -25,9 +25,7 @@
 #![cfg(test)]
 
 use crate::{inverse_swap_in, AmmContract, AmmContractClient};
-use soroban_sdk::{
-    contract, contractimpl, testutils::Address as _, Address, Bytes, Env,
-};
+use soroban_sdk::{contract, contractimpl, testutils::Address as _, Address, Bytes, Env};
 
 const FEE_BPS: i128 = 30;
 
@@ -40,7 +38,7 @@ fn setup_pool(ra: i128, rb: i128) -> (Env, Address) {
     env.mock_all_auths();
     let id = env.register(AmmContract, ());
     let client = AmmContractClient::new(&env, &id);
-    client.init_pool(&ra, &rb).unwrap();
+    client.init_pool(&ra, &rb);
     (env, id)
 }
 
@@ -53,7 +51,7 @@ fn setup_two_users(ra: i128, rb: i128) -> (Env, Address, Address, Address) {
     let bob = Address::generate(&env);
     let id = env.register(AmmContract, ());
     let client = AmmContractClient::new(&env, &id);
-    client.init_pool(&ra, &rb).unwrap();
+    client.init_pool(&ra, &rb);
     (env, id, alice, bob)
 }
 
@@ -86,7 +84,7 @@ pub struct InterloperContract;
 
 #[contractimpl]
 impl InterloperContract {
-    pub fn try_repay(env: Env, amm: Address, amount_in: i128) {
+    pub fn repay_from_interloper(env: Env, amm: Address, amount_in: i128) {
         let client = AmmContractClient::new(&env, &amm);
         client.repay_flash_swap(&amount_in);
     }
@@ -131,12 +129,11 @@ fn test_non_initiator_rejected() {
     // First, open a flash swap via the AMM client directly.
     let amm_client = AmmContractClient::new(&env, &amm_id);
     let amount_out: i128 = 200;
-    amm_client
-        .flash_swap_a_for_b(&amount_out, &Bytes::new(&env));
+    amm_client.flash_swap_a_for_b(&amount_out, &Bytes::new(&env));
 
     // The interloper tries to repay -- must be rejected.
     let amount_in: i128 = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS);
-    let res = interloper.try_repay(&amm_id, &amount_in);
+    let res = interloper.try_repay_from_interloper(&amm_id, &amount_in);
     assert!(
         res.is_err(),
         "non-initiator repay must fail with UnauthorizedCaller"
@@ -163,9 +160,8 @@ fn test_initiator_cleared_on_success() {
     new_env.mock_all_auths();
     let new_id = new_env.register(AmmContract, ());
     let new_client = AmmContractClient::new(&new_env, &new_id);
-    new_client.init_pool(&1_000, &1_000).unwrap();
-    new_client
-        .flash_swap_a_for_b(&50, &Bytes::new(&new_env));
+    new_client.init_pool(&1_000, &1_000);
+    new_client.flash_swap_a_for_b(&50, &Bytes::new(&new_env));
     new_client.repay_flash_swap(&inverse_swap_in(1_000, 1_000, 50, FEE_BPS));
 }
 
@@ -213,9 +209,7 @@ fn test_initiator_via_proxy_matches_proxy() {
     let env = Env::default();
     env.mock_all_auths();
     let amm_id = env.register(AmmContract, ());
-    AmmContractClient::new(&env, &amm_id)
-        .init_pool(&1_000, &1_000)
-        .unwrap();
+    AmmContractClient::new(&env, &amm_id).init_pool(&1_000, &1_000);
 
     let proxy_id = env.register(FlashProxy, ());
     let proxy_client = FlashProxyClient::new(&env, &proxy_id);
