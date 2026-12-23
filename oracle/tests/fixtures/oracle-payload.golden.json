@@ -1,0 +1,9 @@
+{
+  "description": "Golden v2 oracle signing payload produced by LendingContract::oracle_payload in stellar-lend/contracts/lending (framing exercised by src/oracle_payload_binding_test.rs).",
+  "network_passphrase": "Test SDF Network ; September 2015",
+  "contract_id": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+  "asset_id": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+  "price": "1500000",
+  "timestamp": "1700000000",
+  "expected_payload_hex": "5374656c6c61724c656e644f7261636c653a7632cee0302d59844d32bdca915c8203dd44b33fbb7edc19051ea37abedf28ecd472000000280000001200000001d7928b72c2703ccfeaf7eb9ff4ef4d504a55a8b979fc9b450ea2c842b4d1ce6100000028000000120000000100000000000000000000000000000000000000000000000000000000000000010000000000000000000000000016e360000000006553f100"
+}

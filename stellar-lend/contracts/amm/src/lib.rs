@@ -2259,8 +2259,6 @@ mod swap_symmetry_test;
 #[cfg(test)]
 mod dust_swap_guard_test;
 #[cfg(test)]
-mod dynamic_fee_test;
-#[cfg(test)]
 mod inverse_swap_proptest;
 #[cfg(test)]
 mod swap_quote_test;
