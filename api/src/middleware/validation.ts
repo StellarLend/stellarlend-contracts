@@ -54,6 +54,7 @@ function handleValidationFailure(error: unknown, req: Request, next: NextFunctio
     logger.warn('Request validation failed', {
       path: req.path,
       field: fieldPath,
+      requestId: req.id,
     });
     return next(new ValidationError(message));
   }
