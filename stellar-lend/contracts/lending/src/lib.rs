@@ -1717,13 +1717,13 @@ impl LendingContract {
         token_client.transfer_from(&contract_address, &from, &contract_address, &amount);
 
         if is_deposit {
-            // Defence-in-depth: deposit() also calls require_initialized
-            // and user.require_auth(). The double check is intentional.
-            Self::deposit(env, from, amount)?;
+            // `receive()` has already authenticated `from` above; use
+            // deposit_internal to avoid a second require_auth in the same
+            // host call frame, which Soroban rejects as ExistingValue.
+            Self::deposit_internal(&env, from, amount)?;
         } else {
-            // Defence-in-depth: repay() also calls require_initialized
-            // and user.require_auth(). The double check is intentional.
-            Self::repay(env, from, amount)?;
+            // Same rationale for repay_internal.
+            Self::repay_internal(&env, from, amount)?;
         }
 
         Ok(())
@@ -1748,6 +1748,18 @@ impl LendingContract {
         require_no_active_flash_loan(&env)?;
         user.require_auth();
 
+        Self::deposit_internal(&env, user, amount)
+    }
+
+    /// Deposit accounting without an additional `require_auth`.
+    ///
+    /// Used by [`receive`][Self::receive] which has already authenticated
+    /// `user` before the token pull.  All validation, state mutations and
+    /// events are identical to the public [`deposit`][Self::deposit] path.
+    fn deposit_internal(env: &Env, user: Address, amount: i128) -> Result<i128, LendingError> {
+        if amount <= 0 {
+            return Err(LendingError::InvalidAmount);
+        }
         let total_deposits: i128 = env
             .storage()
             .persistent()
@@ -1772,14 +1784,14 @@ impl LendingContract {
         env.storage()
             .persistent()
             .set(&DataKey::TotalDeposits, &new_total);
-        crate::ttl::bump_global(&env, &DataKey::TotalDeposits);
-        crate::ttl::bump_global(&env, &DataKey::DepositCap);
-        extend_collateral_ttl(&env, &user);
+        crate::ttl::bump_global(env, &DataKey::TotalDeposits);
+        crate::ttl::bump_global(env, &DataKey::DepositCap);
+        extend_collateral_ttl(env, &user);
 
         // Emit deposit event
-        emit_deposit(&env, &user, amount, new_balance);
+        emit_deposit(env, &user, amount, new_balance);
 
-        check_and_clear_unhealthy_timestamp(&env, &user);
+        check_and_clear_unhealthy_timestamp(env, &user);
 
         Ok(new_balance)
     }
@@ -2936,18 +2948,28 @@ impl LendingContract {
 
         require_no_active_flash_loan(&env)?;
         user.require_auth();
-        let position = load_debt(&env, &user);
+
+        Self::repay_internal(&env, user, amount)
+    }
+
+    /// Repay accounting without an additional `require_auth`.
+    ///
+    /// Used by [`receive`][Self::receive] which has already authenticated
+    /// `user` before the token pull.  All validation, state mutations and
+    /// events are identical to the public [`repay`][Self::repay] path.
+    fn repay_internal(env: &Env, user: Address, amount: i128) -> Result<i128, LendingError> {
+        let position = load_debt(env, &user);
         let prev_principal = position.principal;
         let now = env.ledger().timestamp();
-        let rate = current_borrow_rate(&env);
-        let settled_position = settle_and_accrue_insurance(&env, &position, now, rate)?;
+        let rate = current_borrow_rate(env);
+        let settled_position = settle_and_accrue_insurance(env, &position, now, rate)?;
         let updated = repay_amount(settled_position, now, amount, rate).map_err(|e| match e {
             debt::DebtError::InvalidAmount => LendingError::InvalidAmount,
             debt::DebtError::RepayAmountTooHigh => LendingError::RepayAmountTooHigh,
             debt::DebtError::Overflow => LendingError::Overflow,
             debt::DebtError::IndexInvariantViolated => LendingError::Overflow,
         })?;
-        save_debt(&env, &user, &updated);
+        save_debt(env, &user, &updated);
 
         // Track protocol-level total debt.
         let total_debt: i128 = env
@@ -2960,11 +2982,11 @@ impl LendingContract {
         env.storage()
             .persistent()
             .set(&DataKey::TotalDebt, &new_total_debt);
-        crate::ttl::bump_global(&env, &DataKey::TotalDebt);
-        extend_debt_ttl(&env, &user);
+        crate::ttl::bump_global(env, &DataKey::TotalDebt);
+        extend_debt_ttl(env, &user);
 
         // Emit repay event
-        emit_repay(&env, &user, amount, updated.principal);
+        emit_repay(env, &user, amount, updated.principal);
 
         Ok(updated.principal)
     }
