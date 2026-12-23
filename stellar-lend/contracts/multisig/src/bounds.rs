@@ -1,9 +1,10 @@
-/// Bounds and resource limits validation module for multisig governance.
-///
-/// This module enforces explicit bounds defined in BOUNDS.md to prevent
-/// resource exhaustion and ensure bounded performance.
+//! Bounds and resource limits validation module for multisig governance.
+//!
+//! This module enforces explicit bounds defined in BOUNDS.md to prevent
+//! resource exhaustion and ensure bounded performance.
+#![allow(clippy::result_unit_err)]
 
-use soroban_sdk::{Env, Vec, Address};
+use soroban_sdk::{Address, Vec};
 
 // =========================================================================
 // Storage Bounds (B1-B4)
@@ -44,6 +45,10 @@ pub const APPROVAL_COUNT_THRESHOLD: u32 = 100;
 /// Prevents indefinitely stale proposals.
 pub const MAX_TTL_LEDGERS: u32 = 3_110_400;
 
+/// Maximum execution delay in ledgers.
+/// Approximately 180 days: 3,110,400 ledgers × 5 sec/ledger ≈ 180 days.
+pub const MAX_EXECUTION_DELAY_LEDGERS: u32 = 3_110_400;
+
 /// Minimum time-to-live (minimum useful proposal duration).
 pub const MIN_TTL_LEDGERS: u32 = 1;
 
@@ -73,7 +78,7 @@ pub const MIN_THRESHOLD: u32 = 1;
 /// Maximum cross-contract invocation argument size.
 /// Limited by Soroban frame/memory limits (~1 MB per invocation).
 /// Note: Not explicitly enforced in contract; deferred to Soroban runtime.
-pub const MAX_CONTRACT_ARGUMENT_SIZE_BYTES: u32 = 1_048_576;  // 1 MB
+pub const MAX_CONTRACT_ARGUMENT_SIZE_BYTES: u32 = 1_048_576; // 1 MB
 
 // =========================================================================
 // Bounds Validation Functions
@@ -125,6 +130,39 @@ pub fn validate_threshold(threshold: u32, signer_count: usize) -> Result<(), ()>
     Ok(())
 }
 
+/// Validate signer set and threshold to prevent bricking the multisig.
+///
+/// Ensures:
+/// - Signer count is within [1, MAX_SIGNERS]
+/// - No duplicate signers exist
+/// - 0 < threshold <= unique signers count
+///
+/// # Arguments
+/// * `signers` - Slice or reference to vector of signers
+/// * `threshold` - Approval threshold
+///
+/// # Returns
+/// * `Ok(())` if valid
+/// * `Err(())` if bounds violated, duplicates exist, or threshold unreachable
+pub fn validate_signer_set(signers: &Vec<Address>, threshold: u32) -> Result<(), ()> {
+    let len = signers.len() as usize;
+    validate_signer_count(len)?;
+    validate_threshold(threshold, len)?;
+
+    // Reject duplicate addresses: O(n^2) check bounded by MAX_SIGNERS
+    for i in 0..signers.len() {
+        let s_i = signers.get(i).unwrap();
+        for j in (i + 1)..signers.len() {
+            let s_j = signers.get(j).unwrap();
+            if s_i == s_j {
+                return Err(());
+            }
+        }
+    }
+
+    Ok(())
+}
+
 /// Validate proposal time-to-live does not exceed maximum.
 ///
 /// # Arguments
@@ -135,6 +173,21 @@ pub fn validate_threshold(threshold: u32, signer_count: usize) -> Result<(), ()>
 /// * `Err(())` if ttl_ledgers > MAX_TTL_LEDGERS
 pub fn validate_ttl(ttl_ledgers: u32) -> Result<(), ()> {
     if ttl_ledgers == 0 || ttl_ledgers > MAX_TTL_LEDGERS {
+        return Err(());
+    }
+    Ok(())
+}
+
+/// Validate execution delay does not exceed the maximum bound.
+///
+/// # Arguments
+/// * `delay` - Proposed execution delay in ledgers
+///
+/// # Returns
+/// * `Ok(())` if valid (delay <= MAX_EXECUTION_DELAY_LEDGERS)
+/// * `Err(())` if delay > MAX_EXECUTION_DELAY_LEDGERS
+pub fn validate_execution_delay(delay: u32) -> Result<(), ()> {
+    if delay > MAX_EXECUTION_DELAY_LEDGERS {
         return Err(());
     }
     Ok(())
@@ -182,7 +235,7 @@ pub fn validate_signer_shrink_guard(
 /// # Returns
 /// `true` if signer count is approaching MAX_SIGNERS (within 80%)
 pub fn is_signer_count_high(signer_count: usize) -> bool {
-    signer_count > (MAX_SIGNERS as usize * 4 / 5)  // 80% threshold
+    signer_count >= (MAX_SIGNERS as usize * 4 / 5) // 80% threshold
 }
 
 /// Check if approval count is approaching practical limits.
@@ -193,7 +246,7 @@ pub fn is_signer_count_high(signer_count: usize) -> bool {
 /// # Returns
 /// `true` if approval count is high (within 50% of threshold)
 pub fn is_approval_count_high(approval_count: u32, threshold: u32) -> bool {
-    approval_count >= (threshold / 2)  // Within 50% of quorum
+    approval_count >= (threshold / 2) // Within 50% of quorum
 }
 
 /// Estimate time remaining until proposal expiry.
@@ -205,11 +258,7 @@ pub fn is_approval_count_high(approval_count: u32, threshold: u32) -> bool {
 /// # Returns
 /// Time remaining in ledgers, or 0 if already expired
 pub fn time_until_expiry(current_ledger: u64, expires_at_ledger: u64) -> u64 {
-    if current_ledger >= expires_at_ledger {
-        0
-    } else {
-        expires_at_ledger - current_ledger
-    }
+    expires_at_ledger.saturating_sub(current_ledger)
 }
 
 /// Estimate time until upgrade can be executed (ETA).
@@ -221,16 +270,14 @@ pub fn time_until_expiry(current_ledger: u64, expires_at_ledger: u64) -> u64 {
 /// # Returns
 /// Time remaining until ETA in ledgers, or 0 if ETA has passed
 pub fn time_until_upgrade_ready(current_ledger: u64, eta_ledger: u64) -> u64 {
-    if current_ledger >= eta_ledger {
-        0
-    } else {
-        eta_ledger - current_ledger
-    }
+    eta_ledger.saturating_sub(current_ledger)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use soroban_sdk::testutils::Address as _;
+    use soroban_sdk::Env;
 
     #[test]
     fn test_batch_size_validation() {
@@ -257,6 +304,31 @@ mod tests {
         assert!(validate_threshold(5, 10).is_ok());
         assert!(validate_threshold(10, 10).is_ok());
         assert!(validate_threshold(11, 10).is_err());
+    }
+
+    #[test]
+    fn test_signer_set_validation() {
+        let env = Env::default();
+        let a1 = Address::generate(&env);
+        let a2 = Address::generate(&env);
+        let _a3 = Address::generate(&env);
+
+        let mut signers = Vec::new(&env);
+        assert!(validate_signer_set(&signers, 1).is_err()); // empty
+
+        signers.push_back(a1.clone());
+        signers.push_back(a2.clone());
+        assert!(validate_signer_set(&signers, 0).is_err()); // threshold 0
+        assert!(validate_signer_set(&signers, 1).is_ok());
+        assert!(validate_signer_set(&signers, 2).is_ok());
+        assert!(validate_signer_set(&signers, 3).is_err()); // threshold > len
+
+        // With duplicates
+        let mut dup_signers = Vec::new(&env);
+        dup_signers.push_back(a1.clone());
+        dup_signers.push_back(a2.clone());
+        dup_signers.push_back(a1.clone());
+        assert!(validate_signer_set(&dup_signers, 2).is_err()); // duplicates rejected
     }
 
     #[test]
@@ -311,5 +383,14 @@ mod tests {
         assert_eq!(time_until_upgrade_ready(100, 200), 100);
         assert_eq!(time_until_upgrade_ready(200, 200), 0);
         assert_eq!(time_until_upgrade_ready(201, 200), 0);
+    }
+
+    #[test]
+    fn test_execution_delay_validation() {
+        assert!(validate_execution_delay(0).is_ok());
+        assert!(validate_execution_delay(1).is_ok());
+        assert!(validate_execution_delay(1_000_000).is_ok());
+        assert!(validate_execution_delay(3_110_400).is_ok());
+        assert!(validate_execution_delay(3_110_401).is_err());
     }
 }

@@ -25,10 +25,12 @@ fn setup_multisig(env: &Env) -> (Address, Vec<Address>) {
     let s1 = Address::generate(env);
     let s2 = Address::generate(env);
     let s3 = Address::generate(env);
+    let s4 = Address::generate(env);
     let mut signers = Vec::new(env);
     signers.push_back(s1.clone());
     signers.push_back(s2.clone());
     signers.push_back(s3.clone());
+    signers.push_back(s4.clone());
 
     client.initialize(&signers, &2u32);
     (contract_id, signers)
@@ -72,9 +74,10 @@ fn test_batch_execute_all_eligible_success() {
         &env,
         &client,
         &signers,
-        &ProposalAction::SetThreshold(4),
+        &ProposalAction::SetThreshold(2),
         &hash_b,
     );
+    client.approve_proposal(&signers.get(2).unwrap(), &id_b);
 
     let mut ids = Vec::new(&env);
     ids.push_back(id_a);
@@ -92,7 +95,7 @@ fn test_batch_execute_all_eligible_success() {
     let p_b = client.get_proposal(&id_b);
     assert_eq!(p_b.status, ProposalStatus::Executed);
 
-    assert_eq!(client.get_threshold(), 4);
+    assert_eq!(client.get_threshold(), 2);
 }
 
 #[test]
@@ -132,6 +135,7 @@ fn test_batch_execute_mixed_actions_success() {
         &ProposalAction::RotateSigners(new_signers.clone()),
         &hash_b,
     );
+    client.approve_proposal(&signers.get(2).unwrap(), &id_b);
 
     let mut ids = Vec::new(&env);
     ids.push_back(id_a);
@@ -259,7 +263,7 @@ fn test_batch_execute_one_already_executed_rejected() {
         &env,
         &client,
         &signers,
-        &ProposalAction::SetThreshold(4),
+        &ProposalAction::SetThreshold(2),
         &hash_b,
     );
 
@@ -457,6 +461,7 @@ fn test_batch_execute_dispatch_failure_rolls_back() {
         &ProposalAction::SetThreshold(0),
         &hash_b,
     );
+    client.approve_proposal(&signers.get(2).unwrap(), &id_b);
 
     let mut ids = Vec::new(&env);
     ids.push_back(id_a);
@@ -516,9 +521,10 @@ fn test_batch_execute_emits_event() {
         &env,
         &client,
         &signers,
-        &ProposalAction::SetThreshold(4),
+        &ProposalAction::SetThreshold(2),
         &hash_b,
     );
+    client.approve_proposal(&signers.get(2).unwrap(), &id_b);
 
     let mut ids = Vec::new(&env);
     ids.push_back(id_a);
@@ -563,7 +569,7 @@ fn test_batch_execute_atomicity_on_validation_failure() {
         &env,
         &client,
         &signers,
-        &ProposalAction::SetThreshold(4),
+        &ProposalAction::SetThreshold(2),
         &hash_b,
     );
 
@@ -593,4 +599,75 @@ fn test_batch_execute_atomicity_on_validation_failure() {
         ProposalStatus::Executed,
         "id_b must remain Executed after failed batch"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Error handling & iterator replacement tests (issue #2401)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn execute_unknown_proposal_returns_error() {
+    let env = make_env();
+    let (contract_id, signers) = setup_multisig(&env);
+    let client = MultisigContractClient::new(&env, &contract_id);
+
+    let mut ids = Vec::new(&env);
+    ids.push_back(9999u64); // Unknown proposal ID
+
+    let mut hashes = Vec::new(&env);
+    hashes.push_back(make_bytes(&env, b"dummy_hash"));
+
+    let res = client.try_batch_execute(&signers.get(0).unwrap(), &ids, &hashes);
+    assert_eq!(res, Err(Ok(MultisigError::ProposalNotFound)));
+}
+
+#[test]
+fn batch_with_duplicate_ids_rejected() {
+    let env = make_env();
+    let (contract_id, signers) = setup_multisig(&env);
+    let client = MultisigContractClient::new(&env, &contract_id);
+
+    let hash_a = make_bytes(&env, b"hash_a");
+    let hash_b = make_bytes(&env, b"hash_b");
+
+    let id_a = create_passed_proposal(
+        &env,
+        &client,
+        &signers,
+        &ProposalAction::SetThreshold(2),
+        &hash_a,
+    );
+    let id_b = create_passed_proposal(
+        &env,
+        &client,
+        &signers,
+        &ProposalAction::SetThreshold(2),
+        &hash_b,
+    );
+
+    // Batch with duplicate proposal IDs: [id_a, id_b, id_a]
+    let mut ids = Vec::new(&env);
+    ids.push_back(id_a);
+    ids.push_back(id_b);
+    ids.push_back(id_a);
+
+    let mut hashes = Vec::new(&env);
+    hashes.push_back(hash_a.clone());
+    hashes.push_back(hash_b);
+    hashes.push_back(hash_a);
+
+    let res = client.try_batch_execute(&signers.get(0).unwrap(), &ids, &hashes);
+    assert_eq!(res, Err(Ok(MultisigError::DuplicateProposalId)));
+}
+
+#[test]
+fn test_approval_binding_hash_unknown_proposal_returns_error() {
+    let env = make_env();
+    let (contract_id, signers) = setup_multisig(&env);
+    let client = MultisigContractClient::new(&env, &contract_id);
+    let approver = signers.get(0).unwrap();
+
+    let unknown_id = 8888u64;
+    let res = client.try_approval_binding_hash(&unknown_id, &approver);
+    assert_eq!(res, Err(Ok(MultisigError::ProposalNotFound)));
 }

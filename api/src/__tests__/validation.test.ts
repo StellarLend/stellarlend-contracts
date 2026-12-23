@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import request from 'supertest';
 import { z } from 'zod';
-import { validateBody, lendingRequestSchema } from '../middleware/validation';
+import { validateBody, lendingRequestSchema, submitRequestSchema } from '../middleware/validation';
 import { I128String, StellarAddress } from '../utils/validators';
 import { ValidationError } from '../utils/errors';
 
@@ -1052,5 +1052,32 @@ describe('validateBody error shaping', () => {
     validateBody(exploding as any)({ body: {} } as any, makeRes(), next);
 
     expect(next).toHaveBeenCalledWith(boom);
+  });
+});
+
+describe('Prepare-and-Submit Schema Validation', () => {
+  it('lendingRequestSchema accepts { userAddress, assetAddress?, amount } without userSecret', () => {
+    const res = lendingRequestSchema.safeParse({
+      userAddress: VALID_USER_ADDRESS,
+      assetAddress: VALID_ASSET_ADDRESS,
+      amount: '1000000',
+    });
+    expect(res.success).toBe(true);
+  });
+
+  it('lendingRequestSchema rejects requests containing userSecret', () => {
+    const res = lendingRequestSchema.safeParse({
+      userAddress: VALID_USER_ADDRESS,
+      amount: '1000000',
+      userSecret: VALID_USER_SECRET,
+    });
+    expect(res.success).toBe(false);
+  });
+
+  it('submitRequestSchema accepts non-empty xdr and rejects empty or unknown fields', () => {
+    expect(submitRequestSchema.safeParse({ xdr: 'AAAA...' }).success).toBe(true);
+    expect(submitRequestSchema.safeParse({}).success).toBe(false);
+    expect(submitRequestSchema.safeParse({ xdr: '   ' }).success).toBe(false);
+    expect(submitRequestSchema.safeParse({ xdr: 'AAAA...', userSecret: 'S...' }).success).toBe(false);
   });
 });

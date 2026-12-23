@@ -72,18 +72,9 @@ mod lifecycle_e2e_tests {
     #[test]
     fn conservation_before_cliff() {
         let mut c = setup();
-        // `claim` returns `NothingToClaim` (an error), not `Ok(0)`, when
-        // nothing is claimable -- see `cliff_bound_test::accepts_cliff_equal_to_duration`,
-        // `milestone_schedule_test::linear_vested_before_cliff_zero`,
-        // `vesting_contract_test::test_claim_before_cliff_returns_nothing_to_claim`,
-        // and `pause_offset_test.rs`, all of which already exercise and
-        // depend on this behavior.
-        let err = c.claim("alice", 100).unwrap_err();
-        assert_eq!(
-            err,
-            VestingError::NothingToClaim,
-            "nothing claimable before cliff"
-        );
+        // `claim` returns 0 when nothing is claimable (to allow idempotent calls).
+        let claimed = c.claim("alice", 100).expect("claim should return 0");
+        assert_eq!(claimed, 0, "nothing claimable before cliff");
         assert_eq!(c.balance_of("alice"), 0);
         assert_eq!(c.total_locked(), PRINCIPAL);
         assert_conservation(&c, "before cliff");
@@ -113,7 +104,7 @@ mod lifecycle_e2e_tests {
         // for the full three-way split), so it is not used here.
         assert_eq!(c.balance_of("alice"), 300);
         assert_eq!(c.balance_of("treasury"), 0);
-        assert_eq!(c.total_locked(), 500, "500 of 1000 remain unvested");
+        assert_eq!(c.total_locked(), 700, "700 of 1000 remain locked");
 
         // balance_of("contract") holds the 200 vested-but-unclaimed plus the
         // 500 still-unvested = 700.
@@ -131,20 +122,14 @@ mod lifecycle_e2e_tests {
     ///
     /// Vested at t=500 = 500; already claimed = 300; remaining vested (claimable) = 200.
     /// Unvested at t=500 = 500 → clawed back to treasury.
-    /// Conservation: alice=300 + treasury=500 + locked=200 == 1_000.
+    /// Conservation: alice_claimed + contract_remaining + treasury == 1_000.
     ///
-    /// Wait — after partial claim of 300 from 500 vested, releasing means:
-    ///   released = 500, claimed = 300, claimable = 200, locked = 500 (unvested).
+    /// After partial claim of 300 from 500 vested:
+    ///   released = 500, claimed = 300, claimable = 200, unvested = 500.
     /// On revoke at t=500:
-    ///   clawback = locked = 500 → treasury gets 500.
-    ///   remaining claimable = 200 stays for alice.
-    ///
-    /// Conservation: alice_balance=300 + treasury=500 + total_locked=0 = 800 ≠ 1_000.
-    ///
-    /// Note: total_locked tracks unvested tokens. After revoke total_locked=0.
-    /// The 200 still claimable by alice is in "released but not claimed" state,
-    /// which lives in balance_of("contract"). Conservation must account for it:
-    ///   alice_claimed_so_far + contract_remaining + treasury = 1_000
+    ///   clawback = unvested = 500 → treasury gets 500.
+    ///   remaining claimable = 200 stays in the contract vault (and `total_locked`)
+    ///   for alice to claim.
     #[test]
     fn full_lifecycle_partial_claim_then_revoke() {
         let mut c = setup();
@@ -161,7 +146,16 @@ mod lifecycle_e2e_tests {
         assert_eq!(clawback, 500, "treasury should receive 500 unvested tokens");
 
         assert_eq!(c.balance_of("treasury"), 500);
-        assert_eq!(c.total_locked(), 0, "no more locked after revoke");
+        assert_eq!(c.balance_of("contract"), 200);
+        assert_eq!(
+            c.total_locked(),
+            200,
+            "retained vested-but-unclaimed tokens remain locked until claimed"
+        );
+        assert_eq!(
+            c.balance_of("alice") + c.balance_of("contract") + c.balance_of("treasury"),
+            PRINCIPAL
+        );
 
         // Step 3: alice claims her remaining vested 200
         let remaining = c
@@ -169,6 +163,7 @@ mod lifecycle_e2e_tests {
             .expect("post-revoke claim should succeed");
         assert_eq!(remaining, 200);
         assert_eq!(c.balance_of("alice"), 500);
+        assert_eq!(c.total_locked(), 0);
 
         // Final conservation: alice=500 + treasury=500 + locked=0 == 1_000
         assert_eq!(
@@ -202,10 +197,9 @@ mod lifecycle_e2e_tests {
             PRINCIPAL
         );
 
-        // Alice has nothing to claim after full pre-cliff revoke (an error,
-        // not `Ok(0)` -- see the comment in `conservation_before_cliff`).
-        let err = c.claim("alice", 500).unwrap_err();
-        assert_eq!(err, VestingError::NothingToClaim);
+        // Alice has nothing to claim after full pre-cliff revoke (returns 0).
+        let claimed = c.claim("alice", 500).expect("claim should return 0");
+        assert_eq!(claimed, 0);
     }
 
     // ── Requirement 4: revoke after partial vesting ───────────────────────────
@@ -225,7 +219,7 @@ mod lifecycle_e2e_tests {
             .expect("revoke should succeed");
         assert_eq!(clawback, 200, "200 unvested tokens clawed back");
         assert_eq!(c.balance_of("treasury"), 200);
-        assert_eq!(c.total_locked(), 0);
+        assert_eq!(c.total_locked(), 800);
 
         // contract still holds the 800 vested-but-unclaimed tokens
         assert_eq!(c.balance_of("contract"), 800);
@@ -237,6 +231,7 @@ mod lifecycle_e2e_tests {
         assert_eq!(claimed, 800);
         assert_eq!(c.balance_of("alice"), 800);
         assert_eq!(c.balance_of("contract"), 0);
+        assert_eq!(c.total_locked(), 0);
 
         // Final conservation: 800 + 200 + 0 == 1_000
         assert_eq!(
@@ -332,10 +327,9 @@ mod lifecycle_e2e_tests {
         assert_eq!(c.total_locked(), 1_000);
         assert_conservation(&c, "t=0");
 
-        // t=199: one second before cliff, still nothing claimable (an
-        // error, not `Ok(0)` -- see the comment in `conservation_before_cliff`).
-        let pre_cliff_err = c.claim("alice", 199).unwrap_err();
-        assert_eq!(pre_cliff_err, VestingError::NothingToClaim);
+        // t=199: one second before cliff, still nothing claimable (returns 0)
+        let pre_cliff = c.claim("alice", 199).expect("claim before cliff returns 0");
+        assert_eq!(pre_cliff, 0);
         assert_conservation(&c, "t=199");
 
         // t=200: cliff; vested = 200 (200/1000 of total)
@@ -358,10 +352,9 @@ mod lifecycle_e2e_tests {
         assert_eq!(clawback, 100);
         assert_conservation(&c, "t=900 post-revoke");
 
-        // alice has nothing left to claim (all already claimed) -- an
-        // error, not `Ok(0)` (see the comment in `conservation_before_cliff`).
-        let final_claim_err = c.claim("alice", 900).unwrap_err();
-        assert_eq!(final_claim_err, VestingError::NothingToClaim);
+        // alice has nothing left to claim (all already claimed) -- returns 0
+        let final_claim = c.claim("alice", 900).expect("claim should return 0");
+        assert_eq!(final_claim, 0);
 
         // Final state
         assert_eq!(c.balance_of("alice"), 900);

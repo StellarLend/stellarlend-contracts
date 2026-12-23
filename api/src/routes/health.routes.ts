@@ -53,10 +53,12 @@ function safeHandler(
       const result = handler(req, res);
       if (result && typeof (result as Promise<unknown>).then === 'function') {
         (result as Promise<unknown>).catch((err) => {
-          logger.error(
-            { err, route: name, method: req.method, path: req.originalUrl },
-            'health route handler failed',
-          );
+          logger.error('health route handler failed', {
+            err,
+            route: name,
+            method: req.method,
+            path: req.originalUrl,
+          });
           if (!res.headersSent) {
             res.status(503).json({
               status: 'error',
@@ -67,10 +69,12 @@ function safeHandler(
         });
       }
     } catch (err) {
-      logger.error(
-        { err, route: name, method: req.method, path: req.originalUrl },
-        'health route handler threw',
-      );
+      logger.error('health route handler threw', {
+        err,
+        route: name,
+        method: req.method,
+        path: req.originalUrl,
+      });
       if (!res.headersSent) {
         res.status(503).json({
           status: 'error',

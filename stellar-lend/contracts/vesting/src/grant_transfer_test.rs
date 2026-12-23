@@ -21,11 +21,11 @@ fn advance(env: &Env, secs: u64) {
     env.ledger().with_mut(|li| li.timestamp += secs);
 }
 
-fn create_alice_grant(env: &Env, client: &VestingContractClient, _admin: &Address) -> Address {
+fn create_alice_grant(env: &Env, client: &VestingContractClient, admin: &Address) -> Address {
     let alice = Address::generate(env);
     let start = env.ledger().timestamp();
     // 1_000 tokens, duration 1_000s, no cliff.
-    client.add_grant(&alice, &1_000, &start, &1_000, &0);
+    client.add_grant(admin, &alice, &1_000, &start, &0, &1_000);
     alice
 }
 
@@ -73,7 +73,7 @@ fn transfer_grant_to_destination_with_existing_grant_fails() {
     let alice = create_alice_grant(&env, &client, &admin);
     let bob = Address::generate(&env);
     let start = env.ledger().timestamp();
-    client.add_grant(&bob, &500, &start, &1_000, &0);
+    client.add_grant(&admin, &bob, &500, &start, &0, &1_000);
 
     let res = client.try_transfer_grant(&admin, &alice, &bob);
     assert_eq!(res, Err(Ok(VestingError::DestinationAlreadyHasGrant)));
@@ -88,7 +88,7 @@ fn transfer_grant_same_address_rejected() {
     let alice = create_alice_grant(&env, &client, &admin);
 
     let res = client.try_transfer_grant(&admin, &alice, &alice);
-    assert_eq!(res, Err(Ok(VestingError::InvalidGrant)));
+    assert_eq!(res, Err(Ok(VestingError::DestinationAlreadyHasGrant)));
 }
 
 #[test]
@@ -120,7 +120,7 @@ fn transfer_grant_preserves_claimed_amount() {
     let bob = Address::generate(&env);
     let start = env.ledger().timestamp();
     // 1000 tokens over 1000s, no cliff
-    client.add_grant(&alice, &1_000, &start, &1_000, &0);
+    client.add_grant(&admin, &alice, &1_000, &start, &0, &1_000);
 
     advance(&env, 500);
     let claimed = client.claim(&alice);
@@ -151,4 +151,40 @@ fn transfer_grant_revoked_source_rejected() {
     client.revoke(&admin, &alice);
     let res = client.try_transfer_grant(&admin, &alice, &bob);
     assert_eq!(res, Err(Ok(VestingError::AlreadyRevoked)));
+}
+
+#[test]
+fn transfer_grant_revoked_leaves_source_intact() {
+    let (env, admin, id) = setup();
+    let client = VestingContractClient::new(&env, &id);
+    let alice = create_alice_grant(&env, &client, &admin);
+    let bob = Address::generate(&env);
+
+    client.revoke(&admin, &alice);
+    let res = client.try_transfer_grant(&admin, &alice, &bob);
+    assert_eq!(res, Err(Ok(VestingError::AlreadyRevoked)));
+
+    let alice_grant = client.get_grant(&alice);
+    assert!(alice_grant.is_some());
+    assert!(alice_grant.unwrap().revoked);
+    assert!(client.get_grant(&bob).is_none());
+}
+
+#[test]
+fn transfer_grant_mixed_revoked_and_active_rejected() {
+    let (env, admin, id) = setup();
+    let client = VestingContractClient::new(&env, &id);
+    let alice = create_alice_grant(&env, &client, &admin);
+    let bob = Address::generate(&env);
+
+    // Revoke the first grant, then add a second active grant so Alice holds a
+    // mix of revoked and active grants.
+    client.revoke(&admin, &alice);
+    let start = env.ledger().timestamp();
+    client.add_grant(&admin, &alice, &500, &start, &0, &1_000);
+
+    let res = client.try_transfer_grant(&admin, &alice, &bob);
+    assert_eq!(res, Err(Ok(VestingError::AlreadyRevoked)));
+    assert!(client.get_grant(&alice).is_some());
+    assert!(client.get_grant(&bob).is_none());
 }

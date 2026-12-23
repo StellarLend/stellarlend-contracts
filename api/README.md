@@ -32,7 +32,13 @@ SOROBAN_RPC_URL=https://soroban-testnet.stellar.org
 CONTRACT_ID=<your_deployed_contract_id>
 JWT_SECRET=<your_secret_key>
 STELLAR_API_HOOK_SECRET=<your_hook_secret>
+CORS_ALLOWED_ORIGINS=https://app.example.com,https://admin.example.com
+TRUST_PROXY=false
 ```
+
+`TRUST_PROXY` is false by default, preserving direct peer IP behavior. When the API runs behind a trusted load balancer or ingress, set it to `1` for one proxy hop (or to the exact number of trusted hops). Boolean `true` is also accepted. Only enable this in a deployment where untrusted clients cannot bypass the proxy, because forwarded addresses are security-sensitive.
+
+`CORS_ALLOWED_ORIGINS` is a comma-separated list of browser origins. Entries are trimmed and empty entries are ignored. In production, the default is an empty list, so cross-origin access is denied unless origins are explicitly configured. In development, the default is `*`.
 
 Circuit breaker tuning (optional, environment variables):
 
@@ -84,45 +90,85 @@ The health endpoint now includes Soroban RPC circuit breaker metrics under `serv
 }
 ```
 
+### Token Generation
+`POST /api/lending/token` - Generate a JWT bearer token for an authenticated Stellar address
+
+Request body:
+```json
+{
+  "address": "G...",
+  "network": "testnet"
+}
+```
+Response:
+```json
+{
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+}
+```
+
+Tokens can also be generated directly in backend code using `generateToken(address, network)` from `middleware/authorization`.
+
+## Lending Write Operations (Authentication Required)
+
+All lending write routes (`/deposit`, `/borrow`, `/repay`, `/withdraw`) require:
+1. `Authorization: Bearer <token>` header with a valid JWT token.
+2. Address binding: `userAddress` in the request body must match the authenticated `address` in the token.
+
+Requests without a valid token return HTTP `401 Unauthorized`. Requests where the authenticated address does not match `userAddress` in the body return HTTP `403 Forbidden`.
+
 ### Deposit Collateral
 `POST /api/lending/deposit`
+Headers: `Authorization: Bearer <token>`
 ```json
 {
   "userAddress": "G...",
-  "amount": "10000000",
-  "userSecret": "S..."
+  "amount": "10000000"
 }
 ```
+Returns `{ "xdr": "...", "networkPassphrase": "..." }` for client-side signing.
 
 ### Borrow Assets
 `POST /api/lending/borrow`
+Headers: `Authorization: Bearer <token>`
 ```json
 {
   "userAddress": "G...",
-  "amount": "5000000",
-  "userSecret": "S..."
+  "amount": "5000000"
 }
 ```
+Returns `{ "xdr": "...", "networkPassphrase": "..." }` for client-side signing.
 
 ### Repay Debt
 `POST /api/lending/repay`
+Headers: `Authorization: Bearer <token>`
 ```json
 {
   "userAddress": "G...",
-  "amount": "5500000",
-  "userSecret": "S..."
+  "amount": "5500000"
 }
 ```
+Returns `{ "xdr": "...", "networkPassphrase": "..." }` for client-side signing.
 
 ### Withdraw Collateral
 `POST /api/lending/withdraw`
+Headers: `Authorization: Bearer <token>`
 ```json
 {
   "userAddress": "G...",
-  "amount": "2000000",
-  "userSecret": "S..."
+  "amount": "2000000"
 }
 ```
+Returns `{ "xdr": "...", "networkPassphrase": "..." }` for client-side signing.
+
+### Submit Signed Transaction
+`POST /api/lending/submit` (requires `Authorization: Bearer <jwt>`)
+```json
+{
+  "xdr": "<client-signed-transaction-xdr>"
+}
+```
+Verifies that the transaction's source account matches the authenticated JWT address, submits the signed XDR to Stellar, and monitors confirmation.
 
 All amounts in stroops (1 XLM = 10,000,000 stroops)
 
@@ -133,7 +179,7 @@ Lending routes validate request bodies before calling Stellar or Soroban service
 - `userAddress` must be a valid Stellar account or contract address.
 - `assetAddress` is optional, but when provided must be a valid Stellar account or contract address.
 - `amount` must be a base-10 integer string, greater than zero, and within the signed i128 range (`-170141183460469231731687303715884105728` through `170141183460469231731687303715884105727`).
-- `userSecret` is required and must be a non-empty string.
+- Unknown fields (such as `userSecret`) are rejected. Secrets must never be sent over HTTP.
 
 Validation failures return HTTP `400` with the shared error shape:
 
