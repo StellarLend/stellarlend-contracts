@@ -1,4 +1,5 @@
 import dotenv from 'dotenv';
+import { StrKey } from '@stellar/stellar-sdk';
 
 dotenv.config();
 
@@ -149,6 +150,10 @@ function validateConfig(cfg: typeof config): void {
     throw new Error('Config: NETWORK_PASSPHRASE must not be empty');
   }
 
+  if (cfg.stellar.ammContractId && !StrKey.isValidContract(cfg.stellar.ammContractId)) {
+    throw new Error(`Config: AMM_CONTRACT_ID must be a valid contract address, got "${cfg.stellar.ammContractId}"`);
+  }
+
   // --- auth ---
   if (cfg.auth.jwtSecret.trim() === '') {
     throw new Error('Config: JWT_SECRET must not be empty');
@@ -288,6 +293,7 @@ export const config = {
     sorobanRpcUrl: stringEnv('SOROBAN_RPC_URL', 'https://soroban-testnet.stellar.org'),
     networkPassphrase: stringEnv('NETWORK_PASSPHRASE', 'Test SDF Network ; September 2015'),
     contractId: stringEnv('CONTRACT_ID', ''),
+    ammContractId: stringEnv('AMM_CONTRACT_ID', ''),
   },
   auth: {
     jwtSecret: stringEnv('JWT_SECRET', 'default-secret-change-me'),
