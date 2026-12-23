@@ -3736,6 +3736,103 @@ impl LendingContract {
         read_position_summary(&env, &user).0.health_factor
     }
 
+    // Return the maximum additional amount `user` can borrow under the
+    // configured max LTV, accrued debt, and oracle valuation.
+    // Returns `0` when valuation prices are stale or unavailable.
+    pub fn get_max_borrow(env: Env, user: Address) -> i128 {
+        if require_fresh_valuation_prices(&env).is_err() {
+            return 0;
+        }
+        let (position, price_stale) = read_position_summary(&env, &user);
+        if price_stale || position.collateral <= 0 {
+            return 0;
+        }
+        let Ok(collateral_value) = value_collateral(&env, position.collateral) else {
+            return 0;
+        };
+        let Ok(max_debt_value) =
+            math::compute_max_borrow(collateral_value, Self::max_ltv_bps_config(&env))
+        else {
+            return 0;
+        };
+        let capacity = if uses_cross_asset_valuation(&env) {
+            let Some(debt_asset) = env
+                .storage()
+                .instance()
+                .get::<_, Address>(&DataKey::ValuationDebtAsset)
+            else {
+                return 0;
+            };
+            let Ok(record) = cross_asset::get_price_for_asset(&env, &debt_asset) else {
+                return 0;
+            };
+            if record.price <= 0 {
+                return 0;
+            }
+            match math::checked_mul_div_floor(max_debt_value, ORACLE_PRICE_SCALE, record.price) {
+                Ok(v) => v,
+                Err(_) => return 0,
+            }
+        } else {
+            max_debt_value
+        };
+        capacity.saturating_sub(position.debt).max(0)
+    }
+
+    // Return the maximum collateral amount `user` can withdraw while keeping
+    // their position solvent (health factor >= 1.0) after interest accrual.
+    // Returns `0` when valuation prices are stale or unavailable.
+    pub fn get_max_withdraw(env: Env, user: Address) -> i128 {
+        if require_fresh_valuation_prices(&env).is_err() {
+            return 0;
+        }
+        let (position, price_stale) = read_position_summary(&env, &user);
+        if price_stale || position.collateral <= 0 {
+            return 0;
+        }
+        if position.debt <= 0 {
+            return position.collateral;
+        }
+        let threshold = Self::get_liquidation_threshold_bps(env.clone());
+        if threshold <= 0 {
+            return 0;
+        }
+        let Ok(debt_value) = value_debt(&env, position.debt) else {
+            return 0;
+        };
+        let Ok(min_collateral_value) =
+            math::checked_mul_div_ceil(debt_value, HEALTH_FACTOR_SCALE, threshold)
+        else {
+            return 0;
+        };
+        let min_collateral = if uses_cross_asset_valuation(&env) {
+            let Some(collateral_asset) = env
+                .storage()
+                .instance()
+                .get::<_, Address>(&DataKey::ValuationCollateralAsset)
+            else {
+                return 0;
+            };
+            let Ok(record) = cross_asset::get_price_for_asset(&env, &collateral_asset) else {
+                return 0;
+            };
+            if record.price <= 0 {
+                return 0;
+            }
+            match math::checked_mul_div_ceil(
+                min_collateral_value,
+                ORACLE_PRICE_SCALE,
+                record.price,
+            ) {
+                Ok(v) => v,
+                Err(_) => return 0,
+            }
+        } else {
+            min_collateral_value
+        };
+        position.collateral.saturating_sub(min_collateral).max(0)
+    }
+
     pub fn get_protocol_metrics(env: Env) -> ProtocolMetrics {
         let total_borrow: i128 = env
             .storage()
@@ -5550,14 +5647,10 @@ fn assert_position_within_bps(
     if debt > 0 {
         let collateral_value = value_collateral(env, collateral)?;
         let debt_value = value_debt(env, debt)?;
-        let weighted_collateral = collateral_value
-            .checked_mul(threshold)
-            .ok_or(LendingError::Overflow)?;
-        let required_collateral = HEALTH_FACTOR_SCALE
-            .checked_mul(debt_value)
-            .ok_or(LendingError::Overflow)?;
+        let max_debt_value = math::compute_max_borrow(collateral_value, threshold)
+            .map_err(|_| LendingError::Overflow)?;
 
-        if weighted_collateral < required_collateral {
+        if debt_value > max_debt_value {
             return Err(LendingError::InsufficientCollateral);
         }
     }
