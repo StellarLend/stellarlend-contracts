@@ -264,6 +264,46 @@ npm run build
 npm start
 ```
 
+## Docker
+
+Build the production image from the repository root:
+
+```bash
+docker build -t stellarlend-api api/
+```
+
+Run the container with the required production environment variables (`NODE_ENV=production` is set by default in the image, which requires a strong `JWT_SECRET` and a non-empty `CONTRACT_ID`):
+
+```bash
+docker run --rm \
+  -p 3000:3000 \
+  -e JWT_SECRET="<your_strong_jwt_secret>" \
+  -e CONTRACT_ID="<your_deployed_contract_id>" \
+  stellarlend-api
+```
+
+### Required & Common Environment Variables
+
+| Variable | Required in Production | Default | Description |
+| --- | --- | --- | --- |
+| `JWT_SECRET` | Yes | — | Strong signing secret for JWT authentication (insecure defaults are rejected when `NODE_ENV=production`) |
+| `CONTRACT_ID` | Yes | — | Deployed StellarLend Soroban contract ID |
+| `PORT` | No | `3000` | HTTP server port (exposed by the container and used by `HEALTHCHECK`) |
+| `STELLAR_NETWORK` | No | `testnet` | Stellar network (`testnet`, `public`, or `futurenet`) |
+| `HORIZON_URL` | No | `https://horizon-testnet.stellar.org` | Stellar Horizon server URL |
+| `SOROBAN_RPC_URL` | No | `https://soroban-testnet.stellar.org` | Soroban RPC endpoint URL |
+| `STELLAR_API_HOOK_SECRET` | No | — | Shared HMAC-SHA256 secret for `/api/lending/hooks/*` |
+| `CORS_ALLOWED_ORIGINS` | No | `""` (deny all) | Comma-separated list of allowed browser origins |
+| `TRUST_PROXY` | No | `false` | Trusted reverse-proxy hop count or boolean |
+
+Verify the running container:
+
+```bash
+curl http://localhost:3000/api/health
+```
+
+The image runs as the non-root `node` user, includes a Docker `HEALTHCHECK` against `GET /api/health`, and excludes `.env*`, `coverage`, `node_modules`, `dist`, and test files via `.dockerignore`.
+
 ## Project Structure
 
 ```
