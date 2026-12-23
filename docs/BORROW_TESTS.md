@@ -1,100 +1,100 @@
-# Borrow Function Test Suite — ⚠️ ASPIRATIONAL / NOT YET IMPLEMENTED
+# Borrow Function Test Suite
 
-> **Status**: This document describes a planned test suite that has **not been
-> implemented**. None of the test files, module paths, or coverage figures below
-> exist in the repository. Do not treat them as ground truth.
->
-> Tracked by: issue #1754
+This page maps borrow rules to the tests currently present in
+`stellar-lend/contracts/lending`. Tests in the coverage table are enabled; tests
+marked `#[ignore]` are listed separately under [Known gaps / ignored tests](#known-gaps--ignored-tests)
+and must not be counted as coverage.
 
----
+## Active coverage
 
-## Why this document exists
+| Borrow rule | Test file and test names | Run |
+|---|---|---|
+| Minimum borrow amount | [`src/lib.rs`](../stellar-lend/contracts/lending/src/lib.rs): `test_borrow_below_minimum_rejected`, `test_borrow_exactly_minimum_accepted` | `cargo test -p stellarlend-lending --lib test_borrow_below_minimum_rejected`<br>`cargo test -p stellarlend-lending --lib test_borrow_exactly_minimum_accepted` |
+| Maximum LTV and collateral boundary | [`tests/ltv_threshold_test.rs`](../stellar-lend/contracts/lending/tests/ltv_threshold_test.rs): `borrow_limited_by_ltv_not_threshold`<br>[`src/borrow_health_factor_test.rs`](../stellar-lend/contracts/lending/src/borrow_health_factor_test.rs): `borrow_one_unit_past_health_factor_threshold_rejected`, `healthy_borrow_succeeds_with_sufficient_collateral` | `cargo test -p stellarlend-lending --test ltv_threshold_test borrow_limited_by_ltv_not_threshold`<br>`cargo test -p stellarlend-lending --lib borrow_health_factor_test` |
+| Maximum-borrow formula properties | [`src/max_borrow_proptest.rs`](../stellar-lend/contracts/lending/src/max_borrow_proptest.rs): `solvency_bound`, `exact_formula`, `ltv_monotonicity` (pure formula properties; not an end-to-end contract test) | `cargo test -p stellarlend-lending --lib max_borrow_proptest` |
+| Protocol debt ceiling | [`tests/borrow_against_collateral_test.rs`](../stellar-lend/contracts/lending/tests/borrow_against_collateral_test.rs): `borrow_against_collateral_enforces_debt_ceiling` | `cargo test -p stellarlend-lending --test borrow_against_collateral_test borrow_against_collateral_enforces_debt_ceiling` |
+| Isolation debt ceiling | [`tests/borrow_against_collateral_test.rs`](../stellar-lend/contracts/lending/tests/borrow_against_collateral_test.rs): `borrow_against_collateral_enforces_isolation_ceiling` | `cargo test -p stellarlend-lending --test borrow_against_collateral_test borrow_against_collateral_enforces_isolation_ceiling` |
+| Borrow-index accrual | [`src/borrow_index_test.rs`](../stellar-lend/contracts/lending/src/borrow_index_test.rs): `test_index_advances_on_borrow` | `cargo test -p stellarlend-lending --lib borrow_index_test` |
+| Accrued debt during a subsequent borrow | [`tests/borrow_against_collateral_test.rs`](../stellar-lend/contracts/lending/tests/borrow_against_collateral_test.rs): `isolation_debt_tracks_principal_delta_including_accrued_interest` | `cargo test -p stellarlend-lending --test borrow_against_collateral_test isolation_debt_tracks_principal_delta_including_accrued_interest` |
+| Emergency shutdown and recovery gating | [`src/emergency_state_matrix_test.rs`](../stellar-lend/contracts/lending/src/emergency_state_matrix_test.rs): `shutdown_blocks_borrow`, `recovery_blocks_borrow` | `cargo test -p stellarlend-lending --lib emergency_state_matrix_test` |
 
-This file was written speculatively to describe what a complete borrow test suite
-should look like. It was committed before the implementation existed, making it a
-misleading "documentation debt" artifact.
+`src` unit-test commands use Cargo's `--lib` target and module/test-name filter.
+Tests under `tests/` are separate integration-test targets, so their commands
+use `--test` instead.
 
----
+## Known gaps / ignored tests
 
-## Current state of `borrow` in `retired prototype`
+Borrow-specific granular pause coverage is currently ignored, so pause gating
+should not be described as actively tested: [`src/granular_pause_ops_test.rs`](../stellar-lend/contracts/lending/src/granular_pause_ops_test.rs):
+`borrow_specific_pause_blocks_borrow`, `borrow_all_pause_blocks_borrow`;
+[`src/cross_asset_test.rs`](../stellar-lend/contracts/lending/src/cross_asset_test.rs):
+`test_borrow_asset_paused`.
 
-- `stellar-lend/contracts/lending/src/borrow.rs` — **does not exist**. The
-  module is not declared in `lib.rs`.
-- The bare-bones `borrow` entry-point used by `retired prototype`'s basic test suite is
-  implemented directly in `lib.rs` and is not the full `borrow_asset` function
-  described below.
-- There is **no** `src/tests/borrow_test.rs` file.
-- There is **no** `tests::borrow_test` module.
-- Test coverage for borrow logic: **0%** (no dedicated tests exist).
+Other borrow and borrow-adjacent tests marked `#[ignore]`:
 
----
+- [`src/borrow_health_factor_test.rs`](../stellar-lend/contracts/lending/src/borrow_health_factor_test.rs):
+  `borrow_at_exact_health_factor_threshold_succeeds`,
+  `borrow_rejects_when_weighted_collateral_multiplication_overflows`,
+  `borrow_rejects_when_post_borrow_total_debt_exceeds_ceiling_by_one`,
+  `borrow_at_exact_debt_ceiling_succeeds`,
+  `second_borrow_with_accrued_interest_requires_extra_collateral`.
+- [`src/borrow_isolation_tier_test.rs`](../stellar-lend/contracts/lending/src/borrow_isolation_tier_test.rs):
+  `test_borrow_within_isolation_ceiling_succeeds`,
+  `test_borrow_exceeding_isolation_ceiling_rejected`,
+  `test_cumulative_borrows_reach_isolation_ceiling`,
+  `test_repay_frees_isolation_tier_capacity`,
+  `test_full_repay_resets_isolation_debt`,
+  `test_disabling_isolation_removes_ceiling_check`.
+- [`src/isolation_mode_test.rs`](../stellar-lend/contracts/lending/src/isolation_mode_test.rs):
+  `test_non_isolated_asset_borrow_unrestricted`,
+  `test_non_isolated_asset_isolation_debt_not_tracked`,
+  `test_isolated_borrow_within_ceiling_succeeds`,
+  `test_isolated_borrow_exactly_at_ceiling_succeeds`,
+  `test_isolated_borrow_exceeds_ceiling_rejected`,
+  `test_isolation_debt_increments_on_borrow`,
+  `test_cumulative_borrows_hit_ceiling`,
+  `test_cumulative_borrows_just_within_ceiling`,
+  `test_isolation_debt_decrements_on_repay`,
+  `test_full_repay_resets_isolation_debt`,
+  `test_repay_frees_ceiling_space_for_new_borrow`,
+  `test_ceiling_update_tightens_immediately`,
+  `test_ceiling_update_relaxes_immediately`,
+  `test_disabling_isolation_removes_ceiling_enforcement`,
+  `test_check_isolation_ceiling_view_reflects_outstanding_debt`,
+  `test_over_repay_does_not_make_isolation_debt_negative`,
+  `test_large_ceiling_no_overflow`,
+  `test_isolated_collateral_ceiling_still_applies_in_cross_position`.
+- [`src/isolation_invariants_test.rs`](../stellar-lend/contracts/lending/src/isolation_invariants_test.rs):
+  `ceiling_update_cannot_drop_below_outstanding_isolated_debt`,
+  `ceiling_update_at_current_debt_is_valid_and_leaves_no_capacity`,
+  `disabling_isolation_preserves_debt_but_explicitly_removes_the_ceiling`,
+  `repayments_release_tracker_retained_when_isolation_is_disabled`,
+  `partial_repayments_release_exact_capacity_for_repeated_borrow_cycles`,
+  `rejected_borrow_leaves_both_debt_and_isolation_tracker_unchanged`,
+  `non_isolated_borrow_does_not_create_or_mutate_isolation_capacity`,
+  `ceiling_increase_restores_only_the_newly_added_capacity`,
+  `failed_ceiling_update_does_not_disable_an_existing_isolated_asset`.
+- [`src/cross_asset_test.rs`](../stellar-lend/contracts/lending/src/cross_asset_test.rs):
+  `test_borrow_asset_rejects_when_hf_too_low`,
+  `test_zero_ltv_asset_cannot_borrow_against_it`.
+- [`src/cross_asset_borrow_cap_test.rs`](../stellar-lend/contracts/lending/src/cross_asset_borrow_cap_test.rs):
+  `test_cap_considers_accrual`.
+- [`src/cross_asset_e2e_test.rs`](../stellar-lend/contracts/lending/src/cross_asset_e2e_test.rs):
+  `e2e_borrow_blocked_when_hf_below_threshold_after_shock`.
+- [`src/oracle_staleness_test.rs`](../stellar-lend/contracts/lending/src/oracle_staleness_test.rs):
+  `borrow_accepts_price_exactly_at_max_age`.
+- [`tests/oracle_valued_hf_test.rs`](../stellar-lend/contracts/lending/tests/oracle_valued_hf_test.rs):
+  `cross_token_borrow_limit`,
+  `view_hf_matches_borrow_and_liquidation_predicates`.
+- [`src/lib.rs`](../stellar-lend/contracts/lending/src/lib.rs):
+  `test_health_factor_exactly_one`.
 
-## Planned implementation (not yet started)
+These skipped tests currently cite stale fixtures, failing assertions, or auth
+failures in their ignore reasons; re-enable them only after resolving those
+failures. Tracked follow-ups: [#2542](https://github.com/Dortmund17/stellarlend-contracts/issues/2542)
+and [#2547](https://github.com/Dortmund17/stellarlend-contracts/issues/2547).
 
-When `borrow.rs` and its test suite are eventually implemented, the following
-specification should be used as the acceptance target.
+## Related documentation
 
-### Planned test file
-
-```
-stellar-lend/contracts/lending/src/borrow.rs          ← implementation
-stellar-lend/contracts/lending/src/borrow_test.rs     ← tests (top-level src file)
-```
-
-> Note: the original doc referenced `src/tests/borrow_test.rs`. The correct
-> convention for this crate is a `_test.rs` file alongside the implementation,
-> not a `tests/` subdirectory.
-
-### Entry-point to implement
-
-`borrow_asset(env, user, asset, amount) -> i128`
-
-The function is expected to:
-1. Validate `amount > 0` and that `asset` is not the contract itself.
-2. Check that `asset` is enabled for borrowing.
-3. Compute the user's maximum borrowable amount from their collateral and the
-   configured collateral factor.
-4. Enforce `MIN_COLLATERAL_RATIO_BPS` (15 000, i.e. 150 %).
-5. Enforce the per-asset or protocol debt ceiling.
-6. Accrue interest on existing debt before adding new principal.
-7. Transfer the borrowed asset to the user.
-8. Emit a `BorrowEvent` and update analytics.
-9. Respect `pause_borrow` and the global pause switch.
-
-### Planned test categories (target: 40+ tests, 95 %+ coverage)
-
-| # | Category | Example tests |
-|---|----------|---------------|
-| 1 | Test helpers | `create_test_env`, `get_user_position`, `advance_ledger_time` |
-| 2 | Successful borrows | basic, at-max, sequential, with existing debt, after repay |
-| 3 | Validation errors | zero amount, invalid asset, contract-as-asset |
-| 4 | Collateral errors | no collateral, below-ratio, max-exceeded |
-| 5 | Interest accrual | time-based accrual before new borrow |
-| 6 | Pause | paused/unpaused/no-pause-map/pause-removed |
-| 7 | Events | BorrowEvent, PositionUpdatedEvent, AnalyticsUpdatedEvent |
-| 8 | Edge cases | exact-max, one-below-max, one-above-max, very-small |
-| 9 | Security | zero collateral factor, state consistency, overflow protection |
-
-### Key formula reference
-
-```
-max_borrow = (collateral × collateral_factor × 10 000) / MIN_COLLATERAL_RATIO_BPS
-```
-
-- `collateral_factor` — basis points (10 000 = 100 %)
-- `MIN_COLLATERAL_RATIO_BPS` — 15 000 (150 %)
-
-Interest accrual uses the kink-model rate from `interest_rate.rs`:
-
-```
-interest = principal × rate_bps × elapsed_seconds / (10 000 × SECONDS_PER_YEAR)
-```
-
----
-
-## Related files (all exist)
-
-- `stellar-lend/contracts/lending/src/interest_rate.rs` — borrow rate model
-- `stellar-lend/contracts/lending/src/risk_management.rs` — collateral factor config
-- `stellar-lend/contracts/lending/src/withdraw.rs` — withdraw implementation (reference)
-- `stellar-lend/contracts/lending/src/repay.rs` — repay implementation (reference)
+- [Borrow behavior](../stellar-lend/contracts/lending/borrow.md)
+- [Maximum-borrow invariants](../stellar-lend/contracts/lending/MAX_BORROW_INVARIANTS.md)
