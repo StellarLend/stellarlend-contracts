@@ -230,6 +230,16 @@ const lendingController = new LendingController(stellarService);
  */
 export const getActivity = lendingController.getActivity.bind(lendingController);
 
+export const getPosition = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { address } = req.params;
+    const position = await stellarService.getPosition(address);
+    return res.status(200).json(position);
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const deposit = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userAddress, assetAddress, amount }: DepositRequest = req.body;

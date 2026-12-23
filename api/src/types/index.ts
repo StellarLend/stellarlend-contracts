@@ -102,9 +102,9 @@ export interface PositionResponse {
   userAddress: string;
   collateral: string;
   debt: string;
-  borrowInterest: string;
-  lastAccrualTime: number;
-  collateralRatio?: string;
+  debtWithInterest: string;
+  healthFactor: string;
+  priceStale: boolean;
 }
 
 export interface HealthCheckResponse {
@@ -381,10 +381,10 @@ export function isPositionResponse(value: unknown): value is PositionResponse {
     requireStellarAddress(value.userAddress, 'userAddress');
     requireNonNegativeIntegerString(value.collateral, 'collateral');
     requireNonNegativeIntegerString(value.debt, 'debt');
-    requireNonNegativeIntegerString(value.borrowInterest, 'borrowInterest');
-    requireNonNegativeInteger(value.lastAccrualTime, 'lastAccrualTime');
-    if (value.collateralRatio !== undefined) {
-      requireNonNegativeIntegerString(value.collateralRatio, 'collateralRatio');
+    requireNonNegativeIntegerString(value.debtWithInterest, 'debtWithInterest');
+    requireNonNegativeIntegerString(value.healthFactor, 'healthFactor');
+    if (typeof value.priceStale !== 'boolean') {
+      return false;
     }
     return true;
   } catch {
