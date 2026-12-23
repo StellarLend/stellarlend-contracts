@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { config } from '../config';
 import { StellarService } from '../services/stellar.service';
 import {
   DepositRequest,
@@ -21,8 +22,8 @@ import {
 
 // Module-level singleton used by the standalone route handlers
 const stellarService = new StellarService(
-  process.env.SOROBAN_RPC_URL || '',
-  process.env.LENDING_CONTRACT_ID || ''
+  config.stellar.sorobanRpcUrl,
+  config.stellar.contractId
 );
 
 // ---------------------------------------------------------------------------
