@@ -4,7 +4,8 @@
 #
 # Usage:
 #   ADMIN_SECRET_KEY=<secret_key> [MAINNET_CONFIRM=YES_I_AM_SURE] \
-#   ./scripts/deploy.sh [--network testnet|mainnet|futurenet] [--build] [--dry-run]
+#   ./scripts/deploy.sh [--network testnet|mainnet|futurenet] [--build] \
+#     [--amm] [--vesting] [--multisig] [--bridge] [--update-checksum] [--dry-run]
 #
 # Environment variables (NEVER hardcode these – always supply at runtime):
 #   ADMIN_SECRET_KEY  Required. Stellar secret key for the deployer account.
@@ -24,12 +25,20 @@
 #                     Default: testnet
 #   --build           Run scripts/build.sh before deploying
 #   --amm             Also deploy the AMM contract
+#   --vesting         Also deploy the Vesting contract
+#   --multisig        Also deploy the Multisig contract
+#   --bridge          Also deploy the Bridge contract
+#   --update-checksum Create or update scripts/deployed/<network>/checksums.txt
+#   --dry-run         Print every stellar contract deploy command without running it
 #   --help            Print this help and exit
 #
 # Outputs:
 #   CONTRACT_ID files written to scripts/deployed/<network>/:
 #     lending_contract_id.txt
-#     amm_contract_id.txt  (only when --amm is passed)
+#     amm_contract_id.txt       (only when --amm is passed)
+#     vesting_contract_id.txt   (only when --vesting is passed)
+#     multisig_contract_id.txt  (only when --multisig is passed)
+#     bridge_contract_id.txt    (only when --bridge is passed)
 #
 # Security notes:
 #   - Never commit ADMIN_SECRET_KEY or any .txt output files that contain IDs
@@ -43,7 +52,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 STELLAR_LEND_DIR="$REPO_ROOT/stellar-lend"
-WASM_DIR="$STELLAR_LEND_DIR/target/wasm32-unknown-unknown/release"
+
+# Load shared target triple and artefact names
+# shellcheck source=scripts/wasm_artifacts.sh
+source "$SCRIPT_DIR/wasm_artifacts.sh"
+
+WASM_DIR="$STELLAR_LEND_DIR/target/$TARGET/release"
 
 # ---------------------------------------------------------------------------
 # Defaults
@@ -51,6 +65,9 @@ WASM_DIR="$STELLAR_LEND_DIR/target/wasm32-unknown-unknown/release"
 NETWORK="${STELLAR_NETWORK:-testnet}"
 DO_BUILD=false
 DEPLOY_AMM=false
+DEPLOY_VESTING=false
+DEPLOY_MULTISIG=false
+DEPLOY_BRIDGE=false
 UPDATE_CHECKSUM=false
 DRY_RUN=false
 
@@ -62,6 +79,9 @@ while [[ $# -gt 0 ]]; do
     --network)  NETWORK="$2"; shift 2 ;;
     --build)    DO_BUILD=true;  shift ;;
     --amm)      DEPLOY_AMM=true; shift ;;
+    --vesting)  DEPLOY_VESTING=true; shift ;;
+    --multisig) DEPLOY_MULTISIG=true; shift ;;
+    --bridge)   DEPLOY_BRIDGE=true; shift ;;
     --help)
       sed -n '2,50p' "$0"   # print the header comment
       exit 0
@@ -129,6 +149,7 @@ fi
 echo "======================================================================"
 echo " StellarLend contract deployment"
 echo " Network       : $NETWORK"
+echo " Target        : $TARGET"
 echo " Admin address : ${ADMIN_ADDRESS:-<derived from key>}"
 echo "======================================================================"
 
@@ -155,22 +176,25 @@ if $DO_BUILD; then
 fi
 
 # ---------------------------------------------------------------------------
-# Locate WASM files
+# Determine selected contracts and locate WASM files
 # ---------------------------------------------------------------------------
-LENDING_WASM="$WASM_DIR/stellarlend_lending.optimized.wasm"
-AMM_WASM="$WASM_DIR/stellarlend_amm.optimized.wasm"
+SELECTED_CONTRACTS=("lending")
+if $DEPLOY_AMM; then      SELECTED_CONTRACTS+=("amm"); fi
+if $DEPLOY_VESTING; then  SELECTED_CONTRACTS+=("vesting"); fi
+if $DEPLOY_MULTISIG; then SELECTED_CONTRACTS+=("multisig"); fi
+if $DEPLOY_BRIDGE; then   SELECTED_CONTRACTS+=("bridge"); fi
 
-if [[ ! -f "$LENDING_WASM" ]]; then
-  echo "ERROR: Lending contract WASM not found: $LENDING_WASM" >&2
-  echo "       Run './scripts/build.sh --release' first, or pass --build." >&2
-  exit 1
-fi
-
-if $DEPLOY_AMM && [[ ! -f "$AMM_WASM" ]]; then
-  echo "ERROR: AMM contract WASM not found: $AMM_WASM" >&2
-  echo "       Run './scripts/build.sh --release' first, or pass --build." >&2
-  exit 1
-fi
+ARTIFACTS=()
+for name in "${SELECTED_CONTRACTS[@]}"; do
+  wasm_name="$(wasm_name_for_contract "$name")"
+  wasm_path="$WASM_DIR/$wasm_name"
+  if [[ ! -f "$wasm_path" ]]; then
+    echo "ERROR: ${name} contract WASM not found: $wasm_path" >&2
+    echo "       Run './scripts/build.sh --release' first, or pass --build." >&2
+    exit 1
+  fi
+  ARTIFACTS+=("$wasm_path")
+done
 
 # ---------------------------------------------------------------------------
 # Output directory
@@ -179,7 +203,7 @@ DEPLOY_DIR="$SCRIPT_DIR/deployed/$NETWORK"
 mkdir -p "$DEPLOY_DIR"
 
 # ---------------------------------------------------------------------------
-# Checksum helpers
+# Checksum helpers (SHA256SUMS format: "<sha256>  <filename>")
 # ---------------------------------------------------------------------------
 sha256_of_file() {
   local file="$1"
@@ -197,6 +221,16 @@ verify_checksums() {
   # Arguments: list of artifact file paths to verify
   local checksum_file="$DEPLOY_DIR/checksums.txt"
   local artifacts=("$@")
+
+  echo ""
+  echo ">>> SHA-256 checksums (SHA256SUMS format)"
+  for art in "${artifacts[@]}"; do
+    local base
+    base="$(basename "$art")"
+    local sum
+    sum="$(sha256_of_file "$art")"
+    printf "%s  %s\n" "$sum" "$base"
+  done
 
   if [[ ! -f "$checksum_file" ]]; then
     if $UPDATE_CHECKSUM; then
@@ -271,27 +305,32 @@ verify_checksums() {
 # Helper: deploy a single contract and save its ID
 # ---------------------------------------------------------------------------
 deploy_contract() {
-  local label="$1"
-  local wasm="$2"
-  local out_file="$3"
-
-  echo ""
-  echo ">>> Deploying $label"
-
-  if $DRY_RUN; then
-    echo "DRY-RUN: skipping actual deploy for $label"
-    local contract_id
-    contract_id="DRY-RUN-$(echo "$label" | tr ' [:upper:]' '__' )-$(date +%s)"
-    echo "    Contract ID: $contract_id"
-    echo "$contract_id" > "$out_file"
-    echo "    Saved to   : $out_file"
-    echo "$contract_id"
-    return 0
-  fi
+  local name="$1"
+  local wasm_name
+  wasm_name="$(wasm_name_for_contract "$name")"
+  local wasm="$WASM_DIR/$wasm_name"
+  local out_file="$DEPLOY_DIR/${name}_contract_id.txt"
 
   local rpc_args=()
   if [[ -n "${STELLAR_RPC_URL:-}" ]]; then
     rpc_args=(--rpc-url "$STELLAR_RPC_URL")
+  fi
+
+  echo ""
+  echo ">>> Deploying StellarLend ${name} contract"
+
+  if $DRY_RUN; then
+    local cmd=(stellar contract deploy --wasm "$wasm" --source "\$ADMIN_SECRET_KEY" --network "$NETWORK")
+    if [[ ${#rpc_args[@]} -gt 0 ]]; then
+      cmd+=("${rpc_args[@]}")
+    fi
+    echo "DRY-RUN: ${cmd[*]}"
+    local contract_id
+    contract_id="DRY-RUN-${name}-$(date +%s)"
+    echo "    Contract ID: $contract_id"
+    echo "$contract_id" > "$out_file"
+    echo "    Saved to   : $out_file"
+    return 0
   fi
 
   local contract_id
@@ -305,29 +344,16 @@ deploy_contract() {
   echo "    Contract ID: $contract_id"
   echo "$contract_id" > "$out_file"
   echo "    Saved to   : $out_file"
-  echo "$contract_id"
 }
 
 # ---------------------------------------------------------------------------
-# Deploy lending contract
+# Verify checksums and deploy selected contracts
 # ---------------------------------------------------------------------------
-# Verify WASM checksums against baseline (may create/update baseline with --update-checksum)
-ARTIFACTS=("$LENDING_WASM")
-if $DEPLOY_AMM; then
-  ARTIFACTS+=("$AMM_WASM")
-fi
 verify_checksums "${ARTIFACTS[@]}"
 
-LENDING_ID_FILE="$DEPLOY_DIR/lending_contract_id.txt"
-LENDING_CONTRACT_ID="$(deploy_contract "StellarLend Lending Contract" "$LENDING_WASM" "$LENDING_ID_FILE")"
-
-# ---------------------------------------------------------------------------
-# Deploy AMM contract (optional)
-# ---------------------------------------------------------------------------
-if $DEPLOY_AMM; then
-  AMM_ID_FILE="$DEPLOY_DIR/amm_contract_id.txt"
-  AMM_CONTRACT_ID="$(deploy_contract "StellarLend AMM Contract" "$AMM_WASM" "$AMM_ID_FILE")"
-fi
+for name in "${SELECTED_CONTRACTS[@]}"; do
+  deploy_contract "$name"
+done
 
 # ---------------------------------------------------------------------------
 # Summary
@@ -336,10 +362,10 @@ echo ""
 echo "======================================================================"
 echo " Deployment complete!"
 echo " Network              : $NETWORK"
-echo " Lending contract ID  : $LENDING_CONTRACT_ID"
-if $DEPLOY_AMM; then
-  echo " AMM contract ID      : $AMM_CONTRACT_ID"
-fi
+for name in "${SELECTED_CONTRACTS[@]}"; do
+  id_file="$DEPLOY_DIR/${name}_contract_id.txt"
+  printf " %-20s : %s\n" "${name} contract ID" "$(cat "$id_file")"
+done
 echo ""
 echo " NEXT STEP: Initialize the deployed contract(s)."
 echo " Run: ./scripts/init.sh --network $NETWORK"
