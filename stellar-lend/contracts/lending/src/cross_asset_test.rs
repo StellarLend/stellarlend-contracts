@@ -613,3 +613,83 @@ fn test_blocked_withdraw_does_not_mutate_collateral_state() {
         "Blocked withdrawal must not mutate on-chain collateral balance"
     );
 }
+
+// ── User asset-list view tests ──────────────────────────────────────────────
+
+#[test]
+fn test_get_user_asset_lists_unknown_user_is_empty() {
+    let (env, client, _id, _admin, _user, _asset_a, _asset_b) = setup();
+    let unknown = Address::generate(&env);
+    assert_eq!(
+        client.get_user_collateral_assets(&unknown),
+        soroban_sdk::vec![&env]
+    );
+    assert_eq!(
+        client.get_user_debt_assets(&unknown),
+        soroban_sdk::vec![&env]
+    );
+}
+
+#[test]
+fn test_get_user_collateral_assets_preserves_deposit_order() {
+    let (env, client, _id, _admin, user, asset_a, asset_b) = setup();
+    client.deposit_collateral_asset(&user, &asset_a, &1_000i128);
+    client.deposit_collateral_asset(&user, &asset_b, &1i128);
+
+    assert_eq!(
+        client.get_user_collateral_assets(&user),
+        soroban_sdk::vec![&env, asset_a.clone(), asset_b.clone()]
+    );
+    assert_eq!(
+        client.get_user_debt_assets(&user),
+        soroban_sdk::vec![&env]
+    );
+}
+
+#[test]
+fn test_get_user_debt_assets_lists_borrowed_asset() {
+    let (env, client, _id, _admin, user, asset_a, _asset_b) = setup();
+    client.deposit_collateral_asset(&user, &asset_a, &10_000i128);
+    client.borrow_asset(&user, &asset_a, &1_000i128);
+
+    assert_eq!(
+        client.get_user_debt_assets(&user),
+        soroban_sdk::vec![&env, asset_a]
+    );
+}
+
+/// Fully repaying a debt removes the asset from the debt list (the internal
+/// repay path calls `remove_from_user_debt_list` when principal reaches zero).
+#[test]
+fn test_get_user_debt_assets_removes_fully_repaid_asset() {
+    let (env, client, _id, _admin, user, asset_a, _asset_b) = setup();
+    client.deposit_collateral_asset(&user, &asset_a, &10_000i128);
+    client.borrow_asset(&user, &asset_a, &1_000i128);
+    assert_eq!(client.get_user_debt_assets(&user).len(), 1);
+
+    // Overpaying is clamped to the outstanding balance; principal becomes zero.
+    client.repay_asset(&user, &asset_a, &1_000_000i128);
+
+    assert_eq!(
+        client.get_user_debt_assets(&user),
+        soroban_sdk::vec![&env],
+        "fully repaid asset must be removed from the debt list"
+    );
+}
+
+/// Fully withdrawing collateral removes the asset from the collateral list
+/// (the internal withdraw path calls `remove_from_user_collateral_list` when
+/// the balance reaches zero).
+#[test]
+fn test_get_user_collateral_assets_removes_zero_balance_asset() {
+    let (env, client, _id, _admin, user, asset_a, asset_b) = setup();
+    client.deposit_collateral_asset(&user, &asset_a, &1_000i128);
+    client.deposit_collateral_asset(&user, &asset_b, &1i128);
+    client.withdraw_asset(&user, &asset_a, &1_000i128);
+
+    assert_eq!(
+        client.get_user_collateral_assets(&user),
+        soroban_sdk::vec![&env, asset_b],
+        "zero-balance asset must be removed from the collateral list"
+    );
+}

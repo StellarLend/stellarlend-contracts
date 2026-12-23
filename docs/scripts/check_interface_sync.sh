@@ -50,6 +50,8 @@ DOCUMENTED_FUNCTIONS=(
   "get_cross_health_factor"
   "get_cross_position_summary"
   "get_debt_asset_position"
+  "get_user_collateral_assets"
+  "get_user_debt_assets"
   "get_debt_position"
   "get_deposit_cap"
   "get_governance_audit_count"
