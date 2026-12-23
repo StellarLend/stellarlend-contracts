@@ -36,6 +36,8 @@ CORS_ALLOWED_ORIGINS=https://app.example.com,https://admin.example.com
 TRUST_PROXY=false
 ```
 
+`CONTRACT_ID` is the single source of truth for the lending contract and `SOROBAN_RPC_URL` for the RPC endpoint; `CONTRACT_ID` is validated as a Stellar contract StrKey when non-empty. `LENDING_CONTRACT_ID` is deprecated: if it is set, the API logs a deprecation warning and only falls back to it when `CONTRACT_ID` is empty.
+
 `TRUST_PROXY` is false by default, preserving direct peer IP behavior. When the API runs behind a trusted load balancer or ingress, set it to `1` for one proxy hop (or to the exact number of trusted hops). Boolean `true` is also accepted. Only enable this in a deployment where untrusted clients cannot bypass the proxy, because forwarded addresses are security-sensitive.
 
 `CORS_ALLOWED_ORIGINS` is a comma-separated list of browser origins. Entries are trimmed and empty entries are ignored. In production, the default is an empty list, so cross-origin access is denied unless origins are explicitly configured. In development, the default is `*`.
