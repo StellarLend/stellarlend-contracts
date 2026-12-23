@@ -125,8 +125,8 @@ pub fn sum_cross_asset_collateral(env: &Env, asset: &Address) -> Result<i128, Le
 
     let mut sum = 0i128;
 
-    let borrowers: Option<Vec<Address>> = env.storage().instance().get(&DataKey::BorrowerList);
-    if let Some(borrowers) = borrowers {
+    let borrowers: Vec<Address> = crate::borrower_index::all_borrowers(env);
+    if !borrowers.is_empty() {
         for i in 0..borrowers.len() {
             let user = borrowers.get(i).ok_or(LendingError::Overflow)?;
             let assets: Vec<Address> = env
