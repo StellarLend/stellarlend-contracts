@@ -10,8 +10,10 @@ This contract implements on-ledger vesting for tokens with a configurable cliff,
 - `get_grants(grantee)` returns every schedule currently recorded for that grantee.
 - `total_locked()` returns the aggregate locked supply tracked across all grants.
 - `claim(grantee, now)` advances that grantee's schedules to `now`, decreases `total_locked()` by newly vested amounts, and transfers the newly claimable balance.
+- `claim_grant(grantee, index)` claims only the zero-based indexed grant, using that grant's pause snapshot.
 - `claimable_total(grantee, now)` view function returning the sum of claimable amounts across all grants without mutating state.
 - `revoke(grantee)` callable only by admin; it advances that grantee's schedules to `now`, transfers any still-locked amount to the treasury sink, and removes the revoked schedules from the aggregate locked supply.
+- `revoke_grant(caller, grantee, index)` callable only by the stored admin; it revokes only the zero-based indexed grant and transfers its unvested amount to treasury.
 
 ## Authorization Model
 
@@ -23,6 +25,7 @@ Every privileged entrypoint enforces signature checks via `require_auth()` on th
 | `add_grant(caller, grantee, ...)` | `caller` (must equal stored admin) | Creates linear vesting schedule and deposits tokens |
 | `add_grant_milestone(caller, grantee, ...)` | `caller` (must equal stored admin) | Creates milestone schedule and deposits tokens |
 | `revoke(caller, grantee)` | `caller` (must equal stored admin) | Revokes unvested tokens and transfers them to treasury |
+| `revoke_grant(caller, grantee, index)` | `caller` (must equal stored admin) | Revokes one indexed grant and transfers its unvested tokens to treasury |
 | `accelerate_grant(caller, grantee)` | `caller` (must equal stored admin) | Immediately vests all unvested tokens |
 | `transfer_grant(caller, from, to)` | `caller` (must equal stored admin) | Transfers grant schedules from one address to another |
 | `pause(caller)` | `caller` (must equal stored admin) | Pauses vesting claims and schedule mutations |
@@ -32,7 +35,7 @@ Every privileged entrypoint enforces signature checks via `require_auth()` on th
 | `propose_admin(new_admin, ttl_secs)` | Current stored admin | Proposes a new contract administrator |
 | `accept_admin()` | `pending_admin` | Accepts pending admin handover |
 | `cancel_admin_proposal()` | Current stored admin | Cancels active admin handover proposal |
-| `claim(grantee)` / `claim_partial` | None (public / grantee recipient) | Claims vested tokens to the grantee |
+| `claim(grantee)` / `claim_grant(grantee, index)` / `claim_partial` | `grantee` | Claims vested tokens to the grantee |
 
 ## Aggregate Claim Semantics
 
@@ -43,6 +46,16 @@ A grantee may hold multiple grants simultaneously. Both `claim` and `claimable_t
 - After `claim`, `total_locked` is decremented by the sum of newly vested amounts (not the claimed amount), preserving the invariant that locked tokens are those not yet vested.
 
 `total_locked()` is maintained incrementally during `add_grant`, `claim`, and `revoke`; it is not recomputed by scanning all stored schedules.
+
+## Indexed Grant Operations
+
+Grant indexes are zero-based positions in the vector returned by
+`get_grants(grantee)`. `claim_grant` and `revoke_grant` return
+`GrantNotFound` when the index is outside that vector. A grant can only be
+revoked once; a repeated indexed revocation returns `AlreadyRevoked`.
+Indexed operations apply the same per-grant pause offset as aggregate
+operations. A successful `claimed_grant` or `revoked_grant` event includes the
+grantee and index in its topics and the affected amount in its data.
 
 See unit tests in `src/lib.rs`, `src/vesting_views_test.rs`, and `src/vesting_doc_example_test.rs` for expected behavior and examples.
 

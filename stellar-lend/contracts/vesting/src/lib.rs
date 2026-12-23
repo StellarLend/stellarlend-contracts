@@ -9,8 +9,9 @@
 //   • `claim` transfers vested tokens from the vault to the grantee.
 //   • `revoke` transfers unvested tokens from the vault to the treasury.
 //   • Multi-grant per grantee stored as Vec<GrantRecord>.
-//   • New entrypoints: claim_partial, accelerate_grant, transfer_grant,
-//     claimable_total, vested_at (view), get_grants.
+//   • New entrypoints: claim_partial, claim_grant, revoke_grant,
+//     accelerate_grant, transfer_grant, claimable_total, vested_at (view),
+//     get_grants.
 //   • VestingSchedule enum (Linear | Milestone).
 //   • #[cfg(test)] sim model for pure-Rust tests.
 // ═══════════════════════════════════════════════════════════════════════════
@@ -242,6 +243,9 @@ mod ttl_test;
 
 #[cfg(test)]
 mod pause_offset_grant_test;
+
+#[cfg(test)]
+mod per_grant_test;
 
 impl VestingContract {
     /// Validate a milestone schedule before escrowing tokens and creating a grant.
@@ -592,6 +596,7 @@ impl VestingContract {
         grantee.require_auth();
 
         let key = VestingKey::Grants(grantee.clone());
+        ttl::bump_persistent(&env, &key);
         ttl::bump_persistent(&env, &VestingKey::GrantPauseSnapshots(grantee.clone()));
         let mut grants: Vec<Grant> = env
             .storage()
@@ -606,53 +611,58 @@ impl VestingContract {
         let now = env.ledger().timestamp();
         let snapshots = Self::grant_pause_snapshots(&env, &grantee, grants.len());
         let mut total_claimable: i128 = 0;
-        let mut locked_delta: i128 = 0;
 
         for i in 0..grants.len() {
-            let Some(mut g) = grants.get(i) else { continue };
-            let effective_now = Self::effective_now_for(&env, now, snapshots.get(i).unwrap_or(0));
-            let vested = g.vested_at(effective_now);
-            let claimable = vested.saturating_sub(g.claimed_amount);
-            if claimable > 0 {
-                total_claimable = total_claimable.saturating_add(claimable);
-                locked_delta = locked_delta.saturating_add(claimable);
-                g.claimed_amount = g.claimed_amount.saturating_add(claimable);
-                grants.set(i, g);
-            }
+            let effective_now =
+                Self::effective_now_for(&env, now, snapshots.get(i).unwrap_or(0));
+            let claimable = Self::claim_one(&mut grants, i, effective_now)?;
+            total_claimable = total_claimable
+                .checked_add(claimable)
+                .ok_or(VestingError::Overflow)?;
         }
 
         ttl::set_persistent(&env, &key, &grants);
 
         if total_claimable > 0 {
-            let token_address: Address = env
-                .storage()
-                .persistent()
-                .get(&VestingKey::TokenAddress)
-                .ok_or(VestingError::InvalidGrant)?;
-            ttl::bump_persistent(&env, &VestingKey::TokenAddress);
-            token::Client::new(&env, &token_address).transfer(
-                &env.current_contract_address(),
-                &grantee,
-                &total_claimable,
-            );
-
-            let locked: i128 = env
-                .storage()
-                .persistent()
-                .get(&VestingKey::TotalLocked)
-                .unwrap_or(0i128);
-            ttl::set_persistent(
-                &env,
-                &VestingKey::TotalLocked,
-                &locked
-                    .checked_sub(locked_delta)
-                    .ok_or(VestingError::Overflow)?,
-            );
-
+            Self::settle_claim(&env, &grantee, total_claimable)?;
             Self::emit_event(&env, "claimed", &grantee);
         }
 
         Ok(total_claimable)
+    }
+
+    /// Claim vested tokens from one grant belonging to `grantee`.
+    ///
+    /// Only the beneficiary may call this entrypoint. Returns 0 when the
+    /// selected grant has no claimable balance.
+    pub fn claim_grant(
+        env: Env,
+        grantee: Address,
+        index: u32,
+    ) -> Result<i128, VestingError> {
+        Self::require_not_paused(&env)?;
+        grantee.require_auth();
+
+        let key = VestingKey::Grants(grantee.clone());
+        ttl::bump_persistent(&env, &key);
+        ttl::bump_persistent(&env, &VestingKey::GrantPauseSnapshots(grantee.clone()));
+        let mut grants: Vec<Grant> = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(VestingError::GrantNotFound)?;
+        let snapshots = Self::grant_pause_snapshots(&env, &grantee, grants.len());
+        let snapshot = snapshots.get(index).ok_or(VestingError::GrantNotFound)?;
+        let effective_now =
+            Self::effective_now_for(&env, env.ledger().timestamp(), snapshot);
+        let claimable = Self::claim_one(&mut grants, index, effective_now)?;
+        ttl::set_persistent(&env, &key, &grants);
+
+        if claimable > 0 {
+            Self::settle_claim(&env, &grantee, claimable)?;
+            Self::emit_grant_event(&env, "claimed_grant", &grantee, index, claimable);
+        }
+        Ok(claimable)
     }
 
     /// Claim a specific amount of vested tokens.
@@ -772,60 +782,62 @@ impl VestingContract {
         let now = env.ledger().timestamp();
         let snapshots = Self::grant_pause_snapshots(&env, &grantee, grants.len());
         let mut total_clawback: i128 = 0;
-        let mut locked_delta: i128 = 0;
 
         for i in 0..grants.len() {
-            let Some(mut g) = grants.get(i) else { continue };
+            let Some(g) = grants.get(i) else { continue };
             if g.revoked {
                 continue;
             }
             let effective_now = Self::effective_now_for(&env, now, snapshots.get(i).unwrap_or(0));
-            let vested = g.vested_at(effective_now);
-            let unvested = g.total_amount.saturating_sub(vested);
-            total_clawback = total_clawback.saturating_add(unvested);
-            locked_delta = locked_delta.saturating_add(unvested);
-            g.total_amount = vested;
-            g.revoked = true;
-            grants.set(i, g);
+            let clawback = Self::revoke_one(&mut grants, i, effective_now)?;
+            total_clawback = total_clawback
+                .checked_add(clawback)
+                .ok_or(VestingError::Overflow)?;
         }
 
         ttl::set_persistent(&env, &key, &grants);
 
         if total_clawback > 0 {
-            let token_address: Address = env
-                .storage()
-                .persistent()
-                .get(&VestingKey::TokenAddress)
-                .ok_or(VestingError::InvalidGrant)?;
-            ttl::bump_persistent(&env, &VestingKey::TokenAddress);
-            let treasury: Address = env
-                .storage()
-                .persistent()
-                .get(&VestingKey::Treasury)
-                .ok_or(VestingError::InvalidGrant)?;
-            ttl::bump_persistent(&env, &VestingKey::Treasury);
-            token::Client::new(&env, &token_address).transfer(
-                &env.current_contract_address(),
-                &treasury,
-                &total_clawback,
-            );
-
-            let locked: i128 = env
-                .storage()
-                .persistent()
-                .get(&VestingKey::TotalLocked)
-                .unwrap_or(0i128);
-            ttl::set_persistent(
-                &env,
-                &VestingKey::TotalLocked,
-                &locked
-                    .checked_sub(locked_delta)
-                    .ok_or(VestingError::Overflow)?,
-            );
+            Self::settle_revoke(&env, total_clawback)?;
         }
 
         Self::emit_event(&env, "revoked", &grantee);
         Ok(total_clawback)
+    }
+
+    /// Revoke one grant belonging to `grantee`.
+    ///
+    /// Admin only. Transfers this grant's unvested balance to the treasury;
+    /// vested-but-unclaimed tokens remain available to the beneficiary.
+    pub fn revoke_grant(
+        env: Env,
+        caller: Address,
+        grantee: Address,
+        index: u32,
+    ) -> Result<i128, VestingError> {
+        Self::require_admin(&env, &caller)?;
+        Self::require_not_paused(&env)?;
+
+        let key = VestingKey::Grants(grantee.clone());
+        ttl::bump_persistent(&env, &key);
+        ttl::bump_persistent(&env, &VestingKey::GrantPauseSnapshots(grantee.clone()));
+        let mut grants: Vec<Grant> = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(VestingError::GrantNotFound)?;
+        let snapshots = Self::grant_pause_snapshots(&env, &grantee, grants.len());
+        let snapshot = snapshots.get(index).ok_or(VestingError::GrantNotFound)?;
+        let effective_now =
+            Self::effective_now_for(&env, env.ledger().timestamp(), snapshot);
+        let clawback = Self::revoke_one(&mut grants, index, effective_now)?;
+        ttl::set_persistent(&env, &key, &grants);
+
+        if clawback > 0 {
+            Self::settle_revoke(&env, clawback)?;
+        }
+        Self::emit_grant_event(&env, "revoked_grant", &grantee, index, clawback);
+        Ok(clawback)
     }
 
     // ── Accelerate ────────────────────────────────────────────────────────
@@ -1285,6 +1297,102 @@ impl VestingContract {
         timestamp.saturating_sub(paused_after_creation)
     }
 
+    fn claim_one(
+        grants: &mut Vec<Grant>,
+        index: u32,
+        effective_now: u64,
+    ) -> Result<i128, VestingError> {
+        let mut grant = grants.get(index).ok_or(VestingError::GrantNotFound)?;
+        let claimable = grant.vested_at(effective_now).saturating_sub(grant.claimed_amount);
+        if claimable > 0 {
+            grant.claimed_amount = grant
+                .claimed_amount
+                .checked_add(claimable)
+                .ok_or(VestingError::Overflow)?;
+            grants.set(index, grant);
+        }
+        Ok(claimable)
+    }
+
+    fn revoke_one(
+        grants: &mut Vec<Grant>,
+        index: u32,
+        effective_now: u64,
+    ) -> Result<i128, VestingError> {
+        let mut grant = grants.get(index).ok_or(VestingError::GrantNotFound)?;
+        if grant.revoked {
+            return Err(VestingError::AlreadyRevoked);
+        }
+
+        let vested = grant.vested_at(effective_now);
+        let clawback = grant
+            .total_amount
+            .checked_sub(vested)
+            .ok_or(VestingError::Overflow)?;
+        grant.total_amount = vested;
+        grant.revoked = true;
+        grants.set(index, grant);
+        Ok(clawback)
+    }
+
+    fn settle_claim(env: &Env, grantee: &Address, amount: i128) -> Result<(), VestingError> {
+        let token_address: Address = env
+            .storage()
+            .persistent()
+            .get(&VestingKey::TokenAddress)
+            .ok_or(VestingError::InvalidGrant)?;
+        ttl::bump_persistent(env, &VestingKey::TokenAddress);
+        token::Client::new(env, &token_address).transfer(
+            &env.current_contract_address(),
+            grantee,
+            &amount,
+        );
+
+        let locked: i128 = env
+            .storage()
+            .persistent()
+            .get(&VestingKey::TotalLocked)
+            .unwrap_or(0i128);
+        ttl::set_persistent(
+            env,
+            &VestingKey::TotalLocked,
+            &locked.checked_sub(amount).ok_or(VestingError::Overflow)?,
+        );
+        Ok(())
+    }
+
+    fn settle_revoke(env: &Env, amount: i128) -> Result<(), VestingError> {
+        let token_address: Address = env
+            .storage()
+            .persistent()
+            .get(&VestingKey::TokenAddress)
+            .ok_or(VestingError::InvalidGrant)?;
+        ttl::bump_persistent(env, &VestingKey::TokenAddress);
+        let treasury: Address = env
+            .storage()
+            .persistent()
+            .get(&VestingKey::Treasury)
+            .ok_or(VestingError::InvalidGrant)?;
+        ttl::bump_persistent(env, &VestingKey::Treasury);
+        token::Client::new(env, &token_address).transfer(
+            &env.current_contract_address(),
+            &treasury,
+            &amount,
+        );
+
+        let locked: i128 = env
+            .storage()
+            .persistent()
+            .get(&VestingKey::TotalLocked)
+            .unwrap_or(0i128);
+        ttl::set_persistent(
+            env,
+            &VestingKey::TotalLocked,
+            &locked.checked_sub(amount).ok_or(VestingError::Overflow)?,
+        );
+        Ok(())
+    }
+
     fn grant_pause_snapshots(env: &Env, grantee: &Address, grant_count: u32) -> Vec<u64> {
         let key = VestingKey::GrantPauseSnapshots(grantee.clone());
         let stored: Vec<u64> = env
@@ -1349,6 +1457,21 @@ impl VestingContract {
         let topics = (Symbol::new(env, event), actor.clone());
         let mut data: Vec<Val> = Vec::new(env);
         data.push_back(actor.clone().into_val(env));
+        env.events().publish(topics, data);
+    }
+
+    fn emit_grant_event(
+        env: &Env,
+        event: &str,
+        grantee: &Address,
+        index: u32,
+        amount: i128,
+    ) {
+        let topics = (Symbol::new(env, event), grantee.clone(), index);
+        let mut data: Vec<Val> = Vec::new(env);
+        data.push_back(grantee.clone().into_val(env));
+        data.push_back(index.into_val(env));
+        data.push_back(amount.into_val(env));
         env.events().publish(topics, data);
     }
 }
