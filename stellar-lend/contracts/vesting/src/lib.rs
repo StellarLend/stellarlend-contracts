@@ -951,12 +951,41 @@ impl VestingContract {
             .unwrap_or_else(|| Vec::new(&env))
     }
 
+    /// Returns the first grant for `grantee`, equivalent to `get_grant_at(grantee, 0)`.
+    ///
+    /// **Deprecated for multi-grant use.** When a grantee holds multiple grants
+    /// this function silently returns only the first one. Use `get_grant_count`
+    /// and `get_grant_at` to iterate all grants.
     pub fn get_grant(env: Env, grantee: Address) -> Option<Grant> {
         let grants: Vec<Grant> = env
             .storage()
             .persistent()
             .get(&VestingKey::Grants(grantee))?;
         grants.get(0)
+    }
+
+    /// Returns the number of grants held by `grantee`.
+    ///
+    /// Returns `0` for an unknown grantee without touching storage.
+    /// UIs should page with `get_grant_count` + `get_grant_at`.
+    pub fn get_grant_count(env: Env, grantee: Address) -> u32 {
+        env.storage()
+            .persistent()
+            .get::<VestingKey, Vec<Grant>>(&VestingKey::Grants(grantee))
+            .map(|v| v.len())
+            .unwrap_or(0)
+    }
+
+    /// Returns the grant at position `index` in the grantee's grant list,
+    /// or `None` if the index is out of range or the grantee has no grants.
+    ///
+    /// Use together with `get_grant_count` to page through all grants.
+    pub fn get_grant_at(env: Env, grantee: Address, index: u32) -> Option<Grant> {
+        let grants: Vec<Grant> = env
+            .storage()
+            .persistent()
+            .get(&VestingKey::Grants(grantee))?;
+        grants.get(index)
     }
 
     pub fn claimable_total(env: Env, grantee: Address) -> i128 {
@@ -1321,3 +1350,5 @@ mod vesting_contract_test;
 mod vesting_doc_example_test;
 #[cfg(test)]
 mod vesting_views_test;
+#[cfg(test)]
+mod vesting_views_new_test;
