@@ -28,6 +28,7 @@ Every privileged entrypoint enforces signature checks via `require_auth()` on th
 | `pause(caller)` | `caller` (must equal stored admin) | Pauses vesting claims and schedule mutations |
 | `resume(caller)` | `caller` (must equal stored admin) | Resumes contract operations |
 | `set_treasury(caller, new_treasury)` | `caller` (must equal stored admin) | Updates treasury clawback address |
+| `upgrade(caller, new_wasm_hash)` | `caller` (must equal stored admin) | Replaces the contract code in place; rejected while paused |
 | `propose_admin(new_admin, ttl_secs)` | Current stored admin | Proposes a new contract administrator |
 | `accept_admin()` | `pending_admin` | Accepts pending admin handover |
 | `cancel_admin_proposal()` | Current stored admin | Cancels active admin handover proposal |
@@ -136,3 +137,59 @@ new treasury. The vesting contract's own address is rejected
 Acceptance is signed by the pending admin, so a mistyped or compromised
 proposal cannot take effect unless that address also signs. Keep the pending
 admin's key offline until the handover window.
+
+## Contract Upgrades
+
+`upgrade(caller, new_wasm_hash)` swaps the contract code in place. The contract
+address, every storage entry, and the token balance stay where they are, so no
+grant migration is needed.
+
+- Only the stored admin may call it; anyone else gets `Unauthorized`.
+- It is rejected with `ContractPaused` while the contract is paused.
+- The WASM must already be uploaded; an unknown hash aborts the whole call.
+- `version() -> u32` starts at `1` and increases by one on each upgrade. It
+  counts upgrades of this deployment and is not read from the new WASM.
+- Each upgrade emits `upgraded` with `old_version`, `new_version`, and
+  `wasm_hash`.
+
+There is no timelock or multi-approver flow: the admin key alone can replace
+the code that controls all locked tokens. Hold it in a multisig account.
+
+Deployments made before this entrypoint existed cannot be upgraded in place.
+The new WASM must itself export `upgrade`, or later upgrades become impossible.
+
+The operator runbook is in
+[`docs/upgrade_playbook.md`](../../../docs/upgrade_playbook.md#vesting-contract-upgrades).
+
+### Storage layout compatibility
+
+New code reads the entries written by old code. Every release must follow these
+rules:
+
+1. **`VestingKey` is append-only.** Add new variants at the end. Never rename,
+   remove, or reorder a variant, change its payload, or reuse a retired name.
+   Keys are stored by variant name, so a rename orphans existing entries.
+2. **Do not change the fields of `Grant`.** Never reorder, rename, remove,
+   retype, or add a field. Structs are stored as maps keyed by field name and
+   decoding requires an exact match, so even an added `Option` field makes
+   existing grants unreadable. Put new per-grant data under a new `VestingKey`,
+   as `GrantPauseSnapshots` does.
+3. **`VestingSchedule` is append-only.** It is embedded in `Grant`, so its
+   existing variants and payloads are frozen too.
+4. **Keep value types and meaning.** For example, `TotalLocked` stays an `i128`
+   and timestamps stay `u64` seconds.
+5. **Default missing keys.** Code that introduces a key must handle its absence,
+   because `initialize` does not run again after an upgrade.
+6. **`VestingError` codes are append-only.** They are not stored, but clients
+   depend on the numeric values.
+
+### Testing upgrades
+
+```sh
+cd stellar-lend
+cargo test -p stellarlend-vesting upgrade
+
+# Runs the compiled contract through an upgrade; needs the release WASM.
+cargo build --release --target wasm32v1-none -p stellarlend-vesting
+cargo test -p stellarlend-vesting upgrade -- --ignored
+```
