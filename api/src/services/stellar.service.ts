@@ -14,6 +14,7 @@ import {
   scValToNative,
   FeeBumpTransaction,
   Transaction,
+  scValToNative,
 } from '@stellar/stellar-sdk';
 import { Server as SorobanServer, Api } from '@stellar/stellar-sdk/rpc';
 import axios from 'axios';
@@ -143,6 +144,76 @@ export class StellarService {
    * The lending `/submit` endpoint no longer uses this path; Soroban contract
    * invocations go through `sendSorobanTransaction` / `waitForTransaction`.
    */
+  async simulateView(method: string, params: Array<bigint | boolean> = []): Promise<unknown> {
+    const contractId = config.stellar.ammContractId;
+    if (!contractId) throw new Error('AMM_CONTRACT_ID is not configured');
+
+    const account = Keypair.random();
+    const contract = new Contract(contractId);
+    const scParams = params.map(value =>
+      typeof value === 'boolean'
+        ? nativeToScVal(value)
+        : nativeToScVal(value, { type: 'i128' })
+    );
+    const transaction = new TransactionBuilder(new Account(account.publicKey(), '0'), {
+      fee: BASE_FEE,
+      networkPassphrase: this.networkPassphrase,
+    })
+      .addOperation(contract.call(method, ...scParams))
+      .setTimeout(30)
+      .build();
+
+    const simulation = await this.sorobanServer.simulateTransaction(transaction);
+    if (!Api.isSimulationSuccess(simulation) || !simulation.result) {
+      throw new Error(Api.isSimulationError(simulation) ? simulation.error : 'Simulation failed');
+    }
+    return scValToNative(simulation.result.retval);
+  }
+
+  async getAmmQuote(amountIn: string, direction: 'a_for_b' | 'b_for_a') {
+    const fee = await this.simulateView('get_fee_bps');
+    const feeBps = typeof fee === 'bigint' ? fee : BigInt(String(fee));
+    let quote: any = await this.simulateView(
+      'get_swap_quote',
+      [BigInt(amountIn), feeBps, direction === 'a_for_b']
+    );
+    if (Array.isArray(quote) && (quote[0] === 'Ok' || quote[0] === 'ok')) quote = quote[1];
+    if (quote && typeof quote === 'object' && ('Ok' in quote || 'ok' in quote)) {
+      quote = (quote as any).Ok ?? (quote as any).ok;
+    }
+    return {
+      amountOut: String(quote.amount_out ?? quote.amountOut),
+      fee: String(quote.fee),
+      reserveAAfter: String(quote.reserve_a_after ?? quote.reserveAAfter),
+      reserveBAfter: String(quote.reserve_b_after ?? quote.reserveBAfter),
+    };
+  }
+
+  async getAmmPool() {
+    const contractId = config.stellar.ammContractId;
+    if (!contractId) throw new Error('AMM_CONTRACT_ID is not configured');
+    const [reserves, fee] = await Promise.all([
+      this.simulateView('get_reserves'),
+      this.simulateView('get_fee_bps'),
+    ]);
+    const reserveValues = reserves as unknown[];
+    const tokenKey = (name: 'token_a' | 'token_b') =>
+      xdr.LedgerKey.contractData(new xdr.LedgerKeyContractData({
+        contract: new Address(contractId).toScAddress(),
+        durability: xdr.ContractDataDurability.persistent(),
+        key: nativeToScVal(['pool', name], { type: ['symbol', 'symbol'] }),
+      }));
+    const entries = await this.sorobanServer.getLedgerEntries(tokenKey('token_a'), tokenKey('token_b'));
+    const tokens = entries.entries.map(entry => scValToNative(entry.val.contractData().val()));
+    return {
+      reserveA: String(reserveValues[0]),
+      reserveB: String(reserveValues[1]),
+      feeBps: String(fee),
+      tokenA: String(tokens[0]),
+      tokenB: String(tokens[1]),
+    };
+  }
+
   async submitTransaction(txXdr: string): Promise<TransactionResponse> {
     try {
       const response = await axios.post(`${this.horizonUrl}/transactions`, {

@@ -179,6 +179,10 @@ function validateConfig(cfg: typeof config): void {
     );
   }
 
+  if (cfg.stellar.ammContractId && !StrKey.isValidContract(cfg.stellar.ammContractId)) {
+    throw new Error(`Config: AMM_CONTRACT_ID must be a valid contract address, got "${cfg.stellar.ammContractId}"`);
+  }
+
   // --- auth ---
   if (cfg.auth.jwtSecret.trim() === '') {
     throw new Error('Config: JWT_SECRET must not be empty');
@@ -327,6 +331,7 @@ export const config = {
     contractId: contractIdEnv(),
     transactionTimeoutMs: parseIntEnv('SOROBAN_TX_TIMEOUT_MS', 30000),
     transactionPollIntervalMs: parseIntEnv('SOROBAN_TX_POLL_INTERVAL_MS', 1000),
+    ammContractId: stringEnv('AMM_CONTRACT_ID', ''),
   },
   auth: {
     jwtSecret: stringEnv('JWT_SECRET', 'default-secret-change-me'),

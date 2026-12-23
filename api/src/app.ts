@@ -4,6 +4,7 @@ import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import { config } from './config';
 import lendingRoutes from './routes/lending.routes';
+import ammRoutes from './routes/amm.routes';
 import healthRoutes from './routes/health.routes';
 import authRoutes from './routes/auth.routes';
 import { errorHandler } from './middleware/errorHandler';
@@ -81,6 +82,7 @@ app.use('/api/', limiter);
 app.use('/api/health', healthRoutes);
 app.use('/api/lending/auth', authRoutes);
 app.use('/api/lending', lendingRoutes);
+app.use('/api/amm', ammRoutes);
 
 // Explicit 404 for unknown /api/ routes so clients get a deterministic JSON response.
 app.use('/api/', (req: Request, res: Response) => {

@@ -30,6 +30,7 @@ STELLAR_NETWORK=testnet
 HORIZON_URL=https://horizon-testnet.stellar.org
 SOROBAN_RPC_URL=https://soroban-testnet.stellar.org
 CONTRACT_ID=<your_deployed_contract_id>
+AMM_CONTRACT_ID=<your_amm_contract_id>
 JWT_SECRET=<your_secret_key>
 STELLAR_API_HOOK_SECRET=<your_hook_secret>
 CORS_ALLOWED_ORIGINS=https://app.example.com,https://admin.example.com

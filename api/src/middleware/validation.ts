@@ -44,6 +44,16 @@ export const validateBody =
     }
   };
 
+export const validateQuery =
+  (schema: ZodSchema) => (req: Request, _res: Response, next: NextFunction) => {
+    try {
+      req.query = schema.parse(req.query) as typeof req.query;
+      next();
+    } catch (error) {
+      handleValidationFailure(error, req, next);
+    }
+  };
+
 function handleValidationFailure(error: unknown, req: Request, next: NextFunction): void {
   if (error instanceof ZodError) {
     const firstIssue = error.issues[0];
