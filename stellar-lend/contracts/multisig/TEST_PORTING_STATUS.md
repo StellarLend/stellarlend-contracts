@@ -12,6 +12,7 @@ These test modules are declared in `lib.rs` and passing:
 - `approval_binding_test.rs` - Approval binding and nonce tests
 - `signer_shrink_guard_test.rs` - Quorum bricking prevention
 - `replay_protection_test.rs` - Replay attack prevention
+- `invoke_contract_with_args_test.rs` - InvokeContract typed-argument forwarding (u32, i128, Address, Symbol) with canonical payload hash
 
 ## ✅ Newly Wired (Needs Minor Updates)
 
@@ -30,12 +31,6 @@ These modules are now declared in `lib.rs` but may need minor API updates:
 - Tests: Full proposal lifecycle (create → approve → execute)
 - Issues: Same as `quorum_edge_test.rs`
 - Fix: Update initialization pattern and error variants
-
-### `invoke_contract_with_args_test.rs` - Status: **Nearly Complete**
-- Tests: InvokeContract with typed arguments
-- Defines mock `TargetContract` inline
-- Issues: Minor - may need `create_proposal` API updates
-- Fix: Verify argument encoding matches current `ProposalAction::InvokeContract`
 
 ### `cross_contract_error_test.rs` - Status: **Major Rewrite Needed**
 - Tests: Error propagation from InvokeContract targets
@@ -72,7 +67,6 @@ These modules are now declared in `lib.rs` but may need minor API updates:
 1. **Quick Wins** (Priority: High)
    - Update `quorum_edge_test.rs` API calls
    - Update `upgrade_e2e_test.rs` API calls
-   - Verify `invoke_contract_with_args_test.rs` compiles
 
 2. **Medium Effort** (Priority: Medium)
    - Rewrite `cross_contract_error_test.rs` with real helper functions
