@@ -1755,6 +1755,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "stellarlend-amm-factory"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk",
+ "stellar-lend-common",
+ "stellarlend-amm",
+]
+
+[[package]]
 name = "stellarlend-bridge"
 version = "0.0.0"
 dependencies = [

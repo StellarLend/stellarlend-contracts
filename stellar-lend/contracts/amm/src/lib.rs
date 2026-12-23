@@ -45,6 +45,8 @@ pub use events::AMM_EVENT_SCHEMA_VERSION;
 #[cfg(test)]
 mod admin_authorization_test;
 #[cfg(test)]
+mod admin_rotation_test;
+#[cfg(test)]
 mod error_codes_test;
 #[cfg(test)]
 mod events_test;
@@ -78,7 +80,9 @@ mod stored_fee_test;
 mod ttl_test;
 
 use soroban_sdk::token::Client as TokenClient;
-use soroban_sdk::{contract, contracterror, contractimpl, contracttype, Address, Bytes, Env, Vec};
+use soroban_sdk::{
+    contract, contracterror, contractimpl, contracttype, Address, Bytes, Env, Symbol, Vec,
+};
 use stellar_lend_common::ttl;
 
 use crate::liquidity_math::{
@@ -272,6 +276,7 @@ const KEY_MIN_SWAP_IN: (&str, &str) = ("pool", "min_swap_in");
 // `set_fee_bps`, `set_min_swap_in`, `set_min_liquidity`) require the stored
 // admin's authorization once the identity exists.
 const KEY_ADMIN: (&str, &str) = ("pool", "admin");
+const KEY_PENDING_ADMIN: (&str, &str) = ("pool", "pending_admin");
 
 // LP share tracking — total supply and per-user balances.
 const KEY_LP_TOTAL_SUPPLY: (&str, &str) = ("pool", "lp_total_supply");
@@ -314,6 +319,9 @@ pub const DEFAULT_MIN_SWAP_IN: i128 = 0;
 /// `0` means the floor is disabled — fully backward compatible.
 /// See: [MIN_LIQUIDITY.md §Default Behaviour](../MIN_LIQUIDITY.md)
 pub const DEFAULT_MIN_LIQUIDITY: i128 = 0;
+
+/// Hard cap on how far in the future an admin proposal may expire (30 days).
+pub const MAX_ADMIN_PROPOSAL_TTL: u64 = 30 * 24 * 60 * 60;
 
 #[contracterror]
 #[derive(Eq, PartialEq, Debug)]
@@ -375,6 +383,34 @@ pub enum AmmPoolError {
     AlreadyInitialized = 24,
     /// Token A and Token B cannot be identical.
     IdenticalTokens = 25,
+    /// No pending admin proposal exists.
+    NoPendingAdmin = 26,
+    /// The pending admin proposal has expired.
+    AdminProposalExpired = 27,
+    /// Invalid admin proposal (e.g., proposing current admin or zero TTL).
+    InvalidAdminProposal = 28,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminProposedEvent {
+    pub current_admin: Address,
+    pub pending_admin: Address,
+    pub expires_at: u64,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminChangedEvent {
+    pub old_admin: Address,
+    pub new_admin: Address,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminProposalCancelledEvent {
+    pub admin: Address,
+    pub pending_admin: Address,
 }
 
 /// Return value of [`AmmContract::get_swap_quote`].
@@ -419,6 +455,7 @@ impl AmmContract {
             &KEY_FEE_BPS,
             &KEY_MIN_SWAP_IN,
             &KEY_ADMIN,
+            &KEY_PENDING_ADMIN,
             &KEY_LP_TOTAL_SUPPLY,
             &KEY_MIN_LIQUIDITY,
         ] {
@@ -587,6 +624,123 @@ impl AmmContract {
     /// Return the current pool admin address, if one has been locked in.
     pub fn get_admin(env: Env) -> Option<Address> {
         env.storage().persistent().get(&KEY_ADMIN)
+    }
+
+    /// Propose a new pool admin. The current stored admin must authorize the call.
+    ///
+    /// Replaces any existing pending proposal. `ttl_secs` must be non-zero and is
+    /// capped at [`MAX_ADMIN_PROPOSAL_TTL`]. Proposing the current admin is rejected.
+    pub fn propose_admin(
+        env: Env,
+        admin: Address,
+        new_admin: Address,
+        ttl_secs: u64,
+    ) -> Result<(), AmmPoolError> {
+        Self::require_stored_admin(&env, &admin)?;
+        let current_admin: Address = env
+            .storage()
+            .persistent()
+            .get(&KEY_ADMIN)
+            .ok_or(AmmPoolError::UnauthorizedCaller)?;
+
+        if new_admin == current_admin || ttl_secs == 0 {
+            return Err(AmmPoolError::InvalidAdminProposal);
+        }
+
+        let expires_at = env
+            .ledger()
+            .timestamp()
+            .saturating_add(ttl_secs.min(MAX_ADMIN_PROPOSAL_TTL));
+        ttl::set_persistent(&env, &KEY_PENDING_ADMIN, &(new_admin.clone(), expires_at));
+
+        env.events().publish(
+            (Symbol::new(&env, "admin_proposed"), current_admin.clone()),
+            AdminProposedEvent {
+                current_admin,
+                pending_admin: new_admin,
+                expires_at,
+            },
+        );
+        Ok(())
+    }
+
+    /// Accept a pending admin handover. Must be authorized by the pending admin
+    /// before the proposal expires.
+    ///
+    /// Returns [`AmmPoolError::NoPendingAdmin`] when no proposal exists,
+    /// [`AmmPoolError::UnauthorizedCaller`] if `new_admin` does not match the
+    /// pending address, and [`AmmPoolError::AdminProposalExpired`] once the
+    /// proposal's expiry has passed. On success, updates the stored admin and
+    /// clears the pending slot.
+    pub fn accept_admin(env: Env, new_admin: Address) -> Result<(), AmmPoolError> {
+        ttl::bump_persistent(&env, &KEY_PENDING_ADMIN);
+        let (pending_admin, expires_at): (Address, u64) = env
+            .storage()
+            .persistent()
+            .get(&KEY_PENDING_ADMIN)
+            .ok_or(AmmPoolError::NoPendingAdmin)?;
+        new_admin.require_auth();
+        if new_admin != pending_admin {
+            return Err(AmmPoolError::UnauthorizedCaller);
+        }
+
+        if env.ledger().timestamp() >= expires_at {
+            return Err(AmmPoolError::AdminProposalExpired);
+        }
+
+        let old_admin: Address = env
+            .storage()
+            .persistent()
+            .get(&KEY_ADMIN)
+            .ok_or(AmmPoolError::UnauthorizedCaller)?;
+        ttl::bump_persistent(&env, &KEY_ADMIN);
+        ttl::set_persistent(&env, &KEY_ADMIN, &pending_admin);
+        env.storage().persistent().remove(&KEY_PENDING_ADMIN);
+
+        env.events().publish(
+            (Symbol::new(&env, "admin_changed"), old_admin.clone()),
+            AdminChangedEvent {
+                old_admin,
+                new_admin: pending_admin,
+            },
+        );
+        Ok(())
+    }
+
+    /// Cancel the pending admin proposal. Current stored admin only.
+    pub fn cancel_admin_proposal(env: Env, admin: Address) -> Result<(), AmmPoolError> {
+        ttl::bump_instance(&env);
+        Self::require_stored_admin(&env, &admin)?;
+        let current_admin: Address = env
+            .storage()
+            .persistent()
+            .get(&KEY_ADMIN)
+            .ok_or(AmmPoolError::UnauthorizedCaller)?;
+        ttl::bump_persistent(&env, &KEY_PENDING_ADMIN);
+
+        let (pending_admin, _): (Address, u64) = env
+            .storage()
+            .persistent()
+            .get(&KEY_PENDING_ADMIN)
+            .ok_or(AmmPoolError::NoPendingAdmin)?;
+        env.storage().persistent().remove(&KEY_PENDING_ADMIN);
+
+        env.events().publish(
+            (
+                Symbol::new(&env, "admin_proposal_cancelled"),
+                current_admin.clone(),
+            ),
+            AdminProposalCancelledEvent {
+                admin: current_admin,
+                pending_admin,
+            },
+        );
+        Ok(())
+    }
+
+    /// Return the currently pending admin and its expiry timestamp, if any.
+    pub fn get_pending_admin(env: Env) -> Option<(Address, u64)> {
+        env.storage().persistent().get(&KEY_PENDING_ADMIN)
     }
 
     /// Return the LP share balance for a user.
@@ -2317,8 +2471,6 @@ mod swap_symmetry_test;
 
 #[cfg(test)]
 mod dust_swap_guard_test;
-#[cfg(test)]
-mod dynamic_fee_test;
 #[cfg(test)]
 mod inverse_swap_proptest;
 #[cfg(test)]

@@ -125,8 +125,8 @@ pub fn sum_cross_asset_collateral(env: &Env, asset: &Address) -> Result<i128, Le
 
     let mut sum = 0i128;
 
-    let borrowers: Option<Vec<Address>> = env.storage().instance().get(&DataKey::BorrowerList);
-    if let Some(borrowers) = borrowers {
+    let borrowers: Vec<Address> = crate::borrower_index::all_borrowers(env);
+    if !borrowers.is_empty() {
         for i in 0..borrowers.len() {
             let user = borrowers.get(i).ok_or(LendingError::Overflow)?;
             let assets: Vec<Address> = env
@@ -381,6 +381,170 @@ mod tests {
         env.as_contract(&contract_id, || {
             let result = crate::with_invariant_check!(&env, &asset, { 42 });
             assert_eq!(result, 42);
+        });
+    }
+}
+
+/// Runnable walkthrough of the reserve invariant helpers.
+///
+/// `examples/invariant_usage.rs` points here: the helpers are test-only, so an
+/// external example cannot import them. The design is described in
+/// `docs/RESERVE_INVARIANT_CHECKING.md`.
+///
+/// ## Reading a violation
+///
+/// ```text
+/// RESERVE INVARIANT VIOLATION [AFTER]: asset=<address>,
+/// actual_balance=9950, expected_balance=10000, drift=-50
+/// ```
+///
+/// - `[BEFORE]` means the drift already existed when the operation started;
+///   `[AFTER]` means the operation introduced it.
+/// - Positive drift: the contract holds more tokens than the ledger records,
+///   e.g. a direct token transfer that bypassed accounting.
+/// - Negative drift: it holds fewer, e.g. a missing ledger update or untracked
+///   bad debt.
+///
+/// ## Cost
+///
+/// Each check makes one token balance query plus several storage reads. The
+/// design doc covers ways to reduce that cost.
+#[cfg(test)]
+mod usage_examples {
+    use super::*;
+    use soroban_sdk::{testutils::Address as _, token::StellarAssetClient};
+
+    /// Register the lending contract and a real token, with `reserves` units
+    /// both held by the contract and recorded in `TotalDeposits`.
+    fn setup_balanced(reserves: i128) -> (Env, Address, Address) {
+        let env = Env::default();
+        env.mock_all_auths();
+        let contract_id = env.register(crate::LendingContract, ());
+        let asset = new_asset(&env, &contract_id, reserves);
+        env.as_contract(&contract_id, || set_total_deposits(&env, reserves));
+        (env, contract_id, asset)
+    }
+
+    /// Register a token and mint `reserves` units of it to the contract.
+    fn new_asset(env: &Env, contract_id: &Address, reserves: i128) -> Address {
+        let asset = env
+            .register_stellar_asset_contract_v2(Address::generate(env))
+            .address();
+        StellarAssetClient::new(env, &asset).mint(contract_id, &reserves);
+        asset
+    }
+
+    fn set_total_deposits(env: &Env, amount: i128) {
+        env.storage()
+            .persistent()
+            .set(&DataKey::TotalDeposits, &amount);
+    }
+
+    /// Template for a protected operation: check, move tokens and update the
+    /// ledger by the same amount, then check again.
+    fn guarded_withdraw(env: &Env, asset: &Address, to: &Address, amount: i128) -> i128 {
+        check_invariant_before(env, asset);
+
+        let total: i128 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::TotalDeposits)
+            .unwrap_or(0);
+        let remaining = total - amount;
+        set_total_deposits(env, remaining);
+        TokenClient::new(env, asset).transfer(&env.current_contract_address(), to, &amount);
+
+        check_invariant_after(env, asset);
+        remaining
+    }
+
+    /// Example 1: check before, operate, check after.
+    #[test]
+    fn example_basic_invariant_pattern() {
+        let (env, contract_id, asset) = setup_balanced(1_000);
+        let user = Address::generate(&env);
+
+        let remaining = env.as_contract(&contract_id, || {
+            guarded_withdraw(&env, &asset, &user, 100)
+        });
+
+        assert_eq!(remaining, 900);
+        let token = TokenClient::new(&env, &asset);
+        assert_eq!(token.balance(&contract_id), 900);
+        assert_eq!(token.balance(&user), 100);
+    }
+
+    /// Example 2: `with_invariant_check!` adds both checks and returns the
+    /// value of the wrapped block. It takes references to `env` and `asset`.
+    #[test]
+    fn example_using_macro() {
+        let (env, contract_id, asset) = setup_balanced(1_000);
+        let user = Address::generate(&env);
+
+        env.as_contract(&contract_id, || {
+            let remaining = crate::with_invariant_check!(&env, &asset, {
+                set_total_deposits(&env, 750);
+                TokenClient::new(&env, &asset).transfer(&contract_id, &user, &250);
+                750i128
+            });
+            assert_eq!(remaining, 750);
+        });
+    }
+
+    /// Example 3: operations that touch two assets, such as a liquidation,
+    /// check both of them on each side.
+    #[test]
+    fn example_multi_asset_operation() {
+        let (env, contract_id, debt_asset) = setup_balanced(1_000);
+        let collateral_asset = new_asset(&env, &contract_id, 1_000);
+
+        env.as_contract(&contract_id, || {
+            check_invariant_before(&env, &debt_asset);
+            check_invariant_before(&env, &collateral_asset);
+
+            // ... move debt and collateral tokens and update the ledgers ...
+
+            check_invariant_after(&env, &debt_asset);
+            check_invariant_after(&env, &collateral_asset);
+        });
+    }
+
+    /// Example 4: the expected balance is total deposits + cross-asset
+    /// collateral + protocol reserves - bad debt, and must equal the balance
+    /// the contract actually holds.
+    #[test]
+    fn example_expected_balance_components() {
+        let (env, contract_id, asset) = setup_balanced(1_000);
+        // Tokens backing the collateral and treasury entries, less bad debt.
+        StellarAssetClient::new(&env, &asset).mint(&contract_id, &(200 + 50 - 30));
+
+        env.as_contract(&contract_id, || {
+            let storage = env.storage().persistent();
+            storage.set(&DataKey::TotalCollateralAsset(asset.clone()), &200i128);
+            storage.set(&DataKey::Treasury(asset.clone()), &50i128);
+            storage.set(&DataKey::BadDebt, &30i128);
+
+            let expected = compute_expected_reserve(&env, &asset).unwrap();
+            assert_eq!(expected, 1_000 + 200 + 50 - 30);
+
+            let actual = TokenClient::new(&env, &asset).balance(&contract_id);
+            assert_eq!(actual, expected);
+            check_invariant_after(&env, &asset);
+        });
+    }
+
+    /// Example 5: an operation that updates the ledger without moving tokens is
+    /// caught by its AFTER check.
+    #[test]
+    #[should_panic(expected = "RESERVE INVARIANT VIOLATION [AFTER]")]
+    fn example_drift_triggers_panic() {
+        let (env, contract_id, asset) = setup_balanced(9_950);
+
+        env.as_contract(&contract_id, || {
+            check_invariant_before(&env, &asset);
+            // Bug: 50 units recorded but never received.
+            set_total_deposits(&env, 10_000);
+            check_invariant_after(&env, &asset);
         });
     }
 }

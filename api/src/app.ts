@@ -4,12 +4,21 @@ import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import { config } from './config';
 import lendingRoutes from './routes/lending.routes';
+import ammRoutes from './routes/amm.routes';
 import healthRoutes from './routes/health.routes';
+import authRoutes from './routes/auth.routes';
 import { errorHandler } from './middleware/errorHandler';
+import { requestId } from './middleware/requestId';
 
 const app: Application = express();
 
 app.set('trust proxy', config.server.trustProxy);
+// Soroban return values decoded with scValToNative can contain BigInt (e.g. i128).
+app.set('json replacer', (_key: string, value: unknown) =>
+  typeof value === 'bigint' ? value.toString() : value
+);
+
+app.use(requestId);
 
 /**
  * Invariants enforced by this module:
@@ -47,7 +56,7 @@ app.use(
   express.json({
     limit: config.server.bodyLimit,
     verify: (req: Request, _res: Response, buf: Buffer) => {
-      (req as Request & { rawBody?: string }).rawBody = buf.toString('utf8');
+      req.rawBody = buf.toString('utf8');
     },
   }),
 );
@@ -55,7 +64,12 @@ app.use(
 const limiter = rateLimit({
   windowMs: config.rateLimit.windowMs,
   max: config.rateLimit.maxRequests,
-  message: 'Too many requests from this IP, please try again later.',
+  handler: (req: Request, res: Response) => {
+    res.status(429).json({
+      error: 'Too many requests from this IP, please try again later.',
+      requestId: req.id,
+    });
+  },
   standardHeaders: true,
   validate: {
     trustProxy: false,
@@ -66,16 +80,18 @@ const limiter = rateLimit({
 app.use('/api/', limiter);
 
 app.use('/api/health', healthRoutes);
+app.use('/api/lending/auth', authRoutes);
 app.use('/api/lending', lendingRoutes);
+app.use('/api/amm', ammRoutes);
 
 // Explicit 404 for unknown /api/ routes so clients get a deterministic JSON response.
-app.use('/api/', (_req: Request, res: Response) => {
-  res.status(404).json({ error: 'Not Found' });
+app.use('/api/', (req: Request, res: Response) => {
+  res.status(404).json({ error: 'Not Found', requestId: req.id });
 });
 
 // Explicit 404 for any other unknown route.
-app.use((_req: Request, res: Response) => {
-  res.status(404).json({ error: 'Not Found' });
+app.use((req: Request, res: Response) => {
+  res.status(404).json({ error: 'Not Found', requestId: req.id });
 });
 
 // Centralized error handling must be last so it can catch downstream failures.

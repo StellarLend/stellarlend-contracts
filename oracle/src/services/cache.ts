@@ -13,6 +13,7 @@
 
 import type { CacheEntry } from '../types/index.js';
 import { logger } from '../utils/logger.js';
+import { RedisPriceCache, type RedisPriceCacheClient } from './redis-cache.js';
 
 /**
  * Cache config
@@ -24,6 +25,25 @@ export interface CacheConfig {
     staleTtlSeconds: number;
     /** Redis URL (optional) */
     redisUrl?: string;
+}
+
+export interface PriceCacheStatus {
+    backend: 'memory' | 'redis';
+    degraded: boolean;
+}
+
+export interface PriceCacheLike {
+    getPrice(asset: string): bigint | undefined;
+    getPriceWithState(asset: string): { price: bigint; isStale: boolean; updatedAt: number } | undefined;
+    setPrice(asset: string, price: bigint, ttlSeconds?: number, updatedAt?: number): void;
+    setPriceIfNewer(asset: string, price: bigint, updatedAt: number, ttlSeconds?: number): boolean;
+    hasPrice(asset: string): boolean;
+    recover(): number;
+    getStats(): ReturnType<PriceCache['getStats']>;
+    clear(): void;
+    getStatus(): PriceCacheStatus;
+    connect(): Promise<void>;
+    close(): Promise<void>;
 }
 
 interface CacheEntryWithHardExpiry<T> extends CacheEntry<T> {
@@ -337,6 +357,14 @@ export class PriceCache {
         return this.cache.getStats();
     }
 
+    getStatus(): PriceCacheStatus {
+        return { backend: 'memory', degraded: false };
+    }
+
+    async connect(): Promise<void> {}
+
+    async close(): Promise<void> {}
+
     /**
      * Clear all cached prices
      */
@@ -355,6 +383,13 @@ export function createCache(config?: Partial<CacheConfig>): Cache {
 /**
  * Create a price-specific cache
  */
-export function createPriceCache(ttlSeconds?: number, staleTtlSeconds?: number): PriceCache {
+export function createPriceCache(
+    ttlSeconds?: number,
+    staleTtlSeconds?: number,
+    options: { redisUrl?: string; client?: RedisPriceCacheClient } = {},
+): PriceCacheLike {
+    if (options.redisUrl) {
+        return new RedisPriceCache(ttlSeconds, staleTtlSeconds, options);
+    }
     return new PriceCache(ttlSeconds, staleTtlSeconds);
 }
