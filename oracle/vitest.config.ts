@@ -7,14 +7,23 @@ import { resolve } from 'node:path';
  * - Thresholds must be finite numbers in [0, 100].
  * - Coverage include globs must be non-empty strings.
  * - Test include globs must be non-empty strings.
- * - Reporters must be a non-empty array of non-empty strings.
+ * - Reporters must be a non-empty array of names from ALLOWED_REPORTERS.
  * - The config must be deterministic: the same inputs always yield the same output.
  */
 
 const DEFAULT_TEST_INCLUDE = ['tests/**/*.test.ts'] as const;
 const DEFAULT_COVERAGE_INCLUDE = ['src/**/*.ts'] as const;
 const DEFAULT_COVERAGE_EXCLUDE = ['src/index.ts'] as const;
-const DEFAULT_REPORTERS = ['text', 'html', 'lcovc'] as const;
+const ALLOWED_REPORTERS = [
+    'text',
+    'html',
+    'lcov',
+    'json',
+    'json-summary',
+    'cobertura',
+    'text-summary',
+] as const;
+const DEFAULT_REPORTERS = ['text', 'html', 'lcov'] as const;
 const DEFAULT_THRESHOLDS = {
     lines: 95,
     functions: 95,
@@ -57,6 +66,16 @@ function assertNonEmptyStringArray(name: string, value: unknown): asserts value 
     }
 }
 
+function assertAllowedReporters(reporters: string[]): void {
+    for (const reporter of reporters) {
+        if (!(ALLOWED_REPORTERS as readonly string[]).includes(reporter)) {
+            throw new Error(
+                `vitest config invariant violated: coverage.reporter contains unknown reporter "${reporter}"; allowed: ${ALLOWED_REPORTERS.join(', ')}`,
+            );
+        }
+    }
+}
+
 function assertThreshold(name: string, value: unknown): asserts value is number {
     if (typeof value !== 'number' || !Number.isFinite(value)) {
         throw new Error(`vitest config invariant violated: thresholds.${name} must be a finite number`);
@@ -90,6 +109,7 @@ export function buildOracleVitestConfig(
     assertNonEmptyStringArray('test.include', testInclude);
     assertNonEmptyStringArray('coverage.include', coverageInclude);
     assertNonEmptyStringArray('coverage.reporter', reporters);
+    assertAllowedReporters(reporters);
     // Exclude may be empty, but if present every entry must be a non-empty string.
     if (coverageExclude.length > 0) {
         assertNonEmptyStringArray('coverage.exclude', coverageExclude);
