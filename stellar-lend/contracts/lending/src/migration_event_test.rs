@@ -64,7 +64,8 @@ mod migration_event_tests {
             emit_migration(&env, 1, 2, String::from_str(&env, "test migration"));
         });
 
-        let events = env.events().all().events();
+        let all = env.events().all();
+        let events = all.events();
         assert_eq!(events.len(), 1, "expected exactly one migration event");
 
         let event = events.first().unwrap();

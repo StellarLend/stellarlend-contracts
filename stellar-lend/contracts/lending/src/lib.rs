@@ -2186,9 +2186,8 @@ impl LendingContract {
             });
         }
 
-        let is_paused = pause_is_active(env, PauseType::All)
-            || pause_is_active(env, PauseType::Liquidation)
-            || matches!(read_emergency_state(env), EmergencyState::Shutdown);
+        let is_paused =
+            pause_is_active(env, PauseType::All) || pause_is_active(env, PauseType::Liquidation);
         if is_paused {
             return Err(LiquidationRejection {
                 error: LendingError::Unauthorized,
@@ -2479,6 +2478,7 @@ impl LendingContract {
         Ok(LiquidationComputation {
             col_key,
             collateral,
+            hf,
             settled_position,
             debt,
             accrued_interest,
@@ -2535,6 +2535,7 @@ impl LendingContract {
             let LiquidationComputation {
                 col_key,
                 collateral,
+                hf,
                 settled_position,
                 debt,
                 accrued_interest,
@@ -6869,6 +6870,7 @@ pub(crate) mod test {
 struct LiquidationComputation {
     col_key: DataKey,
     collateral: i128,
+    hf: i128,
     settled_position: DebtPosition,
     debt: i128,
     accrued_interest: i128,
