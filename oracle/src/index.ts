@@ -6,6 +6,7 @@
  * @see https://github.com/stellarlend/stellarlend-contracts
  */
 
+import { StrKey } from "@stellar/stellar-sdk";
 import { loadConfig, type OracleServiceConfig } from "./config.js";
 import { configureLogger, logger } from "./utils/logger.js";
 import {
@@ -126,6 +127,41 @@ export function validateOracleConfig(config: OracleServiceConfig): void {
     }
   }
 
+  if (config.maxRetries !== undefined) {
+    if (
+      !Number.isInteger(config.maxRetries) ||
+      config.maxRetries < 0 ||
+      config.maxRetries > 10
+    ) {
+      throw new Error("maxRetries must be an integer between 0 and 10");
+    }
+  }
+  if (config.retryDelayMs !== undefined) {
+    if (!Number.isInteger(config.retryDelayMs) || config.retryDelayMs < 1) {
+      throw new Error("retryDelayMs must be an integer >= 1");
+    }
+  }
+
+  if (config.assetAddresses !== undefined) {
+    if (
+      !config.assetAddresses ||
+      typeof config.assetAddresses !== "object" ||
+      Array.isArray(config.assetAddresses)
+    ) {
+      throw new Error("assetAddresses must be an object mapping symbols to contract addresses");
+    }
+    for (const [symbol, address] of Object.entries(config.assetAddresses)) {
+      if (symbol.trim().length === 0) {
+        throw new Error("assetAddresses symbols must be non-empty");
+      }
+      if (typeof address !== "string" || !StrKey.isValidContract(address)) {
+        throw new Error(
+          `assetAddresses.${symbol} must be a valid Stellar contract address`,
+        );
+      }
+    }
+  }
+
   if (config.redisUrl) {
     let redisUrl: URL;
     try {
@@ -186,7 +222,22 @@ export class OracleService {
     dependencies: OracleServiceDependencies = {},
   ) {
     validateOracleConfig(config);
-    this.config = config;
+
+    // Normalize asset address keys and enforce strict startup checks.
+    const assetAddresses: Record<string, string> = {};
+    for (const [symbol, address] of Object.entries(config.assetAddresses ?? {})) {
+      assetAddresses[symbol.trim().toUpperCase()] = address;
+    }
+    this.config = { ...config, assetAddresses };
+    if (config.requireAssetAddresses) {
+      const missing = DEFAULT_ASSETS.filter((asset) => !assetAddresses[asset]);
+      if (missing.length > 0) {
+        throw new Error(
+          `Missing asset contract address for enabled assets: ${missing.join(", ")}. ` +
+            "Configure ASSET_ADDRESSES or ASSET_ADDRESS_<SYMBOL>.",
+        );
+      }
+    }
 
     // Normalize configured providers (if single provider, normalize its weight to 1.0)
     this.configuredProviders = (config.providers || []).map((p) => ({ ...p }));
@@ -263,8 +314,9 @@ export class OracleService {
         rpcUrl: config.stellarRpcUrl,
         contractId: config.contractId,
         adminSecretKey: config.adminSecretKey,
-        maxRetries: 3,
-        retryDelayMs: 1000,
+        maxRetries: config.maxRetries ?? 3,
+        retryDelayMs: config.retryDelayMs ?? 1000,
+        assetAddresses,
       });
 
     // Instantiate optional admin server
@@ -297,6 +349,17 @@ export class OracleService {
     }
 
     this.isRunning = true;
+
+    const missingAddresses = assets.filter((asset) => {
+      const key = typeof asset === "string" ? asset.trim().toUpperCase() : "";
+      return key.length > 0 && !this.config.assetAddresses?.[key];
+    });
+    if (missingAddresses.length > 0) {
+      logger.warn("Enabled assets are missing contract address mappings", {
+        assets: missingAddresses,
+      });
+    }
+
     logger.info("Starting oracle service", { assets });
 
     await this.cache.connect();
