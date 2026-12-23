@@ -162,7 +162,6 @@
     "stellar-lend/contracts/lending/src/rate_surcharge_test.rs::test_monotonic_aggressive_surcharge",
     "stellar-lend/contracts/lending/src/rate_surcharge_test.rs::test_surcharge_overflow_returns_error",
     "stellar-lend/contracts/lending/src/stateful_lifecycle_invariant_test.rs::stateful_lifecycle_invariants_hold_across_generated_sequences",
-    "stellar-lend/contracts/lending/src/storage_tier_test.rs::test_interest_index_uses_persistent_storage",
     "stellar-lend/contracts/lending/src/test_token_receiver.rs::failed_deposit_rolls_back_token_pull_and_can_be_retried",
     "stellar-lend/contracts/lending/src/test_token_receiver.rs::receive_deposit_transfers_tokens_and_updates_accounting",
     "stellar-lend/contracts/lending/tests/cross_asset_liquidation_test.rs::price_drop_enables_liquidation",
