@@ -1,14 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { StellarService } from '../services/stellar.service';
-import {
-  DepositRequest,
-  BorrowRequest,
-  RepayRequest,
-  WithdrawRequest,
-  SubmitTransactionRequest,
-} from '../types';
-import { AuthRequest } from '../middleware/auth';
-import { UnauthorizedError } from '../utils/errors';
+import { DepositRequest, BorrowRequest, RepayRequest, WithdrawRequest } from '../types';
 import logger from '../utils/logger';
 import {
   decodeCursor,

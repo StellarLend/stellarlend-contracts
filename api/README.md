@@ -199,6 +199,42 @@ npm test -- --coverage  # With coverage report
 
 Test coverage: 95%+ (branches, functions, lines, statements)
 
+## Wallet authentication (signed challenge)
+
+The API uses a two-step signed-challenge flow so that tokens prove ed25519 key ownership. The old unauthenticated `POST /token` endpoint has been removed.
+
+### Step 1 — Request a challenge
+
+```
+POST /api/lending/auth/challenge
+{ "address": "G...", "network": "testnet" }
+→ { "nonce": "...", "message": "stellarlend-auth:G...:testnet:...:...", "expiresAt": 1234567890000 }
+```
+
+### Step 2 — Sign the message
+
+Sign the returned `message` string with the ed25519 key for `address` using your Stellar wallet or keypair. Challenges expire after **5 minutes** and are single-use.
+
+### Step 3 — Exchange for a JWT
+
+```
+POST /api/lending/auth/token
+{ "address": "G...", "network": "testnet", "nonce": "...", "signedChallenge": "<hex-sig>" }
+→ { "token": "<JWT>" }
+```
+
+Use the token as `Authorization: Bearer <token>` on all subsequent requests. JWT claims include `sub`, `address`, `network`, and `auth_method: "signed_challenge"`.
+
+### Error codes (HTTP 401)
+
+| Code | Meaning |
+|------|---------|
+| `CHALLENGE_NOT_FOUND` | Nonce unknown or already consumed |
+| `CHALLENGE_EXPIRED` | Challenge TTL (5 min) elapsed |
+| `CHALLENGE_ADDRESS_MISMATCH` | Nonce was issued for a different address |
+| `CHALLENGE_NETWORK_MISMATCH` | Nonce was issued for a different network — testnet signatures are rejected on mainnet |
+| `CHALLENGE_INVALID_SIGNATURE` | ed25519 verification failed |
+
 ## Indexer write hook authentication
 
 The API now protects internal indexer write hooks using HMAC-SHA256 and a shared secret. Every request to `/api/lending/hooks/*` must include the following headers:
