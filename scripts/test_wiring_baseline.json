@@ -32,7 +32,6 @@
     "stellar-lend/contracts/hello-world/src/utilization_clamp_test.rs",
     "stellar-lend/contracts/multisig/src/action_allowlist_test.rs",
     "stellar-lend/contracts/multisig/src/boundary_conditions_test.rs",
-    "stellar-lend/contracts/multisig/src/cross_contract_error_test.rs",
     "stellar-lend/contracts/multisig/src/invoke_contract_with_args_test.rs",
     "stellar-lend/contracts/multisig/src/quorum_edge_test.rs",
     "stellar-lend/contracts/multisig/src/upgrade_e2e_test.rs",
