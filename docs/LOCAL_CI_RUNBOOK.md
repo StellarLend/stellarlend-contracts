@@ -14,7 +14,7 @@ Run from the repo root:
 `local-ci.sh` mirrors the workflow jobs and steps in `.github/workflows/ci-cd.yml`. By
 default it runs the primary CI sections:
 
-    check  →  build-and-test  →  wasm  →  api-service
+    check  →  build-and-test  →  wasm  →  api-service  →  oracle-service
 
 Exit code `0` = all green. Any failure prints ❌ and stops the script.
 
@@ -29,6 +29,7 @@ that step without reproducing unrelated setup:
     ./local-ci.sh --only wasm
     ./local-ci.sh --only fuzz-smoke
     ./local-ci.sh --only api-service
+    ./local-ci.sh --only oracle-service
 
 > Note: ci-cd.yml's `build-and-test` job runs on `macos-latest`. The same
 > commands reproduced here on Linux can exhibit rare platform-specific flakes
@@ -65,6 +66,10 @@ job name to the equivalent manual command(s).
 | `wasm` | `--only wasm` | `bash scripts/tests/test_check_wasm_sizes.sh`<br>`cargo build --release --target wasm32v1-none -p stellarlend-lending -p stellarlend-amm -p stellarlend-vesting -p stellarlend-multisig`<br>`bash scripts/check_wasm_sizes.sh` |
 | `fuzz-smoke` | `--only fuzz-smoke` | `cargo +nightly fuzz build`<br>`cargo +nightly fuzz run fuzz_entrypoints -- -max_total_time=60`<br>`cargo +nightly fuzz run fuzz_liquidate_close_factor -- -max_total_time=60`<br>`cargo +nightly fuzz run fuzz_borrow_rate -- -max_total_time=60`<br>`cargo test -p stellarlend-bridge`<br>`cargo build -p stellarlend-bridge --target wasm32v1-none --release` |
 | `api-service` | `--only api-service` | `cd api && npm ci && npm run lint && npm run build && npm test` |
+| `oracle-service` | `--only oracle-service` | `cd oracle && npm ci && npm run build && npx vitest run --config vitest.config.ts --exclude '<glob>'` (exclude glob copied exactly from the CI `oracle-service` job; keep them in sync) |
+
+> Note: the `oracle-service` section skips with a yellow warning when
+> `node`/`npm` are missing, and `--only oracle-service` does not require Rust.
 
 ## Running individual checks manually
 
@@ -366,7 +371,7 @@ python3 scripts/tests/test_enforce_coverage.py
 ## References
 
 - `.github/workflows/ci-cd.yml` — authoritative CI pipeline
-- `local-ci.sh` — local reproduction, mirrors the 5-job pipeline
+- `local-ci.sh` — local reproduction, mirrors the CI job pipeline
 - [CI_OVERVIEW.md](CI_OVERVIEW.md) — CI pipeline architecture overview
 - Clippy lints index: https://rust-lang.github.io/rust-clippy/master/
 - Soroban SDK docs: https://docs.rs/soroban-sdk/latest/soroban_sdk/
