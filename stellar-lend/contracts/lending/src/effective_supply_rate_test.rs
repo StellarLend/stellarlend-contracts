@@ -1,6 +1,11 @@
 #[cfg(test)]
 mod effective_supply_rate_tests {
-    use crate::debt::{effective_supply_rate, DebtError};
+    use crate::debt::{effective_supply_rate, uncached_borrow_rate, DebtError};
+    use crate::{rate_model::RateParams, LendingContract, LendingContractClient};
+    use soroban_sdk::{
+        testutils::{Address as _, Ledger},
+        Address, Env,
+    };
 
     #[test]
     fn zero_utilization_yields_zero_supply_rate() {
@@ -191,5 +196,57 @@ mod effective_supply_rate_tests {
                 }
             }
         }
+    }
+
+    // ── get_supply_rate entrypoint ────────────────────────────────────────────
+
+    /// Initialized contract with a 10% reserve factor and a 10_000 deposit.
+    fn setup(env: &Env) -> (LendingContractClient<'_>, Address) {
+        env.mock_all_auths();
+        let id = env.register(LendingContract, ());
+        let client = LendingContractClient::new(env, &id);
+        client.initialize(&Address::generate(env));
+        client.set_reserve_factor_bps(&1_000);
+        let user = Address::generate(env);
+        client.deposit(&user, &10_000);
+        (client, user)
+    }
+
+    #[test]
+    fn get_supply_rate_is_zero_without_borrows() {
+        let env = Env::default();
+        let (client, _) = setup(&env);
+        assert_eq!(client.get_supply_rate(), 0);
+    }
+
+    #[test]
+    fn get_supply_rate_matches_formula_at_50pct_utilization() {
+        let env = Env::default();
+        let (client, user) = setup(&env);
+        client.borrow(&user, &5_000);
+
+        let diagnostics = client.get_rate_model_diagnostics();
+        assert_eq!(diagnostics.utilization_bps, 5_000);
+        let borrow_rate = env.as_contract(&client.address, || uncached_borrow_rate(&env));
+        let expected = effective_supply_rate(borrow_rate, 5_000, 1_000).unwrap();
+
+        assert!(expected > 0);
+        assert_eq!(client.get_supply_rate(), expected);
+    }
+
+    #[test]
+    fn get_supply_rate_does_not_write_storage() {
+        let env = Env::default();
+        let (client, user) = setup(&env);
+        client.set_rate_params(&RateParams::default());
+        client.borrow(&user, &5_000);
+        // A later ledger is where the accrual path would persist new rate state.
+        env.ledger().with_mut(|l| l.sequence_number += 10);
+
+        client.get_supply_rate();
+
+        let resources = env.cost_estimate().resources();
+        assert_eq!(resources.write_entries, 0);
+        assert_eq!(resources.write_bytes, 0);
     }
 }

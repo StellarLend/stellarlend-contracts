@@ -18,18 +18,17 @@ Entries marked **KNOWN GAP** are currently unauthenticated. Their presence here 
 | `set_allowed_token` | Admin | Allowed-token flag | `NotAdmin` |
 | `get_escrowed` | Anyone, read-only | None | None |
 | `send` | Sender `require_auth()`; anyone may send an allowed token | Escrow, outbound window total, nonce, event | `InvalidAmount`, `RecipientEmpty`, `RecipientTooLong`, `TokenNotAllowed`, `OutboundCapExceeded`, `NonceOverflow`; SDK transfer errors |
-| `initialize` | **KNOWN GAP: anyone, unauthenticated** ([issue #1901](https://github.com/Meet-hybrid/soroban-forge/issues/1901)) | Validator set, bridge ID, epoch | SDK/trust-store traps |
+| `initialize` | Admin `require_auth()`; one-time only | Admin address, validator set, bridge ID, epoch | `AlreadyInitialized`, `ValidatorSetTooSmall` |
 | `set_guardian` | **KNOWN GAP: anyone, unauthenticated** ([guardian pause security](./VALIDATOR_PAUSE.md)) | Stored guardian public key | None |
 | `get_guardian` | Anyone, read-only | None | None |
 | `get_guardian_nonce` | Anyone, read-only | None | None |
 | `guardian_action_payload` | Anyone, payload construction | None | None |
 | `set_max_churn` | **KNOWN GAP: anyone, unauthenticated** ([churn security gap](./VALIDATORSET_INVARIANTS.md)) | Maximum churn or removes limit at zero | None |
-| `set_admin` | Proposed admin `require_auth()`; one-time only | Stored admin address | `AdminAlreadySet` if already set |
 | `get_admin` | Anyone, read-only | None | None |
 | `register_source_domain` | Admin | Source-domain registration/count | `NotAdmin`, `SourceDomainLimitReached` |
 | `unregister_source_domain` | Admin | Removes source-domain registration/count | `NotAdmin` |
 | `is_source_registered` | Anyone, read-only | None | None |
-| `consume_inbound_message` | **KNOWN GAP: anyone**; source/nonce/replay checks only ([issue #1901](https://github.com/Meet-hybrid/soroban-forge/issues/1901)) | Consumed marker, inbound nonce, event | `UnregisteredSource`, `MessageAlreadyConsumed`, `UnexpectedNonce`, `NonceOverflow` |
+| `consume_inbound_message` | Validator quorum (`verify_quorum` over `inbound_message_payload(source, nonce, epoch, amount)`) + active epoch (`validate_inbound_epoch`) + registered source + window cap | Consumed marker, inbound nonce, inbound window total, event | `UnregisteredSource`, `RetiredEpoch`, `InvalidEpoch`, `MessageAlreadyConsumed`, `UnexpectedNonce`, `EmptyProofs`, `ProofVectorTooLarge`, `DuplicateProofSigner`, `SignerNotInValidatorSet`, `InsufficientQuorum`, `InboundCapExceeded`, `WindowTotalOverflow`, `NonceOverflow` |
 | `is_message_consumed` | Anyone, read-only | None | None |
 | `next_inbound_nonce` | Anyone, read-only | None | None |
 | `compute_message_id` | Anyone, read-only | None | None |
@@ -38,6 +37,7 @@ Entries marked **KNOWN GAP** are currently unauthenticated. Their presence here 
 | `is_paused` | Anyone, read-only | None | None |
 | `is_active_validator` | Anyone, read-only | None | None |
 | `get_epoch` | Anyone, read-only | None | None |
+| `inbound_message_payload` | Anyone, payload construction (`INBOUND_MSG_DOMAIN \||| bridge_id \||| source_hash \||| epoch \||| nonce \||| amount`) | None | None |
 | `quorum_proof_payload` | Anyone, payload construction | None | None |
 | `rotate_validators` | Validator quorum | Validator set, epoch, paused set | `InvalidEpoch`, `DuplicateValidatorKey`, `ValidatorSetTooSmall`, `ValidatorSetTooLarge`, `WindowTotalOverflow`, `ChurnLimitExceeded`, `EmptyProofs`, `ProofVectorTooLarge`, `DuplicateProofSigner`, `SignerNotInValidatorSet`, `InsufficientQuorum` |
 | `validate_inbound_epoch` | Anyone, read-only validation | None | `RetiredEpoch`, `InvalidEpoch` |
@@ -50,6 +50,8 @@ Entries marked **KNOWN GAP** are currently unauthenticated. Their presence here 
 | `advance_epoch` | Test-only, unauthenticated; production code excludes this entrypoint | Advances epoch once | Epoch overflow trap in test code |
 
 > Authorization status describes the implementation in `src/lib.rs`. Known gaps are not mitigated by this documentation and no off-chain assumption should treat these entrypoints as role-protected.
+>
+> **Deployment note:** `initialize(admin, validators, bridge_id)` atomically authenticates and stores the admin together with the initial validator set. There is no public `set_admin` entrypoint (preventing deployment-to-admin-setup front-running); `BridgeError::AdminAlreadySet` (code `35`) remains reserved.
 
 Threat model and mitigations
 

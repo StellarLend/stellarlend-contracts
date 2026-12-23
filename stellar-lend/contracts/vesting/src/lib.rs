@@ -23,8 +23,8 @@
 extern crate std;
 
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, token, Address, Env, IntoVal, Symbol, Val,
-    Vec,
+    contract, contracterror, contractevent, contractimpl, contracttype, token, Address, BytesN,
+    Env, IntoVal, Symbol, Val, Vec,
 };
 use stellar_lend_common::ttl;
 
@@ -69,6 +69,11 @@ pub enum VestingError {
 
 // ── Storage keys ─────────────────────────────────────────────────────────────
 
+/// Persistent storage keys.
+///
+/// Append-only: entries must survive `upgrade`, so never rename, remove,
+/// reorder, or change the payload of a variant. See "Storage layout
+/// compatibility" in `README.md`.
 #[contracttype]
 #[derive(Clone)]
 pub enum VestingKey {
@@ -84,6 +89,7 @@ pub enum VestingKey {
     Grant(Address),
     GrantPauseSnapshots(Address),
     PendingAdmin,
+    ContractVersion,
 }
 
 // ── Vesting schedule ─────────────────────────────────────────────────────────
@@ -100,6 +106,9 @@ pub enum VestingSchedule {
 /// On-chain persistent grant record.
 ///
 /// Field naming follows the original convention used by `vested_at_overflow_test.rs`.
+///
+/// The layout is frozen: stored grants must stay decodable after `upgrade`. See
+/// "Storage layout compatibility" in `README.md`.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Grant {
@@ -206,10 +215,24 @@ pub struct TreasuryChangedEvent {
     pub new_treasury: Address,
 }
 
+// ── Upgrade event ────────────────────────────────────────────────────────────
+
+/// Emitted by [`VestingContract::upgrade`] under the `upgraded` topic.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Upgraded {
+    pub old_version: u32,
+    pub new_version: u32,
+    pub wasm_hash: BytesN<32>,
+}
+
 // ── Contract ─────────────────────────────────────────────────────────────────
 
 /// Hard cap on how far in the future an admin proposal may expire.
 pub const MAX_ADMIN_PROPOSAL_TTL: u64 = 30 * 24 * 60 * 60;
+
+/// Version reported by a deployment that has never been upgraded.
+pub const INITIAL_CONTRACT_VERSION: u32 = 1;
 
 #[contract]
 pub struct VestingContract;
@@ -288,6 +311,7 @@ impl VestingContract {
             VestingKey::PausedAt,
             VestingKey::TotalPausedSecs,
             VestingKey::PendingAdmin,
+            VestingKey::ContractVersion,
         ] {
             ttl::bump_persistent(&env, &key);
         }
@@ -333,7 +357,62 @@ impl VestingContract {
         ttl::set_persistent(&env, &VestingKey::PausedAt, &0u64);
         ttl::set_persistent(&env, &VestingKey::TotalPausedSecs, &0u64);
         ttl::set_persistent(&env, &VestingKey::TotalLocked, &0i128);
+        ttl::set_persistent(
+            &env,
+            &VestingKey::ContractVersion,
+            &INITIAL_CONTRACT_VERSION,
+        );
         Ok(())
+    }
+
+    // ── Upgrade ───────────────────────────────────────────────────────────
+
+    /// Replace this contract's code with the uploaded WASM `new_wasm_hash`.
+    ///
+    /// Storage, the contract address, and the token balance are untouched, so
+    /// the new code must follow the storage layout rules in `README.md`. The
+    /// new code takes effect once this invocation finishes.
+    ///
+    /// Bumps the stored version by one and emits [`Upgraded`].
+    ///
+    /// # Errors
+    /// - `Unauthorized` if `caller` is not the stored admin.
+    /// - `ContractPaused` while the contract is paused.
+    /// - `Overflow` if the version counter is exhausted.
+    ///
+    /// The host aborts the call, reverting all changes, if no WASM with
+    /// `new_wasm_hash` has been uploaded.
+    pub fn upgrade(
+        env: Env,
+        caller: Address,
+        new_wasm_hash: BytesN<32>,
+    ) -> Result<(), VestingError> {
+        Self::require_admin(&env, &caller)?;
+        Self::require_not_paused(&env)?;
+
+        let old_version = Self::version(env.clone());
+        let new_version = old_version.checked_add(1).ok_or(VestingError::Overflow)?;
+
+        env.deployer()
+            .update_current_contract_wasm(new_wasm_hash.clone());
+        ttl::set_persistent(&env, &VestingKey::ContractVersion, &new_version);
+
+        Upgraded {
+            old_version,
+            new_version,
+            wasm_hash: new_wasm_hash,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Return the contract version: `INITIAL_CONTRACT_VERSION` until the first
+    /// upgrade, then one higher after each successful `upgrade`.
+    pub fn version(env: Env) -> u32 {
+        env.storage()
+            .persistent()
+            .get(&VestingKey::ContractVersion)
+            .unwrap_or(INITIAL_CONTRACT_VERSION)
     }
 
     // ── Grant management ──────────────────────────────────────────────────
@@ -1311,6 +1390,8 @@ mod pause_offset_test;
 mod pause_test;
 #[cfg(test)]
 mod revoke_split_test;
+#[cfg(test)]
+mod upgrade_test;
 #[cfg(test)]
 mod vested_at_overflow_test;
 #[cfg(test)]

@@ -1,8 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
-import { Account, Keypair, xdr, nativeToScVal } from '@stellar/stellar-sdk';
+import { readFileSync } from 'node:fs';
+import { Account, Address, Keypair, xdr, nativeToScVal } from '@stellar/stellar-sdk';
 import {
   SorobanAdapter,
   SorobanAdapterError,
+  buildPricePayload,
   type SorobanRpcServerLike,
 } from '../src/services/soroban-adapter';
 import type { UpdateSubmission } from '../src/services/contract-updater';
@@ -40,6 +42,29 @@ function makeFakeServer(overrides: Partial<SorobanRpcServerLike> = {}): SorobanR
 }
 
 describe('SorobanAdapter', () => {
+  it('golden payload matches lending contract oracle_payload bytes', () => {
+    const fixture = JSON.parse(
+      readFileSync(new URL('./fixtures/oracle-payload.golden.json', import.meta.url), 'utf8'),
+    ) as {
+      network_passphrase: string;
+      contract_id: string;
+      asset_id: string;
+      price: string;
+      timestamp: string;
+      expected_payload_hex: string;
+    };
+
+    const payload = buildPricePayload(
+      fixture.network_passphrase,
+      fixture.contract_id,
+      new Address(fixture.asset_id).toScVal(),
+      BigInt(fixture.price),
+      BigInt(fixture.timestamp),
+    );
+
+    expect(payload.toString('hex')).toBe(fixture.expected_payload_hex);
+  });
+
   it('submits set_price with verified argument order, scales price, signs, and returns txHash', async () => {
     const admin = Keypair.random();
     let capturedArgs: xdr.ScVal[] = [];
@@ -166,6 +191,61 @@ describe('SorobanAdapter', () => {
     expect(caught).toBeInstanceOf(SorobanAdapterError);
     expect((caught as Error).message).not.toContain(secret);
     expect((caught as Error).message).toContain('[REDACTED]');
+  });
+
+  it('maps a configured asset symbol to an Address ScVal', async () => {
+    const admin = Keypair.random();
+    let capturedArgs: xdr.ScVal[] = [];
+    const server = makeFakeServer({
+      prepareTransaction: vi.fn().mockImplementation(async (tx) => {
+        const op = tx.operations[0] as unknown as { func: xdr.HostFunction };
+        capturedArgs = op.func.invokeContract().args();
+        return tx;
+      }),
+    });
+
+    const adapter = new SorobanAdapter({
+      network: 'testnet',
+      rpcUrl: 'https://soroban-testnet.stellar.org',
+      contractId: TEST_CONTRACT_ID,
+      adminSecretKey: admin.secret(),
+      assetAddresses: { XLM: TEST_ASSET_CONTRACT_ID },
+      txPollTimeoutMs: 5_000,
+      pollIntervalMs: 1,
+      server,
+    });
+
+    const result = await adapter.submit(makeSubmission({ asset: 'XLM' }));
+
+    expect(result).toEqual({ txHash: 'tx-hash-success' });
+    expect(capturedArgs[1].switch()).toBe(xdr.ScValType.scvAddress());
+    expect(capturedArgs[1].toXDR('base64')).toBe(
+      new Address(TEST_ASSET_CONTRACT_ID).toScVal().toXDR('base64'),
+    );
+  });
+
+  it('rejects unmapped asset symbols with INVALID_ASSET before prepareTransaction', async () => {
+    const admin = Keypair.random();
+    const server = makeFakeServer();
+
+    const adapter = new SorobanAdapter({
+      network: 'testnet',
+      rpcUrl: 'https://soroban-testnet.stellar.org',
+      contractId: TEST_CONTRACT_ID,
+      adminSecretKey: admin.secret(),
+      server,
+    });
+
+    await expect(
+      adapter.submit(makeSubmission({ asset: 'XLM' })),
+    ).rejects.toMatchObject({
+      name: 'SorobanAdapterError',
+      code: 'INVALID_ASSET',
+      retryable: false,
+    });
+    expect(server.getAccount).not.toHaveBeenCalled();
+    expect(server.prepareTransaction).not.toHaveBeenCalled();
+    expect(server.sendTransaction).not.toHaveBeenCalled();
   });
 
   it('throws non-retryable INVALID_ASSET for invalid asset identifiers', async () => {
