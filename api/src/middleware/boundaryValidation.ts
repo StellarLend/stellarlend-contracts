@@ -176,6 +176,10 @@ export const validateHealthFactor = (
     throw new ValidationError('Health factor cannot be negative');
   }
 
+  if (healthFactor === 0) {
+    throw new ValidationError('Health factor must be greater than zero');
+  }
+
   // Health factor > 1.0 (10000 basis points) means healthy
   // This is informational validation, actual enforcement is on-chain
   if (healthFactor < 10000) {
@@ -185,16 +189,15 @@ export const validateHealthFactor = (
   next();
 };
 
-/**
- * Validate timestamp is within acceptable range
- */
-export const validateTimestamp = (field: string = 'timestamp') => {
-  return (req: Request, res: Response, next: NextFunction) => {
+const createTimestampValidator = (field: string, required: boolean) => {
+  return (req: Request, _res: Response, next: NextFunction): void => {
     const body = req.body as Record<string, unknown>;
     const timestamp = body[field];
 
-    if (!timestamp) {
-      // Timestamp might be optional, add if needed
+    if (timestamp === undefined || timestamp === null) {
+      if (required) {
+        throw new ValidationError(`${field} is required`);
+      }
       return next();
     }
 
@@ -216,6 +219,33 @@ export const validateTimestamp = (field: string = 'timestamp') => {
     next();
   };
 };
+
+/**
+ * Validate timestamp is within acceptable range.
+ *
+ * - `validateTimestamp` used directly as middleware requires `body.timestamp`.
+ * - `validateTimestamp(field)` returns middleware for an optional field, which is
+ *   range-checked only when present.
+ */
+export function validateTimestamp(
+  field?: string
+): (req: Request, res: Response, next: NextFunction) => void;
+export function validateTimestamp(req: Request, res: Response, next: NextFunction): void;
+export function validateTimestamp(
+  fieldOrReq: string | Request = 'timestamp',
+  res?: Response,
+  next?: NextFunction
+) {
+  if (typeof fieldOrReq === 'string') {
+    return createTimestampValidator(fieldOrReq, false);
+  }
+
+  return createTimestampValidator('timestamp', true)(
+    fieldOrReq,
+    res as Response,
+    next as NextFunction
+  );
+}
 
 /**
  * Validate oracle price data
@@ -396,9 +426,16 @@ export const sanitizeSearchQuery = (
   res: Response,
   next: NextFunction
 ) => {
-  const query = req.query.q as string;
+  const query = req.query.q;
 
   if (!query) {
+    return next();
+  }
+
+  // Repeated or nested params (?q=a&q=b, ?q[x]=1) parse to arrays/objects. Drop
+  // them so unsanitized input never reaches a handler.
+  if (typeof query !== 'string') {
+    delete req.query.q;
     return next();
   }
 

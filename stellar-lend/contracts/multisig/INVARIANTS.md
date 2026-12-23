@@ -397,6 +397,40 @@ This document defines the explicit state, data, authorization, and failure invar
 
 ---
 
+### U5: Multisig Self-Upgrade (`UpgradeSelf`)
+**Invariant**: The multisig can upgrade its own WASM only through a
+sufficiently delayed, full-quorum proposal, and only as the final effect of a
+transaction.
+
+**Properties**:
+- `ProposalAction::UpgradeSelf(BytesN<32>)` is the only action that calls
+  `env.deployer().update_current_contract_wasm`.
+- `create_proposal` rejects `UpgradeSelf` with `InvalidDelay` when the
+  configured execution delay is below `MIN_UPGRADE_THRESHOLD_DELAY_LEDGERS`
+  (600,000 ledgers); the action carries no separate delay.
+- Execution requires the live threshold quorum and the normal timelock; dispatch
+  re-checks that the live delay is still at least the upgrade minimum.
+- `batch_execute` rejects `UpgradeSelf` with `InvalidAction`.
+- `action_hash` covers the variant and WASM hash, so approvals bind to the exact
+  hash.
+- On success `ContractVersion` increments (exposed via `version()`) and an
+  `Upgraded { wasm_hash, version }` event is emitted. Signers, threshold,
+  execution delay, and pending proposals live in persistent storage and survive
+  the upgrade.
+
+**Enforcement**:
+- `create_proposal()` checks the configured delay for `UpgradeSelf`.
+- `batch_execute()` phase 1 rejects `UpgradeSelf`.
+- `dispatch_action()` re-checks the delay, calls
+  `update_current_contract_wasm`, increments `ContractVersion`, and emits
+  `Upgraded`.
+
+**Failure Mode**: If violated, the multisig could swap its WASM without the
+mandatory review window, hide the upgrade inside a batch, or approve one WASM
+hash while executing another.
+
+---
+
 ## Invariant Verification
 
 ### Automated Testing Strategy
@@ -463,6 +497,7 @@ fn execute_proposal(env: Env, id: u64, payload_hash: Bytes) -> Result<(), Multis
 - [ ] E2: Idempotency tested in `replay_protection_test.rs`
 - [ ] E3: Cross-contract safety tested in `execution_router_test.rs`
 - [ ] U1-U4: Upgrade invariants tested in `upgrade_governance_test.rs`
+- [ ] U5: Multisig self-upgrade invariants tested in `self_upgrade_test.rs`
 
 ---
 

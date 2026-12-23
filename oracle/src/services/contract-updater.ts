@@ -152,13 +152,47 @@ function normalizeRequest(input: UpdateRequest): NormalizedRequest {
   };
 }
 
+export interface RetryOptions {
+  maxRetries?: number;
+  retryDelayMs?: number;
+  retryCapMs?: number;
+}
+
+function resolveRetryOptions(options: RetryOptions = {}): {
+  maxRetries: number;
+  retryDelayMs: number;
+  retryCapMs: number;
+} {
+  const maxRetries = options.maxRetries ?? MAX_RETRIES;
+  const retryDelayMs = options.retryDelayMs ?? BASE_MS;
+  const retryCapMs = options.retryCapMs ?? CAP_MS;
+
+  if (!Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > 10) {
+    throw new Error('maxRetries must be an integer between 0 and 10');
+  }
+  if (!Number.isInteger(retryDelayMs) || retryDelayMs < 1) {
+    throw new Error('retryDelayMs must be an integer >= 1');
+  }
+  if (!Number.isInteger(retryCapMs) || retryCapMs < retryDelayMs) {
+    throw new Error('retryCapMs must be an integer >= retryDelayMs');
+  }
+  return { maxRetries, retryDelayMs, retryCapMs };
+}
+
 export class ContractUpdater {
   readonly adapter: ContractUpdaterAdapter;
   readonly subs = new Map<string, UpdateSubmission>();
   readonly latest = new Map<string, UpdateSubmission>();
   readonly chains = new Map<string, Promise<void>>();
+  readonly maxRetries: number;
+  readonly retryDelayMs: number;
+  readonly retryCapMs: number;
 
-  constructor(adapter?: ContractUpdaterAdapter) {
+  constructor(adapter?: ContractUpdaterAdapter, options: RetryOptions = {}) {
+    const retry = resolveRetryOptions(options);
+    this.maxRetries = retry.maxRetries;
+    this.retryDelayMs = retry.retryDelayMs;
+    this.retryCapMs = retry.retryCapMs;
     this.adapter = adapter ?? {
       submit: async () => {
         throw new Error('no adapter');
@@ -294,7 +328,7 @@ export class ContractUpdater {
 
   async execute(submission: UpdateSubmission): Promise<UpdateSubmission> {
     while (
-      submission.attempts <= MAX_RETRIES &&
+      submission.attempts <= this.maxRetries &&
       Date.now() < submission.expiresAt
     ) {
       submission.attempts++;
@@ -326,13 +360,19 @@ export class ContractUpdater {
         const retry = isRetryable(error);
         if (
           !retry ||
-          submission.attempts > MAX_RETRIES ||
+          submission.attempts > this.maxRetries ||
           Date.now() >= submission.expiresAt
         ) {
           submission.status = retry ? 'FAILED' : 'REJECTED';
           throw new Error(submission.error);
         }
-        await sleep(calculateJitterDelay(submission.attempts - 1));
+        await sleep(
+          calculateJitterDelay(
+            submission.attempts - 1,
+            this.retryDelayMs,
+            this.retryCapMs,
+          ),
+        );
       }
     }
 
@@ -350,6 +390,7 @@ export function createContractUpdater(
   if ('submit' in optionsOrAdapter || 'getLatestUpdate' in optionsOrAdapter) {
     return new ContractUpdater(optionsOrAdapter as ContractUpdaterAdapter);
   }
+  const retryOptions = resolveRetryOptions(optionsOrAdapter as RetryOptions);
   const adapter = new SorobanAdapter(optionsOrAdapter as SorobanAdapterConfig);
-  return new ContractUpdater(adapter);
+  return new ContractUpdater(adapter, retryOptions);
 }
