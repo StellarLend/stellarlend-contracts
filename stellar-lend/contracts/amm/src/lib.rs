@@ -36,8 +36,11 @@
 //!   [FLASH_SWAP_PROTOCOL.md](../FLASH_SWAP_PROTOCOL.md); `AmmPoolError` is
 //!   the shared error type for all entry points in this crate.
 
+pub mod events;
 pub mod liquidity_math;
 pub mod math;
+
+pub use events::AMM_EVENT_SCHEMA_VERSION;
 
 #[cfg(test)]
 mod admin_authorization_test;
@@ -45,6 +48,8 @@ mod admin_authorization_test;
 mod admin_rotation_test;
 #[cfg(test)]
 mod error_codes_test;
+#[cfg(test)]
+mod events_test;
 #[cfg(test)]
 mod fee_accrual_overflow_test;
 #[cfg(test)]
@@ -1037,7 +1042,7 @@ impl AmmContract {
         ttl::set_persistent(&env, &KEY_LP_TOTAL_SUPPLY, &new_total_supply);
 
         // Credit LP shares to caller (only the minted shares, not the locked ones).
-        let lp_key = LpBalanceKey::User(caller);
+        let lp_key = LpBalanceKey::User(caller.clone());
         let user_balance: i128 = env.storage().persistent().get(&lp_key).unwrap_or(0);
         let new_user_balance = user_balance
             .checked_add(shares)
@@ -1058,6 +1063,17 @@ impl AmmContract {
                 .persistent()
                 .set(&LpBalanceKey::Locked, &new_locked);
         }
+
+        events::emit_add_liquidity(
+            &env,
+            caller,
+            env.current_contract_address(),
+            token_a,
+            add_a,
+            token_b,
+            add_b,
+            shares,
+        );
 
         Ok((add_a, add_b, shares))
     }
@@ -1187,6 +1203,17 @@ impl AmmContract {
             &env.current_contract_address(),
             &caller,
             &amount_b,
+        );
+
+        events::emit_remove_liquidity(
+            &env,
+            caller,
+            env.current_contract_address(),
+            token_a,
+            amount_a,
+            token_b,
+            amount_b,
+            shares,
         );
 
         Ok((amount_a, amount_b))
@@ -1424,6 +1451,17 @@ impl AmmContract {
         ttl::set_persistent(env, &fee_key, &accrued_fee.saturating_add(fee));
 
         TokenClient::new(env, &token_out).transfer(&pool, trader, &amount_out);
+
+        events::emit_swap(
+            env,
+            trader.clone(),
+            pool,
+            token_in,
+            amount_in,
+            token_out,
+            amount_out,
+        );
+
         Ok(amount_out)
     }
 
@@ -1564,6 +1602,16 @@ impl AmmContract {
         // Record the initiator so only this address may repay.
         env.storage().instance().set(&KEY_FLASH_INITIATOR, &caller);
 
+        if let Some(asset_out) = env.storage().persistent().get::<_, Address>(&KEY_TOKEN_B) {
+            events::emit_flash_swap(
+                &env,
+                caller,
+                env.current_contract_address(),
+                asset_out,
+                amount_out,
+            );
+        }
+
         Ok(amount_out)
     }
 
@@ -1677,6 +1725,17 @@ impl AmmContract {
         env.storage().persistent().remove(&KEY_FLASH_PRE_RESERVES);
         env.storage().instance().set(&KEY_FLASH_ACTIVE, &false);
         env.storage().instance().remove(&KEY_FLASH_INITIATOR);
+
+        if let Some(asset_in) = env.storage().persistent().get::<_, Address>(&KEY_TOKEN_A) {
+            events::emit_flash_swap_repay(
+                &env,
+                caller,
+                env.current_contract_address(),
+                asset_in,
+                amount_in,
+            );
+        }
+
         Ok(())
     }
 

@@ -90,6 +90,26 @@ roughly `(3_000_000, 2_670_000)` first, `b_optimal` drops to about `89_000`; wit
 
 ---
 
+## Event Schema (`AmmEventV1`)
+
+All state-mutating pool operations emit versioned Soroban `#[contractevent]` events
+with `AMM_EVENT_SCHEMA_VERSION = 1` (`src/events.rs`), only after state is committed
+and all token transfers succeed (failed calls emit no events).
+
+Every event uses the 4-element topic tuple `("amm", "v1", <kind>, <user>)` where
+`user` is indexed via `#[topic]`, and a `snake_case` payload map matching
+`api/src/types/index.ts`:
+
+| Kind | Entrypoint(s) | Payload Fields (in addition to `schema_version: u32 = 1`, `event: Symbol`, `pool: Address`, `timestamp: u64`) |
+|---|---|---|
+| `swap` | `swap_a_for_b`, `swap_b_for_a` | `asset_in: Address`, `amount_in: i128`, `asset_out: Address`, `amount_out: i128` |
+| `add_liquidity` | `add_liquidity` | `asset_a: Address`, `amount_a: i128`, `asset_b: Address`, `amount_b: i128`, `shares_minted: i128` |
+| `remove_liquidity` | `remove_liquidity` | `asset_a: Address`, `amount_a: i128`, `asset_b: Address`, `amount_b: i128`, `shares_burned: i128` |
+| `flash_swap` | `flash_swap_a_for_b` | `asset_out: Address`, `amount_out: i128` |
+| `flash_swap_repay` | `repay_flash_swap` | `asset_in: Address`, `amount_in: i128` |
+
+---
+
 ## Running Tests
 
 ```sh

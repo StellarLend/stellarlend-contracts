@@ -33,12 +33,18 @@ export interface SubmitTransactionRequest {
 
 export const AMM_EVENT_TOPIC_MODULE = 'amm' as const;
 export const AMM_EVENT_TOPIC_VERSION = 'v1' as const;
-export type AmmEventKind = 'swap' | 'add_liquidity' | 'remove_liquidity';
+export type AmmEventKind =
+  | 'swap'
+  | 'add_liquidity'
+  | 'remove_liquidity'
+  | 'flash_swap'
+  | 'flash_swap_repay';
 
 export interface AmmEventTopic {
   module: typeof AMM_EVENT_TOPIC_MODULE;
   version: typeof AMM_EVENT_TOPIC_VERSION;
   kind: AmmEventKind;
+  user?: string;
 }
 
 export interface AmmSwapEventV1 {
@@ -79,10 +85,32 @@ export interface AmmLiquidityRemovedEventV1 {
   timestamp: number;
 }
 
+export interface AmmFlashSwapEventV1 {
+  schema_version: 1;
+  event: 'flash_swap';
+  user: string;
+  pool: string;
+  asset_out: string;
+  amount_out: string;
+  timestamp: number;
+}
+
+export interface AmmFlashSwapRepaidEventV1 {
+  schema_version: 1;
+  event: 'flash_swap_repay';
+  user: string;
+  pool: string;
+  asset_in: string;
+  amount_in: string;
+  timestamp: number;
+}
+
 export type AmmEventV1 =
   | AmmSwapEventV1
   | AmmLiquidityAddedEventV1
-  | AmmLiquidityRemovedEventV1;
+  | AmmLiquidityRemovedEventV1
+  | AmmFlashSwapEventV1
+  | AmmFlashSwapRepaidEventV1;
 
 export interface AmmEventDecodeResult {
   topic: AmmEventTopic;
@@ -164,6 +192,8 @@ export const AMM_EVENT_KINDS: readonly AmmEventKind[] = [
   'swap',
   'add_liquidity',
   'remove_liquidity',
+  'flash_swap',
+  'flash_swap_repay',
 ] as const;
 
 export const TRANSACTION_STATUS_VALUES: readonly string[] = [
@@ -305,6 +335,14 @@ export function isAmmEventV1(value: unknown): value is AmmEventV1 {
         requirePositiveIntegerString(value.amount_a, 'amount_a');
         requirePositiveIntegerString(value.amount_b, 'amount_b');
         requirePositiveIntegerString(value.shares_burned, 'shares_burned');
+        break;
+      case 'flash_swap':
+        requireStellarAddress(value.asset_out, 'asset_out');
+        requirePositiveIntegerString(value.amount_out, 'amount_out');
+        break;
+      case 'flash_swap_repay':
+        requireStellarAddress(value.asset_in, 'asset_in');
+        requirePositiveIntegerString(value.amount_in, 'amount_in');
         break;
     }
     return true;
