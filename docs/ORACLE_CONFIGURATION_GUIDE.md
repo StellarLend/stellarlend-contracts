@@ -203,6 +203,19 @@ calculation.
 
 ## Configuration Parameters
 
+### Redis Price Cache
+
+Set `REDIS_URL` to a `redis://` or `rediss://` endpoint to share cached oracle
+prices across service instances and retain them across restarts. When omitted,
+the oracle uses its in-memory cache. Each Redis price entry expires after the
+configured fresh cache TTL plus the stale fallback window. Prices are stored as
+decimal strings to preserve bigint precision.
+
+If Redis becomes unavailable, the oracle logs the outage once, serves prices
+from its in-memory shadow, and reports the cache as degraded through service
+status. It resumes Redis-backed operation after the connection recovers.
+`recoveryPolicy.statePersistence: "redis"` also requires `REDIS_URL`.
+
 ### Oracle Safety Parameters
 
 ```rust

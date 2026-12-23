@@ -21,7 +21,8 @@ import {
   createContractUpdater,
   type PriceAggregator,
   type PriceValidator,
-  type PriceCache,
+  type PriceCacheLike,
+  type PriceCacheStatus,
 } from "./services/index.js";
 import { AdminServer } from "./services/admin-server.js";
 import type {
@@ -47,6 +48,7 @@ export interface OracleServiceStatus {
   updateIntervalMs: number;
   providers: ProviderConfig[];
   aggregatorStats?: Record<string, unknown>;
+  cacheStatus?: PriceCacheStatus;
   lastUpdateTimestamp?: number;
   lastUpdateDurationMs?: number;
   lastUpdateResults?: {
@@ -64,7 +66,7 @@ export interface OracleServiceDependencies {
   contractUpdater?: IContractUpdater;
   adminServer?: AdminServer;
   validator?: PriceValidator;
-  cache?: PriceCache;
+  cache?: PriceCacheLike;
 }
 
 /**
@@ -159,6 +161,27 @@ export function validateOracleConfig(config: OracleServiceConfig): void {
       }
     }
   }
+
+  if (config.redisUrl) {
+    let redisUrl: URL;
+    try {
+      redisUrl = new URL(config.redisUrl);
+    } catch {
+      throw new Error("redisUrl must be a valid Redis URL");
+    }
+    if (redisUrl.protocol !== "redis:" && redisUrl.protocol !== "rediss:") {
+      throw new Error("redisUrl must use the redis:// or rediss:// protocol");
+    }
+  }
+
+  if (
+    config.recoveryPolicy?.statePersistence === "redis" &&
+    !config.redisUrl?.trim()
+  ) {
+    throw new Error(
+      "redisUrl is required when recoveryPolicy.statePersistence is 'redis'",
+    );
+  }
 }
 
 /**
@@ -181,6 +204,7 @@ export class OracleService {
   private readonly configuredProviders: ProviderConfig[];
   private readonly aggregator: PriceAggregator;
   private readonly contractUpdater: IContractUpdater;
+  private readonly cache: PriceCacheLike;
   private readonly adminServer?: AdminServer;
   private intervalId?: ReturnType<typeof setInterval>;
   private isRunning: boolean = false;
@@ -252,7 +276,12 @@ export class OracleService {
       );
 
     // Instantiate cache
-    const cache = dependencies.cache ?? createPriceCache(safeCacheTtl);
+    const cache = dependencies.cache ?? createPriceCache(
+      safeCacheTtl,
+      undefined,
+      { redisUrl: config.redisUrl },
+    );
+    this.cache = cache;
 
     // Instantiate providers from configuration
     const providers: BasePriceProvider[] = (config.providers || [])
@@ -333,6 +362,8 @@ export class OracleService {
 
     logger.info("Starting oracle service", { assets });
 
+    await this.cache.connect();
+
     // Run immediately on start (catching failure to ensure startup determinism)
     try {
       await this.updatePrices(assets);
@@ -382,25 +413,31 @@ export class OracleService {
   async stop(): Promise<void> {
     if (!this.isRunning) {
       logger.warn("Oracle service is not running");
-      return;
-    }
+    } else {
+      if (this.intervalId) {
+        clearInterval(this.intervalId);
+        this.intervalId = undefined;
+      }
 
-    if (this.intervalId) {
-      clearInterval(this.intervalId);
-      this.intervalId = undefined;
-    }
-
-    if (this.adminServer) {
-      try {
-        await this.adminServer.stop();
-      } catch (error) {
-        logger.error("Error stopping admin server", {
-          error: error instanceof Error ? error.message : String(error),
-        });
+      if (this.adminServer) {
+        try {
+          await this.adminServer.stop();
+        } catch (error) {
+          logger.error("Error stopping admin server", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
     }
 
     this.isRunning = false;
+    try {
+      await this.cache.close();
+    } catch (error) {
+      logger.error("Error closing price cache", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
     logger.info("Oracle service stopped");
   }
 
@@ -532,6 +569,7 @@ export class OracleService {
         typeof this.aggregator.getStats === "function"
           ? this.aggregator.getStats()
           : undefined,
+      cacheStatus: this.cache.getStatus(),
       lastUpdateTimestamp: this.lastUpdateTimestamp,
       lastUpdateDurationMs: this.lastUpdateDurationMs,
       lastUpdateResults: this.lastUpdateResults,
