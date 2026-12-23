@@ -7,6 +7,8 @@ import { assertHookHmac } from '../utils/hookHmac';
 export interface AuthRequest extends Request {
   user?: {
     address: string;
+    network?: string;
+    auth_method?: string;
   };
   rawBody?: string;
 }
@@ -24,7 +26,11 @@ export const authenticateToken = (
   }
 
   try {
-    const decoded = jwt.verify(token, config.auth.jwtSecret) as { address: string };
+    const decoded = jwt.verify(token, config.auth.jwtSecret) as {
+      address: string;
+      network?: string;
+      auth_method?: string;
+    };
     req.user = decoded;
     next();
   } catch (error) {
@@ -32,10 +38,26 @@ export const authenticateToken = (
   }
 };
 
-export const generateToken = (address: string): string => {
-  return jwt.sign({ address }, config.auth.jwtSecret, {
-    expiresIn: config.auth.jwtExpiresIn,
-  } as jwt.SignOptions);
+/**
+ * Issue a JWT for a verified address.
+ *
+ * Claims include:
+ *   sub           — the Stellar G-address
+ *   address       — same value (kept for backward compatibility)
+ *   network       — the Stellar network passphrase alias ("testnet" | "public" | "futurenet")
+ *   auth_method   — always "signed_challenge" for tokens issued via the challenge flow
+ */
+export const generateToken = (address: string, network?: string): string => {
+  return jwt.sign(
+    {
+      sub: address,
+      address,
+      network,
+      auth_method: 'signed_challenge',
+    },
+    config.auth.jwtSecret,
+    { expiresIn: config.auth.jwtExpiresIn } as jwt.SignOptions,
+  );
 };
 
 export const verifyHookHmac = (

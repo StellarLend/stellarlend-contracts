@@ -5,6 +5,7 @@ import rateLimit from 'express-rate-limit';
 import { config } from './config';
 import lendingRoutes from './routes/lending.routes';
 import healthRoutes from './routes/health.routes';
+import authRoutes from './routes/auth.routes';
 import { errorHandler } from './middleware/errorHandler';
 
 const app: Application = express();
@@ -43,6 +44,7 @@ const limiter = rateLimit({
 app.use('/api/', limiter);
 
 app.use('/api/health', healthRoutes);
+app.use('/api/lending/auth', authRoutes);
 app.use('/api/lending', lendingRoutes);
 
 // Explicit 404 for unknown /api/ routes so clients get a deterministic JSON response.

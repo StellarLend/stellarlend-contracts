@@ -1,8 +1,15 @@
 /**
  * StellarLend API Usage Examples
- * 
- * This file demonstrates how to interact with the StellarLend API
- * for common lending operations.
+ *
+ * Authentication flow (issue #2615):
+ *   1. POST /api/lending/auth/challenge { address, network }
+ *      → { nonce, message, expiresAt }
+ *   2. Sign `message` with your Stellar keypair (ed25519).
+ *   3. POST /api/lending/auth/token { address, network, nonce, signedChallenge }
+ *      → { token }
+ *   4. Use `Authorization: Bearer <token>` on subsequent requests.
+ *
+ * The old unauthenticated POST /api/lending/token endpoint has been removed.
  */
 
 import axios, { AxiosError } from 'axios';
@@ -17,6 +24,41 @@ interface TransactionResponse {
   ledger?: number;
   message?: string;
   error?: string;
+}
+
+/**
+ * Step 1: Request a signed challenge for the given address.
+ */
+async function requestChallenge(
+  userAddress: string,
+  network = 'testnet',
+): Promise<{ nonce: string; message: string; expiresAt: number }> {
+  const response = await axios.post<{ nonce: string; message: string; expiresAt: number }>(
+    `${API_BASE_URL}/lending/auth/challenge`,
+    { address: userAddress, network },
+  );
+  return response.data;
+}
+
+/**
+ * Step 2+3: Sign the challenge message and exchange for a JWT.
+ *
+ * In a real client the signing happens in the user's wallet.
+ * This example accepts a pre-computed hex signature so the function
+ * stays testable without requiring a secret key.
+ */
+async function authenticate(
+  userAddress: string,
+  nonce: string,
+  signedChallenge: string,
+  network = 'testnet',
+): Promise<string> {
+  const response = await axios.post<{ token: string }>(
+    `${API_BASE_URL}/lending/auth/token`,
+    { address: userAddress, network, nonce, signedChallenge },
+  );
+  console.log('✅ Authentication successful — JWT issued');
+  return response.data.token;
 }
 
 /**
@@ -365,6 +407,8 @@ if (require.main === module) {
 
 export {
   checkHealth,
+  requestChallenge,
+  authenticate,
   depositCollateral,
   borrowAssets,
   repayDebt,
