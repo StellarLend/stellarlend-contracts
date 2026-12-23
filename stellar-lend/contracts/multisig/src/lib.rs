@@ -182,15 +182,6 @@ pub enum MultisigError {
     InvalidDelay = 23,
 }
 
-/// Maximum number of proposals that can be executed in a single
-/// `batch_execute` call. This bounds loop iterations and storage
-/// churn in a single contract invocation.
-pub const MAX_BATCH_SIZE: u32 = 32;
-
-/// Maximum `ttl_ledgers` accepted by `create_proposal`. Bounds the
-/// expiry arithmetic so `expires_at` cannot overflow.
-pub const MAX_TTL_LEDGERS: u64 = 3_110_400;
-
 /// Emitted when a signer revokes a previous approval from an open proposal.
 #[contractevent]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,9 +270,7 @@ impl MultisigContract {
         threshold: u32,
         execution_delay: u32,
     ) -> Result<(), MultisigError> {
-        if bounds::validate_execution_delay(execution_delay).is_err() {
-            return Err(MultisigError::InvalidDelay);
-        }
+        bounds::validate_execution_delay(execution_delay)?;
         Self::initialize_internal(env, signers, threshold, execution_delay)
     }
 
@@ -294,12 +283,7 @@ impl MultisigContract {
         if env.storage().persistent().has(&MultisigDataKey::Signers) {
             return Err(MultisigError::AlreadyInitialized);
         }
-        if bounds::validate_signer_set(&signers, threshold).is_err() {
-            if threshold == 0 || threshold as usize > signers.len() as usize {
-                return Err(MultisigError::InvalidThreshold);
-            }
-            return Err(MultisigError::InvalidSigners);
-        }
+        bounds::validate_signer_set(&signers, threshold)?;
         for signer in signers.iter() {
             signer.require_auth();
         }
@@ -567,9 +551,10 @@ impl MultisigContract {
         Self::require_signer(&env, &caller)?;
 
         let delay = Self::fetch_execution_delay(&env) as u64;
-        if ttl_ledgers <= delay || ttl_ledgers > MAX_TTL_LEDGERS {
+        if ttl_ledgers <= delay {
             return Err(MultisigError::InvalidTtl);
         }
+        bounds::validate_ttl(ttl_ledgers)?;
 
         // Pin the canonical action hash; approvals and execution are bound to
         // it. `payload_hash` stays the caller-supplied execution check.
@@ -869,17 +854,14 @@ impl MultisigContract {
                     .persistent()
                     .get(&MultisigDataKey::Signers)
                     .unwrap_or_else(|| Vec::new(env));
-                if bounds::validate_signer_set(&signers, *new_threshold).is_err() {
-                    return Err(MultisigError::InvalidThreshold);
-                }
+                bounds::validate_signer_set(&signers, *new_threshold)?;
                 ttl::set_persistent(env, &MultisigDataKey::Threshold, new_threshold);
                 Ok(())
             }
             ProposalAction::RotateSigners(new_signers) => {
                 let threshold = Self::fetch_threshold(env);
-                if bounds::validate_signer_set(new_signers, threshold).is_err() {
-                    return Err(MultisigError::InvalidSigners);
-                }
+                bounds::validate_signer_set(new_signers, threshold)
+                    .map_err(|_| MultisigError::InvalidSigners)?;
                 ttl::set_persistent(env, &MultisigDataKey::Signers, new_signers);
                 let signer_set_hash = Self::signer_set_hash(env, new_signers);
                 ttl::set_persistent(env, &MultisigDataKey::SignerSetHash, &signer_set_hash);
@@ -893,9 +875,7 @@ impl MultisigContract {
                 Ok(())
             }
             ProposalAction::SetExecutionDelay(new_delay) => {
-                if bounds::validate_execution_delay(*new_delay).is_err() {
-                    return Err(MultisigError::InvalidDelay);
-                }
+                bounds::validate_execution_delay(*new_delay)?;
                 ttl::set_persistent(env, &MultisigDataKey::ExecutionDelay, new_delay);
                 Ok(())
             }
@@ -1249,9 +1229,7 @@ impl MultisigContract {
         Self::require_signer(&env, &caller)?;
 
         let batch_size = ids.len();
-        if batch_size > MAX_BATCH_SIZE {
-            return Err(MultisigError::BatchSizeExceeded);
-        }
+        bounds::validate_batch_size(batch_size as usize)?;
         if batch_size != payload_hashes.len() {
             return Err(MultisigError::PayloadHashMismatch);
         }
