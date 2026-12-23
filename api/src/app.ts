@@ -5,11 +5,16 @@ import rateLimit from 'express-rate-limit';
 import { config } from './config';
 import lendingRoutes from './routes/lending.routes';
 import healthRoutes from './routes/health.routes';
+import authRoutes from './routes/auth.routes';
 import { errorHandler } from './middleware/errorHandler';
 
 const app: Application = express();
 
 app.set('trust proxy', config.server.trustProxy);
+// Soroban return values decoded with scValToNative can contain BigInt (e.g. i128).
+app.set('json replacer', (_key: string, value: unknown) =>
+  typeof value === 'bigint' ? value.toString() : value
+);
 
 /**
  * Invariants enforced by this module:
@@ -66,6 +71,7 @@ const limiter = rateLimit({
 app.use('/api/', limiter);
 
 app.use('/api/health', healthRoutes);
+app.use('/api/lending/auth', authRoutes);
 app.use('/api/lending', lendingRoutes);
 
 // Explicit 404 for unknown /api/ routes so clients get a deterministic JSON response.

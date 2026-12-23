@@ -66,8 +66,10 @@ fn keeper_refreshes_validators_and_consumed_message_markers() {
 
 #[test]
 fn consuming_inbound_message_keeps_validator_and_replay_state_alive() {
+    use ed25519_dalek::{Signer, SigningKey};
     let env = Env::default();
     env.mock_all_auths();
+    let key = SigningKey::from_bytes(&[1u8; 32]);
     let (contract_id, client, admin) = crate::test_util::setup_with_admin(&env);
     client.set_inbound_cap(&admin, &1_000_i128, &86_400_u64);
     let source = SourceDomain {
@@ -77,16 +79,19 @@ fn consuming_inbound_message_keeps_validator_and_replay_state_alive() {
     };
     client.register_source_domain(&admin, &source);
     let nonce = 0_u64;
+    let payload: [u8; 32] = client
+        .inbound_message_payload(&source, &nonce, &0_u64, &10_i128)
+        .into();
+    let mut proofs = Vec::new(&env);
+    proofs.push_back((
+        BytesN::from_array(&env, &key.verifying_key().to_bytes()),
+        BytesN::from_array(&env, &key.sign(&payload).to_bytes()),
+    ));
     let source_hash = Bridge::source_domain_hash(&env, &source);
-    let message_id = client.consume_inbound_message(&source, &nonce, &10_i128);
+    let message_id = client.consume_inbound_message(&source, &nonce, &10_i128, &0_u64, &proofs);
 
     env.as_contract(&contract_id, || {
-        assert!(
-            env.storage()
-                .persistent()
-                .get_ttl(&BridgeDataKey::Validators)
-                > 0
-        );
+        assert!(env.storage().persistent().get_ttl(&BridgeDataKey::Validators) > 0);
         assert!(
             env.storage()
                 .persistent()

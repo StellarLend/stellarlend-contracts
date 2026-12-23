@@ -6,6 +6,7 @@ import {
   repayValidation,
   withdrawValidation,
   submitValidation,
+  positionParamsValidation,
 } from '../middleware/validation';
 import {
   authenticateToken,
@@ -41,6 +42,7 @@ router.post('/token', (req, res) => {
 });
 
 router.get('/activity', lendingController.getActivity);
+router.get('/position/:address', positionParamsValidation, lendingController.getPosition);
 
 router.post(
   '/deposit',

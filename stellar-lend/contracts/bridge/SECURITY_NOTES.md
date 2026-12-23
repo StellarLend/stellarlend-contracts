@@ -28,7 +28,7 @@ Entries marked **KNOWN GAP** are currently unauthenticated. Their presence here 
 | `register_source_domain` | Admin | Source-domain registration/count | `NotAdmin`, `SourceDomainLimitReached` |
 | `unregister_source_domain` | Admin | Removes source-domain registration/count | `NotAdmin` |
 | `is_source_registered` | Anyone, read-only | None | None |
-| `consume_inbound_message` | **KNOWN GAP: anyone**; source/nonce/replay checks only ([issue #1901](https://github.com/Meet-hybrid/soroban-forge/issues/1901)) | Consumed marker, inbound nonce, event | `UnregisteredSource`, `MessageAlreadyConsumed`, `UnexpectedNonce`, `NonceOverflow` |
+| `consume_inbound_message` | Validator quorum (`verify_quorum` over `inbound_message_payload(source, nonce, epoch, amount)`) + active epoch (`validate_inbound_epoch`) + registered source + window cap | Consumed marker, inbound nonce, inbound window total, event | `UnregisteredSource`, `RetiredEpoch`, `InvalidEpoch`, `MessageAlreadyConsumed`, `UnexpectedNonce`, `EmptyProofs`, `ProofVectorTooLarge`, `DuplicateProofSigner`, `SignerNotInValidatorSet`, `InsufficientQuorum`, `InboundCapExceeded`, `WindowTotalOverflow`, `NonceOverflow` |
 | `is_message_consumed` | Anyone, read-only | None | None |
 | `next_inbound_nonce` | Anyone, read-only | None | None |
 | `compute_message_id` | Anyone, read-only | None | None |
@@ -37,6 +37,7 @@ Entries marked **KNOWN GAP** are currently unauthenticated. Their presence here 
 | `is_paused` | Anyone, read-only | None | None |
 | `is_active_validator` | Anyone, read-only | None | None |
 | `get_epoch` | Anyone, read-only | None | None |
+| `inbound_message_payload` | Anyone, payload construction (`INBOUND_MSG_DOMAIN \||| bridge_id \||| source_hash \||| epoch \||| nonce \||| amount`) | None | None |
 | `quorum_proof_payload` | Anyone, payload construction | None | None |
 | `rotate_validators` | Validator quorum | Validator set, epoch, paused set | `InvalidEpoch`, `DuplicateValidatorKey`, `ValidatorSetTooSmall`, `ValidatorSetTooLarge`, `WindowTotalOverflow`, `ChurnLimitExceeded`, `EmptyProofs`, `ProofVectorTooLarge`, `DuplicateProofSigner`, `SignerNotInValidatorSet`, `InsufficientQuorum` |
 | `validate_inbound_epoch` | Anyone, read-only validation | None | `RetiredEpoch`, `InvalidEpoch` |

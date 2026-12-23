@@ -369,7 +369,7 @@ describe('Boundary Validation Middleware', () => {
 
   describe('validateAsset', () => {
     it('should pass for valid asset', () => {
-      req.body = { asset: 'GABC123DEFGHIJKLMNOPQRSTUVWXYZ23456789ABCDEFGHIJKLMNO' };
+      req.body = { asset: VALID_ADDRESS };
       validateAsset(req as Request, res as Response, next);
       expect(next).toHaveBeenCalled();
     });
