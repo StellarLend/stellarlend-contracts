@@ -11,10 +11,8 @@ import {
   Address,
   nativeToScVal,
   scValToNative,
-  scValToNative,
   FeeBumpTransaction,
   Transaction,
-  scValToNative,
 } from '@stellar/stellar-sdk';
 import { Server as SorobanServer, Api } from '@stellar/stellar-sdk/rpc';
 import axios from 'axios';
