@@ -9,7 +9,7 @@
 
 use super::*;
 use soroban_sdk::{
-    testutils::{Address as _, Ledger as _},
+    testutils::Ledger as _,
     Address, Bytes, Env,
 };
 
@@ -24,8 +24,6 @@ fn fresh_bridge() -> (
 ) {
     let env = Env::default();
     env.mock_all_auths();
-    let cid = env.register(Bridge, ());
-    let client = BridgeClient::new(&env, &cid);
     let keys: std::vec::Vec<ed25519_dalek::SigningKey> = (0..3u8)
         .map(|i| {
             let mut s = [0u8; 32];
@@ -41,8 +39,7 @@ fn fresh_bridge() -> (
         ));
     }
     client.initialize(&vals, &Bytes::from_slice(&env, b"window_test_bridge"));
-    let admin = Address::generate(&env);
-    client.set_admin(&admin);
+    let (_cid, client, admin) = crate::test_util::setup_with_admin(&env);
     let source = SourceDomain {
         chain_id: 1,
         network_passphrase: Bytes::from_slice(&env, b"testnet"),

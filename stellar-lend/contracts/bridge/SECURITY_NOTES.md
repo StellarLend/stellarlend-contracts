@@ -18,13 +18,12 @@ Entries marked **KNOWN GAP** are currently unauthenticated. Their presence here 
 | `set_allowed_token` | Admin | Allowed-token flag | `NotAdmin` |
 | `get_escrowed` | Anyone, read-only | None | None |
 | `send` | Sender `require_auth()`; anyone may send an allowed token | Escrow, outbound window total, nonce, event | `InvalidAmount`, `RecipientEmpty`, `RecipientTooLong`, `TokenNotAllowed`, `OutboundCapExceeded`, `NonceOverflow`; SDK transfer errors |
-| `initialize` | **KNOWN GAP: anyone, unauthenticated** ([issue #1901](https://github.com/Meet-hybrid/soroban-forge/issues/1901)) | Validator set, bridge ID, epoch | SDK/trust-store traps |
+| `initialize` | Admin `require_auth()`; one-time only | Admin address, validator set, bridge ID, epoch | `AlreadyInitialized`, `ValidatorSetTooSmall` |
 | `set_guardian` | **KNOWN GAP: anyone, unauthenticated** ([guardian pause security](./VALIDATOR_PAUSE.md)) | Stored guardian public key | None |
 | `get_guardian` | Anyone, read-only | None | None |
 | `get_guardian_nonce` | Anyone, read-only | None | None |
 | `guardian_action_payload` | Anyone, payload construction | None | None |
 | `set_max_churn` | **KNOWN GAP: anyone, unauthenticated** ([churn security gap](./VALIDATORSET_INVARIANTS.md)) | Maximum churn or removes limit at zero | None |
-| `set_admin` | Proposed admin `require_auth()`; one-time only | Stored admin address | `AdminAlreadySet` if already set |
 | `get_admin` | Anyone, read-only | None | None |
 | `register_source_domain` | Admin | Source-domain registration/count | `NotAdmin`, `SourceDomainLimitReached` |
 | `unregister_source_domain` | Admin | Removes source-domain registration/count | `NotAdmin` |
@@ -51,6 +50,8 @@ Entries marked **KNOWN GAP** are currently unauthenticated. Their presence here 
 | `advance_epoch` | Test-only, unauthenticated; production code excludes this entrypoint | Advances epoch once | Epoch overflow trap in test code |
 
 > Authorization status describes the implementation in `src/lib.rs`. Known gaps are not mitigated by this documentation and no off-chain assumption should treat these entrypoints as role-protected.
+>
+> **Deployment note:** `initialize(admin, validators, bridge_id)` atomically authenticates and stores the admin together with the initial validator set. There is no public `set_admin` entrypoint (preventing deployment-to-admin-setup front-running); `BridgeError::AdminAlreadySet` (code `35`) remains reserved.
 
 Threat model and mitigations
 

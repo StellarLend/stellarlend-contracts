@@ -36,6 +36,8 @@ fn register_source(client: &BridgeClient, env: &Env) -> SourceDomain {
     client.register_source_domain(&admin, &source);
     source
 }
+        let admin = Address::generate(env);
+        client.initialize(&admin, &validators, &bridge_id);
 
 fn sign_inbound(env: &Env, client: &BridgeClient, keys: &[SigningKey], source: &SourceDomain, nonce: u64, epoch: u64, amount: i128) -> Vec<(BytesN<32>, BytesN<64>)> {
     let payload: [u8; 32] = client.inbound_message_payload(source, &nonce, &epoch, &amount).into();
@@ -58,6 +60,7 @@ fn test_consume_with_valid_quorum_succeeds() {
     assert_eq!(client.next_inbound_nonce(&source), 1u64);
     assert_eq!(client.get_inbound_window_remaining(), 999_750_i128);
 }
+        let admin = client.get_admin().unwrap();
 
 #[test]
 fn test_consume_without_proofs_rejected_no_state_change() {

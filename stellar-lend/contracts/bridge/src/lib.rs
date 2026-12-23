@@ -734,17 +734,25 @@ impl Bridge {
         Ok((nonce, message_hash))
     }
 
+    /// Initialize the bridge with an authenticated admin, initial validator set, and bridge ID.
+    ///
+    /// One-shot: subsequent calls return [`BridgeError::AlreadyInitialized`].
+    /// Atomically binds the admin and validator set so no front-run window exists
+    /// between deployment and admin configuration (there is no public `set_admin` entrypoint).
     pub fn initialize(
         env: Env,
+        admin: Address,
         validators: Vec<BytesN<32>>,
         bridge_id: Bytes,
     ) -> Result<(), BridgeError> {
         if env.storage().persistent().has(&BridgeDataKey::Validators) {
             return Err(BridgeError::AlreadyInitialized);
         }
+        admin.require_auth();
         if validators.len() < MIN_VALIDATORS {
             return Err(BridgeError::ValidatorSetTooSmall);
         }
+        Self::save_admin(&env, &admin);
         Self::save_validators(&env, &validators);
         Self::save_bridge_id(&env, &bridge_id);
         Self::save_epoch(&env, 0);
@@ -842,21 +850,8 @@ impl Bridge {
     // -----------------------------------------------------------------------
     // Admin management (issue #1901)
     // -----------------------------------------------------------------------
-
-    /// Set the admin address for privileged operations.
-    ///
-    /// The admin is authorised to register and unregister source domains.
-    /// The admin can also configure inbound and outbound value caps.
-    /// Can only be called once; subsequent calls are rejected to prevent
-    /// unauthorised admin rotation.
-    pub fn set_admin(env: Env, admin: Address) -> Result<(), BridgeError> {
-        if Self::load_admin(&env).is_some() {
-            return Err(BridgeError::AdminAlreadySet);
-        }
-        admin.require_auth();
-        Self::save_admin(&env, &admin);
-        Ok(())
-    }
+    // Note: Admin is set atomically in `initialize`. There is no public
+    // `set_admin` entrypoint; `BridgeError::AdminAlreadySet` remains reserved.
 
     /// Return the current admin address, if set.
     pub fn get_admin(env: Env) -> Option<Address> {
@@ -1676,8 +1671,9 @@ mod tests {
         // verification requires real ed25519 key material and is exercised
         // separately; here the epoch is advanced through the test-only
         // entry point (which mirrors a successful rotation commit).
+        let admin = Address::generate(&env);
         let validators: soroban_sdk::Vec<BytesN<32>> = soroban_sdk::Vec::new(&env);
-        client.initialize(&validators, &Bytes::new(&env));
+        client.initialize(&admin, &validators, &Bytes::new(&env));
         assert_eq!(client.get_epoch(), 0);
         assert!(client.try_validate_inbound_epoch(&0u64).is_ok());
 
@@ -1709,8 +1705,9 @@ mod tests {
         let contract_id = env.register(Bridge, ());
         let client = BridgeClient::new(&env, &contract_id);
 
+        let admin = Address::generate(&env);
         let validators: soroban_sdk::Vec<BytesN<32>> = soroban_sdk::Vec::new(&env);
-        client.initialize(&validators, &Bytes::new(&env));
+        client.initialize(&admin, &validators, &Bytes::new(&env));
 
         // epoch 0 is current - any lower would panic but there is no lower; future ok
         assert!(client.try_validate_inbound_epoch(&0u64).is_ok());
@@ -1765,11 +1762,8 @@ mod tests {
     fn test_set_inbound_cap_and_admit() {
         let env = fresh_env();
         env.mock_all_auths();
-        let contract_id = env.register(Bridge, ());
-        let client = BridgeClient::new(&env, &contract_id);
         let keys = init_test_validators(&env, &client);
-        let admin = Address::generate(&env);
-        client.set_admin(&admin);
+        let (_contract_id, client, admin) = crate::test_util::setup_with_admin(&env);
         let src = default_source(&env);
         client.register_source_domain(&admin, &src);
 
@@ -1795,11 +1789,8 @@ mod tests {
     fn test_inbound_window_rolls_over() {
         let env = fresh_env();
         env.mock_all_auths();
-        let contract_id = env.register(Bridge, ());
-        let client = BridgeClient::new(&env, &contract_id);
         let keys = init_test_validators(&env, &client);
-        let admin = Address::generate(&env);
-        client.set_admin(&admin);
+        let (_contract_id, client, admin) = crate::test_util::setup_with_admin(&env);
         let src = default_source(&env);
         client.register_source_domain(&admin, &src);
 
@@ -1823,10 +1814,7 @@ mod tests {
     fn test_set_outbound_cap_and_admit() {
         let env = fresh_env();
         env.mock_all_auths();
-        let contract_id = env.register(Bridge, ());
-        let client = BridgeClient::new(&env, &contract_id);
-        let admin = Address::generate(&env);
-        client.set_admin(&admin);
+        let (contract_id, client, admin) = crate::test_util::setup_with_admin(&env);
 
         client.set_outbound_cap(&admin, &500i128, &86400u64);
         assert_eq!(client.get_outbound_window_remaining(), 500i128);
@@ -1853,11 +1841,8 @@ mod tests {
     fn test_fail_closed_inbound_before_cap_set() {
         let env = fresh_env();
         env.mock_all_auths();
-        let contract_id = env.register(Bridge, ());
-        let client = BridgeClient::new(&env, &contract_id);
         let keys = init_test_validators(&env, &client);
-        let admin = Address::generate(&env);
-        client.set_admin(&admin);
+        let (_contract_id, client, admin) = crate::test_util::setup_with_admin(&env);
         let src = default_source(&env);
         client.register_source_domain(&admin, &src);
 
@@ -1873,10 +1858,7 @@ mod tests {
     fn test_invalid_window_size_rejected() {
         let env = fresh_env();
         env.mock_all_auths();
-        let contract_id = env.register(Bridge, ());
-        let client = BridgeClient::new(&env, &contract_id);
-        let admin = Address::generate(&env);
-        client.set_admin(&admin);
+        let (_contract_id, client, admin) = crate::test_util::setup_with_admin(&env);
 
         assert!(client
             .try_set_inbound_cap(&admin, &1000i128, &0u64)
@@ -1896,12 +1878,10 @@ mod replay_protection_test {
     use super::*;
     use soroban_sdk::{testutils::Address as _, Address, Env};
 
-    /// Helper: spin up a fresh bridge, set an admin, configure inbound cap, and return the client.
     fn setup_bridge() -> (Env, BridgeClient<'static>, Address, std::vec::Vec<ed25519_dalek::SigningKey>) {
+    /// Helper: spin up a fresh bridge, initialize with an admin, configure inbound cap, and return the client.
         let env = Env::default();
         env.mock_all_auths();
-        let contract_id = env.register(Bridge, ());
-        let client = BridgeClient::new(&env, &contract_id);
         let keys: std::vec::Vec<ed25519_dalek::SigningKey> = (0..3u8)
             .map(|i| {
                 let mut seed = [0u8; 32];
@@ -1914,8 +1894,7 @@ mod replay_protection_test {
             validators.push_back(BytesN::from_array(&env, &k.verifying_key().to_bytes()));
         }
         client.initialize(&validators, &Bytes::from_slice(&env, b"replay_bridge"));
-        let admin = Address::generate(&env);
-        client.set_admin(&admin);
+        let (_contract_id, client, admin) = crate::test_util::setup_with_admin(&env);
         client.set_inbound_cap(&admin, &1_000_000_i128, &86_400_u64);
         (env, client, admin, keys)
     }
@@ -2161,59 +2140,19 @@ mod replay_protection_test {
     }
 
     #[test]
-    fn set_admin_requires_authorization() {
-        let env = Env::default();
-        let contract_id = env.register(Bridge, ());
-        let client = BridgeClient::new(&env, &contract_id);
-        let admin = Address::generate(&env);
-
-        let err = client.try_set_admin(&admin);
-
-        assert!(
-            err.is_err(),
-            "setting admin without authorization must fail"
-        );
-        assert_eq!(client.get_admin(), None);
-    }
-
-    #[test]
     fn authorized_admin_can_register_source_domain() {
         let env = Env::default();
         env.mock_all_auths();
-        let contract_id = env.register(Bridge, ());
-        let client = BridgeClient::new(&env, &contract_id);
-        let admin = Address::generate(&env);
+        let (_contract_id, client, admin) = crate::test_util::setup_with_admin(&env);
         let source = SourceDomain {
             chain_id: 1,
             network_passphrase: Bytes::from_slice(&env, b"testnet"),
             contract_id: Bytes::from_slice(&env, b"bridge_contract_v1"),
         };
 
-        client.set_admin(&admin);
         client.register_source_domain(&admin, &source);
 
         assert!(client.is_source_registered(&source));
-    }
-
-    #[test]
-    fn admin_setup_is_idempotent() {
-        let env = Env::default();
-        env.mock_all_auths();
-        let contract_id = env.register(Bridge, ());
-        let client = BridgeClient::new(&env, &contract_id);
-        let admin = Address::generate(&env);
-
-        // First call succeeds.
-        client.set_admin(&admin);
-        assert_eq!(client.get_admin(), Some(admin.clone()));
-
-        // Second call fails (admin already set).
-        let other = Address::generate(&env);
-        let err = client.try_set_admin(&other);
-        assert!(matches!(err, Err(Ok(BridgeError::AdminAlreadySet))));
-
-        // Original admin is unchanged.
-        assert_eq!(client.get_admin(), Some(admin));
     }
 
     // ---- Idempotent registration/unregistration ----
