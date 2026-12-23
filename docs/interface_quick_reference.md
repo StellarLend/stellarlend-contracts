@@ -185,6 +185,8 @@
 | `get_cross_health_factor` | `(user: Address)` | `i128` |
 | `get_collateral_asset_balance` | `(user: Address, asset: Address)` | `i128` |
 | `get_debt_asset_position` | `(user: Address, asset: Address)` | `DebtPosition` |
+| `get_user_collateral_assets` | `(user: Address)` | `Vec<Address>` - ordered collateral assets; empty for unknown users; zero-balance assets are removed |
+| `get_user_debt_assets` | `(user: Address)` | `Vec<Address>` - ordered debt assets; empty for unknown users; fully repaid assets are removed |
 
 ---
 

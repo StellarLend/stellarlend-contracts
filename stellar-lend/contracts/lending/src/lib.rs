@@ -4537,7 +4537,25 @@ impl LendingContract {
         cross_asset::compute_aggregate_health_factor(&env, &user).unwrap_or(0)
     }
 
-    // Return the per-asset collateral balance for a user.
+    /// Return the ordered list of collateral asset addresses held by a user.
+    ///
+    /// Issues 1 persistent-storage read and performs no TTL extension. Returns
+    /// an empty vector for unknown users. Assets whose collateral balance is
+    /// withdrawn to zero are removed from the list.
+    pub fn get_user_collateral_assets(env: Env, user: Address) -> Vec<Address> {
+        cross_asset::get_user_collateral_assets(&env, &user)
+    }
+
+    /// Return the ordered list of debt asset addresses held by a user.
+    ///
+    /// Issues 1 persistent-storage read and performs no TTL extension. Returns
+    /// an empty vector for unknown users. Assets whose debt principal is fully
+    /// repaid to zero are removed from the list.
+    pub fn get_user_debt_assets(env: Env, user: Address) -> Vec<Address> {
+        cross_asset::get_user_debt_assets(&env, &user)
+    }
+
+    /// Return the per-asset collateral balance for a user.
     pub fn get_collateral_asset_balance(env: Env, user: Address, asset: Address) -> i128 {
         cross_asset::load_collateral_asset(&env, &user, &asset)
     }
