@@ -30,6 +30,31 @@ is executed.
 6. **Idempotency guard** – A proposal in `Executed` or `Cancelled` state panics
    on re-execution attempts.
 
+## Cross-Contract Failure Semantics
+
+`ProposalAction::InvokeContract` dispatches to the target contract via
+`env.invoke_contract`. Because Soroban aborts and rolls back the entire
+invocation on any uncaught trap, all three target failure modes behave
+identically with respect to multisig state:
+
+| Target Failure Mode | Error Surfaced to `try_execute_proposal` / `try_batch_execute` | Proposal Status | Nonce Consumed | Events Emitted |
+|---------------------|----------------------------------------------------------------|-----------------|----------------|----------------|
+| Target returns `#[contracterror]` (code `N`) | `Err(Err(InvokeError::Contract(N)))` (or decoded `MultisigError` if `N` collides) | Unchanged (`Passed`) | `false` | None |
+| Target panics | `Err(Err(InvokeError::Abort))` | Unchanged (`Passed`) | `false` | None |
+| Target exceeds CPU/memory budget | `Err(Err(InvokeError::Abort))` | Unchanged (`Passed`) | `false` | None |
+
+- **Retryability (`execute_proposal`)**: Because `ConsumedNonce` and
+  `ProposalStatus::Executed` are only persisted *after* `dispatch_action`
+  succeeds, a reverted cross-contract call leaves the proposal in `Passed`
+  status with its nonce unconsumed. The proposal remains executable until it
+  expires or is cancelled.
+- **Batch atomicity (`batch_execute`)**: Batch execution is strictly
+  all-or-nothing. If any proposal in the batch fails during cross-contract
+  dispatch, Soroban rolls back all earlier proposals' target side-effects,
+  status transitions, nonce consumption, and events, leaving every proposal in
+  the batch in `Passed` status with unconsumed nonces and no
+  `BatchExecutedEvent` emitted.
+
 ## Worked Dispatch Example
 
 ```
