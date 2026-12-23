@@ -820,6 +820,24 @@ pub(crate) fn try_compute_borrow_rate_from_snapshot(
     })
 }
 
+/// Read-only counterpart of [`cached_borrow_rate`]: the rate accrual would use
+/// now, with no smoothing-state or utilization-history writes.
+///
+/// Uses the same fallback as [`compute_borrow_rate_from_snapshot`].
+pub(crate) fn view_borrow_rate(env: &Env, snapshot: &RateSnapshot, utilization_bps: i128) -> i128 {
+    let Some(params) = &snapshot.params else {
+        return DEFAULT_APR_BPS;
+    };
+    match rate_model::compute_borrow_rate(utilization_bps, params) {
+        Ok(target) => rate_model::project_rate(env, target, params).0,
+        Err(_) => env
+            .storage()
+            .instance()
+            .get(&rate_model::RateModelKey::LastRate)
+            .unwrap_or(DEFAULT_APR_BPS),
+    }
+}
+
 /// Settle accrued interest and return both the updated `DebtPosition` **and**
 /// the `InterestSplit` that describes how the gross interest is divided between
 /// depositor yield and protocol reserve.
