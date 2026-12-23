@@ -1,8 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
-import { Account, Keypair, xdr, nativeToScVal } from '@stellar/stellar-sdk';
+import { readFileSync } from 'node:fs';
+import { Account, Address, Keypair, xdr, nativeToScVal } from '@stellar/stellar-sdk';
 import {
   SorobanAdapter,
   SorobanAdapterError,
+  buildPricePayload,
   type SorobanRpcServerLike,
 } from '../src/services/soroban-adapter';
 import type { UpdateSubmission } from '../src/services/contract-updater';
@@ -40,6 +42,29 @@ function makeFakeServer(overrides: Partial<SorobanRpcServerLike> = {}): SorobanR
 }
 
 describe('SorobanAdapter', () => {
+  it('golden payload matches lending contract oracle_payload bytes', () => {
+    const fixture = JSON.parse(
+      readFileSync(new URL('./fixtures/oracle-payload.golden.json', import.meta.url), 'utf8'),
+    ) as {
+      network_passphrase: string;
+      contract_id: string;
+      asset_id: string;
+      price: string;
+      timestamp: string;
+      expected_payload_hex: string;
+    };
+
+    const payload = buildPricePayload(
+      fixture.network_passphrase,
+      fixture.contract_id,
+      new Address(fixture.asset_id).toScVal(),
+      BigInt(fixture.price),
+      BigInt(fixture.timestamp),
+    );
+
+    expect(payload.toString('hex')).toBe(fixture.expected_payload_hex);
+  });
+
   it('submits set_price with verified argument order, scales price, signs, and returns txHash', async () => {
     const admin = Keypair.random();
     let capturedArgs: xdr.ScVal[] = [];
