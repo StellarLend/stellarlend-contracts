@@ -14,7 +14,7 @@ fn setup() -> (Env, LendingContractClient<'static>, Address) {
     client.initialize(&admin);
     // Register and set oracle pubkey
     let keypair = chrono_keypair();
-    let pubkey = BytesN::from_array(&env, &keypair.public.to_bytes());
+    let pubkey = BytesN::from_array(&env, &keypair.verifying_key().to_bytes());
     client.set_oracle_pubkey(&pubkey);
     (env, client, admin)
 }

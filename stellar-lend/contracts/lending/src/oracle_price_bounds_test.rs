@@ -15,7 +15,7 @@ mod test {
         let admin = Address::generate(&env);
         client.initialize(&admin);
         let keypair = chrono_keypair();
-        let pubkey = BytesN::from_array(&env, &keypair.public.to_bytes());
+        let pubkey = BytesN::from_array(&env, &keypair.verifying_key().to_bytes());
         client.set_oracle_pubkey(&pubkey);
         (env, client, admin)
     }
@@ -33,16 +33,24 @@ mod test {
         let keypair = chrono_keypair();
         let timestamp = env.ledger().timestamp();
         let sig = sign_oracle_update(env, client, &keypair, asset, price, timestamp);
-        client.try_set_price(asset, &price, &timestamp, &sig)
+        client.try_set_price(
+            &client.get_admin().unwrap(),
+            asset,
+            &price,
+            &timestamp,
+            &sig,
+        )
     }
 
     #[test]
     fn test_price_within_bounds() {
         let (env, client, admin) = setup();
         let asset = env.register(MockAsset, ());
-        client.set_price_bounds(&asset, &1, &1_000_000);
+        client.set_price_bounds(&asset, &1, &1_000_000, &false);
         let price = 500_000i128;
-        do_set_price(&env, &client, &admin, &asset, price).unwrap();
+        do_set_price(&env, &client, &admin, &asset, price)
+            .unwrap()
+            .unwrap();
         let record = client.get_price_record(&asset).unwrap();
         assert_eq!(record.price, price);
     }
@@ -51,7 +59,7 @@ mod test {
     fn test_price_below_min_rejects() {
         let (env, client, admin) = setup();
         let asset = env.register(MockAsset, ());
-        client.set_price_bounds(&asset, &100, &1_000);
+        client.set_price_bounds(&asset, &100, &1_000, &false);
         let res = do_set_price(&env, &client, &admin, &asset, 50i128);
         assert_eq!(res.err().unwrap(), Ok(LendingError::PriceOutOfBounds));
     }
@@ -60,7 +68,7 @@ mod test {
     fn test_price_above_max_rejects() {
         let (env, client, admin) = setup();
         let asset = env.register(MockAsset, ());
-        client.set_price_bounds(&asset, &1, &1_000);
+        client.set_price_bounds(&asset, &1, &1_000, &false);
         let res = do_set_price(&env, &client, &admin, &asset, 2_000i128);
         assert_eq!(res.err().unwrap(), Ok(LendingError::PriceOutOfBounds));
     }

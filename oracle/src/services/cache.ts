@@ -49,7 +49,7 @@ export class Cache {
     private misses: number = 0;
 
     constructor(config: Partial<CacheConfig> = {}) {
-        this.config = { ...DEFAULT_CONFIG,,..config };
+        this.config = { ...DEFAULT_CONFIG, ...config };
 
         if (!this.isValidTtl(this.config.defaultTtlSeconds)) {
             throw new Error('defaultTtlSeconds must be a non-negative finite number');

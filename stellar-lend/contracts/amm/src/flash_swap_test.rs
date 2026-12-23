@@ -44,8 +44,12 @@ fn setup_pool(ra: i128, rb: i128) -> (Env, Address) {
     env.mock_all_auths();
     let amm_id = env.register(AmmContract, ());
     let amm_client = AmmContractClient::new(&env, &amm_id);
-    let token_a = env.register_stellar_asset_contract_v2(Address::generate(&env)).address();
-    let token_b = env.register_stellar_asset_contract_v2(Address::generate(&env)).address();
+    let token_a = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    let token_b = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
     let admin = Address::generate(&env);
     if ra > 0 {
         soroban_sdk::token::StellarAssetClient::new(&env, &token_a).mint(&admin, &ra);
@@ -105,7 +109,7 @@ fn test_flash_then_repay_recovers_state() {
     let amount_out: i128 = 332;
     client.flash_swap_a_for_b(&caller, &amount_out, &Bytes::new(&env));
 
-    let amount_in: i128 = inverse_swap_in(1_000_i128, 1_000_i128, amount_out, FEE_BPS);
+    let amount_in: i128 = inverse_swap_in(1_000_i128, 1_000_i128, amount_out, FEE_BPS).unwrap();
     client.repay_flash_swap(&caller, &amount_in);
 
     let (ra, rb) = client.get_reserves();
@@ -141,7 +145,7 @@ fn test_over_repay_yields_extra_fee() {
     let amount_out: i128 = 100;
     client.flash_swap_a_for_b(&caller, &amount_out, &Bytes::new(&env));
 
-    let exact_in: i128 = inverse_swap_in(1_000_i128, 1_000_i128, amount_out, FEE_BPS);
+    let exact_in: i128 = inverse_swap_in(1_000_i128, 1_000_i128, amount_out, FEE_BPS).unwrap();
     let over_in: i128 = exact_in.saturating_mul(2);
     client.repay_flash_swap(&caller, &over_in);
 
@@ -166,7 +170,7 @@ fn test_under_repay_panics_k_violation() {
     let amount_out: i128 = 332;
     client.flash_swap_a_for_b(&caller, &amount_out, &Bytes::new(&env));
 
-    let exact_in: i128 = inverse_swap_in(1_000_i128, 1_000_i128, amount_out, FEE_BPS);
+    let exact_in: i128 = inverse_swap_in(1_000_i128, 1_000_i128, amount_out, FEE_BPS).unwrap();
     let under_in: i128 = exact_in - 1;
     client.repay_flash_swap(&caller, &under_in);
 }
@@ -186,7 +190,7 @@ fn test_rollback_full_state_on_under_pay() {
     let amm_client = AmmContractClient::new(&env, &amm_id);
 
     let amount_out: i128 = 100;
-    let exact_in: i128 = inverse_swap_in(1_000_i128, 1_000_i128, amount_out, FEE_BPS);
+    let exact_in: i128 = inverse_swap_in(1_000_i128, 1_000_i128, amount_out, FEE_BPS).unwrap();
     let under_in: i128 = exact_in - 1;
 
     let proxy_id = env.register(ProxyContract, ());
@@ -241,7 +245,7 @@ fn test_zero_fee_flash_swap_succeeds() {
     let amount_out: i128 = 100;
     client.flash_swap_a_for_b(&caller, &amount_out, &Bytes::new(&env));
 
-    let amount_in: i128 = inverse_swap_in(1_000, 1_000, amount_out, 0_i128);
+    let amount_in: i128 = inverse_swap_in(1_000, 1_000, amount_out, 0_i128).unwrap();
     client.repay_flash_swap(&caller, &amount_in);
 
     let (ra, rb) = client.get_reserves();
@@ -372,7 +376,7 @@ fn test_consecutive_flash_swaps_succeed() {
 
     let amount_out_1: i128 = 100;
     client.flash_swap_a_for_b(&caller, &amount_out_1, &Bytes::new(&env));
-    let in_1: i128 = inverse_swap_in(1_000, 1_000, amount_out_1, FEE_BPS);
+    let in_1: i128 = inverse_swap_in(1_000, 1_000, amount_out_1, FEE_BPS).unwrap();
     client.repay_flash_swap(&caller, &in_1);
     assert!(!client.is_flash_active());
 
@@ -383,7 +387,7 @@ fn test_consecutive_flash_swaps_succeed() {
     // *post-first-repay* reserves when computing the inverse formula.
     let (ra2_pre, rb2_pre) = client.get_reserves();
     let rb_pre_2 = rb2_pre + amount_out_2;
-    let in_2: i128 = inverse_swap_in(ra2_pre, rb_pre_2, amount_out_2, FEE_BPS);
+    let in_2: i128 = inverse_swap_in(ra2_pre, rb_pre_2, amount_out_2, FEE_BPS).unwrap();
     client.repay_flash_swap(&caller, &in_2);
     assert!(!client.is_flash_active());
 }
@@ -424,7 +428,7 @@ fn test_flash_swap_returns_result_and_typed_errors() {
     assert_eq!(reentrant_res, Err(Ok(AmmPoolError::ReentrantFlashSwap)));
 
     // Repay to reset active status
-    let exact_in = inverse_swap_in(1_000, 1_000, amount_out, 30);
+    let exact_in = inverse_swap_in(1_000, 1_000, amount_out, 30).unwrap();
     client.repay_flash_swap(&caller, &exact_in);
 
     // 3. NonPositiveAmount error

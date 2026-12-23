@@ -1,5 +1,7 @@
+use soroban_sdk::testutils::Address as _;
 use soroban_sdk::{
-    testutils::{storage::Persistent as _, Ledger}, Bytes, BytesN, Env, Vec,
+    testutils::{storage::Persistent as _, Ledger},
+    Bytes, BytesN, Env, Vec,
 };
 
 use crate::{Bridge, BridgeClient, BridgeDataKey, SourceDomain};
@@ -24,9 +26,10 @@ fn keeper_refreshes_validators_and_consumed_message_markers() {
         env.storage()
             .persistent()
             .set(&BridgeDataKey::Validators, &Vec::<BytesN<32>>::new(&env));
-        env.storage()
-            .persistent()
-            .set(&BridgeDataKey::ConsumedInboundMessage(message_id.clone()), &true);
+        env.storage().persistent().set(
+            &BridgeDataKey::ConsumedInboundMessage(message_id.clone()),
+            &true,
+        );
     });
 
     for _ in 0..5 {
@@ -35,29 +38,30 @@ fn keeper_refreshes_validators_and_consumed_message_markers() {
                 .persistent()
                 .get_ttl(&BridgeDataKey::Validators)
         });
-        env.ledger().with_mut(|ledger| {
-            ledger.sequence_number += validators_ttl.saturating_sub(remaining)
-        });
+        env.ledger()
+            .with_mut(|ledger| ledger.sequence_number += validators_ttl.saturating_sub(remaining));
         client.bump();
         client.bump_consumed_message(&source, &nonce);
     }
 
     env.as_contract(&contract_id, || {
-        assert!(env.storage().persistent().get_ttl(&BridgeDataKey::Validators) > remaining);
         assert!(
             env.storage()
                 .persistent()
-                .get_ttl(&BridgeDataKey::ConsumedInboundMessage(message_id))
+                .get_ttl(&BridgeDataKey::Validators)
                 > remaining
         );
         assert!(
             env.storage()
                 .persistent()
-                .get::<_, bool>(&BridgeDataKey::ConsumedInboundMessage(
-                    message_id.clone()
-                ))
-                .unwrap_or(false)
+                .get_ttl(&BridgeDataKey::ConsumedInboundMessage(message_id.clone()))
+                > remaining
         );
+        assert!(env
+            .storage()
+            .persistent()
+            .get::<_, bool>(&BridgeDataKey::ConsumedInboundMessage(message_id.clone()))
+            .unwrap_or(false));
     });
 }
 
@@ -72,6 +76,7 @@ fn consuming_inbound_message_keeps_validator_and_replay_state_alive() {
     validators.push_back(BytesN::from_array(&env, &[1; 32]));
     client.initialize(&validators, &Bytes::new(&env));
     client.set_admin(&admin);
+    client.set_inbound_cap(&admin, &1_000_i128, &86_400_u64);
     let source = SourceDomain {
         chain_id: 2,
         network_passphrase: Bytes::from_slice(&env, b"testnet"),
@@ -80,10 +85,15 @@ fn consuming_inbound_message_keeps_validator_and_replay_state_alive() {
     client.register_source_domain(&admin, &source);
     let nonce = 0_u64;
     let source_hash = Bridge::source_domain_hash(&env, &source);
-    let message_id = client.consume_inbound_message(&source, &nonce);
+    let message_id = client.consume_inbound_message(&source, &nonce, &10_i128);
 
     env.as_contract(&contract_id, || {
-        assert!(env.storage().persistent().get_ttl(&BridgeDataKey::Validators) > 0);
+        assert!(
+            env.storage()
+                .persistent()
+                .get_ttl(&BridgeDataKey::Validators)
+                > 0
+        );
         assert!(
             env.storage()
                 .persistent()

@@ -70,12 +70,6 @@ describe('cursor utilities', () => {
       expect(isValidCursor('')).toBe(false);
     });
 
-    it('returns false for non-string', () => {
-      expect(isValidCursor(null)).toBe(false);
-      expect(isValidCursor(123)).toBe(false);
-    });
-  });
-
     it('returns false for non-string input', () => {
       expect(isValidCursor(123)).toBe(false);
       expect(isValidCursor(null)).toBe(false);
