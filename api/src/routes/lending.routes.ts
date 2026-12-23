@@ -6,6 +6,8 @@ import {
   repayValidation,
   withdrawValidation,
   submitValidation,
+  tokenRequestSchema,
+  validateBody,
 } from '../middleware/validation';
 import {
   authenticateToken,
@@ -30,12 +32,8 @@ router.post('/hooks/:name', (req, res) => {
   lendingController.processHook(req, res);
 });
 
-router.post('/token', (req, res) => {
-  const { address, network } = req.body ?? {};
-  if (!address || typeof address !== 'string' || !address.startsWith('G') || address.length !== 56) {
-    res.status(400).json({ error: 'Valid Stellar address required' });
-    return;
-  }
+router.post('/token', validateBody(tokenRequestSchema), (req, res) => {
+  const { address, network } = req.body;
   const token = generateToken(address, network);
   res.json({ token });
 });
