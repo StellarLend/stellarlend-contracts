@@ -233,6 +233,13 @@ function validateConfig(cfg: typeof config): void {
       `Config: CB_HALF_OPEN_TRIAL must be at least 1, got ${cfg.circuitBreaker.halfOpenMaxTrial}`
     );
   }
+
+  // --- cache ---
+  if (cfg.cache.positionTtlMs < 0) {
+    throw new Error(
+      `Config: POSITION_CACHE_TTL_MS must be >= 0, got ${cfg.cache.positionTtlMs}`
+    );
+  }
 }
 
 /**
@@ -316,6 +323,9 @@ export const config = {
     minRequests: parseIntEnv('CB_MIN_REQUESTS', 5),
     openMs: parseIntEnv('CB_OPEN_MS', 30000),
     halfOpenMaxTrial: parseIntEnv('CB_HALF_OPEN_TRIAL', 2),
+  },
+  cache: {
+    positionTtlMs: parseIntEnv('POSITION_CACHE_TTL_MS', 5000),
   },
 };
 
