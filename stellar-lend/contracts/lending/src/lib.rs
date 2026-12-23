@@ -6,6 +6,7 @@ mod audit_log;
 #[cfg(test)]
 pub mod authorization;
 mod cross_asset;
+pub mod oracle;
 pub mod debt;
 mod events;
 #[cfg(test)]
@@ -242,6 +243,9 @@ use soroban_sdk::{
 // Re-export the canonical LendingError from common crate
 pub use stellar_lend_common::LendingError;
 
+// Re-export oracle helpers needed by cross_asset.rs and other crate modules.
+pub(crate) use oracle::max_age_for;
+
 const PERSISTENT_TTL_LEDGERS: u32 = 1_000_000;
 const DEFAULT_DEPOSIT_CAP: i128 = 1_000_000_000_000;
 #[allow(dead_code)]
@@ -277,21 +281,21 @@ pub const ORACLE_PRICE_SCALE: i128 = 10_000_000;
 pub const MAX_CLOSE_FACTOR_BPS: i128 = 7500;
 /// Maximum protocol reserve factor (50% of gross accrued interest).
 pub const MAX_RESERVE_FACTOR_BPS: i128 = 5000;
-const DEFAULT_ORACLE_MAX_AGE_SECS: u64 = 3600;
+pub(crate) const DEFAULT_ORACLE_MAX_AGE_SECS: u64 = 3600;
 /// Lower bound accepted by [`LendingContract::set_oracle_max_age`]. A max age
 /// of zero would treat every price as instantly stale and brick borrowing.
-const MIN_ORACLE_MAX_AGE_SECS: u64 = 60;
+pub(crate) const MIN_ORACLE_MAX_AGE_SECS: u64 = 60;
 /// Upper bound accepted by [`LendingContract::set_oracle_max_age`].
-const MAX_ORACLE_MAX_AGE_SECS: u64 = 24 * 3600;
+pub(crate) const MAX_ORACLE_MAX_AGE_SECS: u64 = 24 * 3600;
 /// Default length of the windowed deviation guard used by
 /// [`LendingContract::set_price`] when [`DataKey::MoveWindowSecs`] is unset.
-const DEFAULT_MOVE_WINDOW_SECS: u64 = 3600;
+pub(crate) const DEFAULT_MOVE_WINDOW_SECS: u64 = 3600;
 /// Lower bound accepted by [`LendingContract::set_move_window_secs`].
-const MIN_MOVE_WINDOW_SECS: u64 = 1;
+pub(crate) const MIN_MOVE_WINDOW_SECS: u64 = 1;
 /// Upper bound accepted by [`LendingContract::set_move_window_secs`].
-const MAX_MOVE_WINDOW_SECS: u64 = 24 * 3600;
-const ORACLE_SIGNATURE_DOMAIN: &[u8] = b"StellarLendOracle:v2";
-const BPS_DENOM: i128 = 10_000;
+pub(crate) const MAX_MOVE_WINDOW_SECS: u64 = 24 * 3600;
+pub(crate) const ORACLE_SIGNATURE_DOMAIN: &[u8] = b"StellarLendOracle:v2";
+pub(crate) const BPS_DENOM: i128 = 10_000;
 const SCHEMA_VERSION_V1: u32 = 1;
 const DEFAULT_MAX_FLASH_BPS: i128 = 5_000;
 /// Maximum number of elements allowed in a [`LendingContract::receive`]
@@ -1068,18 +1072,7 @@ impl LendingContract {
 
     // Set the configured oracle pubkey used to verify signed price updates.
     pub fn set_oracle_pubkey(env: Env, pubkey: BytesN<32>) -> Result<(), LendingError> {
-        require_initialized(&env)?;
-        assert_admin(&env)?;
-        let old_pubkey: Option<BytesN<32>> = env.storage().instance().get(&DataKey::OraclePubKey);
-        env.storage()
-            .instance()
-            .set(&DataKey::OraclePubKey, &pubkey);
-        OraclePubKeySetEvent {
-            old_pubkey,
-            new_pubkey: pubkey,
-        }
-        .publish(&env);
-        Ok(())
+        oracle::set_oracle_pubkey(&env, pubkey)
     }
 
     // Returns the currently configured oracle pubkey, if set.
@@ -1107,140 +1100,16 @@ impl LendingContract {
         timestamp: u64,
         signature: BytesN<64>,
     ) -> Result<(), LendingError> {
-        require_initialized(&env)?;
-        require_price_relayer_or_admin(&env, &caller)?;
-        if price <= 0 {
-            return Err(LendingError::InvalidAmount);
-        }
-        // Retrieve optional bounds
-        let min_opt: Option<i128> = env
-            .storage()
-            .persistent()
-            .get(&DataKey::PriceMin(asset.clone()));
-        let max_opt: Option<i128> = env
-            .storage()
-            .persistent()
-            .get(&DataKey::PriceMax(asset.clone()));
-        if let Some(min) = min_opt {
-            if price < min {
-                return Err(LendingError::PriceOutOfBounds);
-            }
-        }
-        if let Some(max) = max_opt {
-            if price > max {
-                return Err(LendingError::PriceOutOfBounds);
-            }
-        }
-
-        let max_age = max_age_for(&env, &asset);
-        let now = env.ledger().timestamp();
-        if timestamp > now || now > timestamp.saturating_add(max_age) {
-            return Err(LendingError::StaleOracleTimestamp);
-        }
-        // Load the existing record once. The freshness and retry policy is:
-        // 1. A strictly older timestamp can never overwrite a newer record.
-        // 2. Two different prices can never share the same timestamp.
-        // 3. Replaying the exact current (price, timestamp) is an idempotent
-        //    retry: it is not an error, but it also does not mutate state.
-        let existing_record: Option<PriceRecord> = env
-            .storage()
-            .persistent()
-            .get(&DataKey::OraclePrice(asset.clone()));
-        if let Some(last) = existing_record.as_ref() {
-            if timestamp < last.timestamp {
-                return Err(LendingError::OracleReplay);
-            }
-            if timestamp == last.timestamp && price != last.price {
-                return Err(LendingError::OracleReplay);
-            }
-            if timestamp == last.timestamp && price == last.price {
-                return Ok(());
-            }
-        }
-
-        // Velocity guards. Both run before the expensive signature
-        // verification, along with the other input checks.
-        let max_move_bps: Option<i128> = env
-            .storage()
-            .instance()
-            .get::<DataKey, i128>(&DataKey::MaxMoveBps)
-            .filter(|&bps| bps > 0);
-
-        // Per-update move-cap circuit breaker (relative to the previous update).
-        if let Some(max_move_bps) = max_move_bps {
-            if let Some(last) = existing_record.as_ref() {
-                if bps_move(price, last.price)? > max_move_bps {
-                    return Err(LendingError::MaxMoveBpsExceeded);
-                }
-            }
-        }
-
-        // Time-windowed deviation guard (relative to the window anchor). The
-        // anchor is reset once `move_window_secs` has elapsed, at which point a
-        // move of up to `max_move_bps` from the new anchor is permitted. When no
-        // cap is configured (or the asset has no prior record) the anchor is
-        // simply (re)seeded and no deviation check applies.
-        let window = move_window_secs(&env);
-        let existing_anchor: Option<OracleAnchor> = env
-            .storage()
-            .persistent()
-            .get(&DataKey::OracleAnchor(asset.clone()));
-        let anchor_expired = match existing_anchor.as_ref() {
-            Some(anchor) => now.saturating_sub(anchor.timestamp) >= window,
-            None => true,
-        };
-        match (max_move_bps, existing_anchor.as_ref()) {
-            (Some(max_move_bps), Some(anchor)) if !anchor_expired => {
-                if bps_move(price, anchor.price)? > max_move_bps {
-                    return Err(LendingError::MaxMoveBpsExceeded);
-                }
-            }
-            (Some(_), Some(_)) => {
-                // Window elapsed: reseed the anchor at the new price.
-                env.storage().persistent().set(
-                    &DataKey::OracleAnchor(asset.clone()),
-                    &OracleAnchor { price, timestamp },
-                );
-            }
-            (Some(_), None) => {
-                // First observed price for this asset seeds the anchor.
-                env.storage().persistent().set(
-                    &DataKey::OracleAnchor(asset.clone()),
-                    &OracleAnchor { price, timestamp },
-                );
-            }
-            (None, _) => {}
-        }
-
-        let oracle_pubkey: BytesN<32> = env
-            .storage()
-            .instance()
-            .get(&DataKey::OraclePubKey)
-            .ok_or(LendingError::OraclePubkeyNotSet)?;
-
-        let payload = Self::oracle_price_signature_payload(&env, &asset, price, timestamp);
-        // `Crypto::ed25519_verify` traps the transaction when the signature is
-        // not valid for `(oracle_pubkey, payload)`, so completing the call is
-        // itself the proof that the caller holds the oracle key for this exact
-        // payload.
-        env.crypto()
-            .ed25519_verify(&oracle_pubkey, &payload, &signature);
-
-        env.storage().persistent().set(
-            &DataKey::OraclePrice(asset.clone()),
-            &PriceRecord { price, timestamp },
-        );
-        crate::ttl::bump_global(&env, &DataKey::OraclePrice(asset.clone()));
-        Ok(())
+        oracle::set_price(&env, caller, asset, price, timestamp, signature)
     }
 
     pub fn get_price_record(env: Env, asset: Address) -> Option<PriceRecord> {
-        env.storage().persistent().get(&DataKey::OraclePrice(asset))
+        oracle::get_price_record(&env, asset)
     }
 
     // Return the ed25519 signing payload for a price update.
     pub fn oracle_payload(env: Env, asset: Address, price: i128, timestamp: u64) -> Bytes {
-        Self::oracle_price_signature_payload(&env, &asset, price, timestamp)
+        oracle::oracle_payload(&env, asset, price, timestamp)
     }
 
     // Build the v2 ed25519 signing payload for a price update.
@@ -1266,23 +1135,7 @@ impl LendingContract {
         price: i128,
         timestamp: u64,
     ) -> Bytes {
-        let contract_xdr = env.current_contract_address().to_xdr(env);
-        let contract_len = contract_xdr.len();
-        let asset_xdr = asset.to_xdr(env);
-        let asset_len = asset_xdr.len();
-        let network_id = env.ledger().network_id();
-
-        let mut payload = Bytes::new(env);
-        payload.append(&Bytes::from_slice(env, ORACLE_SIGNATURE_DOMAIN));
-        payload.append(&Bytes::from_slice(env, &network_id.to_array()));
-        payload.append(&Bytes::from_slice(env, &contract_len.to_be_bytes()));
-        payload.append(&contract_xdr);
-        payload.append(&Bytes::from_slice(env, &asset_len.to_be_bytes()));
-        payload.append(&asset_xdr);
-        // Fixed-width fields need no length prefix
-        payload.append(&Bytes::from_slice(env, &price.to_be_bytes()));
-        payload.append(&Bytes::from_slice(env, &timestamp.to_be_bytes()));
-        payload
+        oracle::oracle_price_signature_payload(env, asset, price, timestamp)
     }
 
     fn get_flash_fee_bps(env: &Env) -> i128 {
@@ -1300,31 +1153,7 @@ impl LendingContract {
     }
 
     pub fn set_max_move_bps(env: Env, max_move_bps: i128) -> Result<(), LendingError> {
-        require_initialized(&env)?;
-        let admin: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Admin)
-            .ok_or(LendingError::NotInitialized)?;
-        admin.require_auth();
-
-        if !(0..=BPS_DENOM).contains(&max_move_bps) {
-            return Err(LendingError::InvalidAmount);
-        }
-        env.storage()
-            .instance()
-            .set(&DataKey::MaxMoveBps, &max_move_bps);
-        MaxMoveBpsSetEvent { max_move_bps }.publish(&env);
-
-        // Record audit entry
-        audit_log::record_audit_entry(
-            &env,
-            String::from_str(&env, "set_max_move_bps"),
-            admin,
-            None,
-        );
-
-        Ok(())
+        oracle::set_max_move_bps(&env, max_move_bps)
     }
 
     pub fn get_max_move_bps(env: Env) -> Option<i128> {
@@ -1340,34 +1169,7 @@ impl LendingContract {
     // of range.
     /// Set per-asset max oracle price age in seconds (admin-only).
     pub fn set_oracle_max_age(env: Env, asset: Address, secs: u64) -> Result<(), LendingError> {
-        require_initialized(&env)?;
-        let admin: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Admin)
-            .ok_or(LendingError::NotInitialized)?;
-        admin.require_auth();
-
-        if !(MIN_ORACLE_MAX_AGE_SECS..=MAX_ORACLE_MAX_AGE_SECS).contains(&secs) {
-            return Err(LendingError::InvalidAmount);
-        }
-        env.storage()
-            .persistent()
-            .set(&DataKey::OracleMaxAge(asset.clone()), &secs);
-        OracleMaxAgeSetEvent {
-            asset,
-            max_age_secs: secs,
-        }
-        .publish(&env);
-
-        audit_log::record_audit_entry(
-            &env,
-            String::from_str(&env, "set_oracle_max_age"),
-            admin,
-            None,
-        );
-
-        Ok(())
+        oracle::set_oracle_max_age(&env, asset, secs)
     }
 
     /// Read the configured per-asset max oracle age, if set.
@@ -1382,38 +1184,12 @@ impl LendingContract {
     // [MIN_MOVE_WINDOW_SECS, MAX_MOVE_WINDOW_SECS] (1 s to 24 h).
     /// Set the windowed deviation guard length in seconds (admin-only).
     pub fn set_move_window_secs(env: Env, secs: u64) -> Result<(), LendingError> {
-        require_initialized(&env)?;
-        let admin: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Admin)
-            .ok_or(LendingError::NotInitialized)?;
-        admin.require_auth();
-
-        if !(MIN_MOVE_WINDOW_SECS..=MAX_MOVE_WINDOW_SECS).contains(&secs) {
-            return Err(LendingError::InvalidAmount);
-        }
-        env.storage()
-            .instance()
-            .set(&DataKey::MoveWindowSecs, &secs);
-        MoveWindowSetEvent {
-            move_window_secs: secs,
-        }
-        .publish(&env);
-
-        audit_log::record_audit_entry(
-            &env,
-            String::from_str(&env, "set_move_window_secs"),
-            admin,
-            None,
-        );
-
-        Ok(())
+        oracle::set_move_window_secs(&env, secs)
     }
 
     /// Read the configured windowed-deviation window length in seconds.
     pub fn get_move_window_secs(env: Env) -> u64 {
-        move_window_secs(&env)
+        oracle::move_window_secs(&env)
     }
 
     // Separates the always-online oracle relayer key from the admin key. The
@@ -1421,30 +1197,7 @@ impl LendingContract {
     // payload; the role only gates who may submit an otherwise-valid update.
     /// Set the optional price relayer address (admin-only).
     pub fn set_price_relayer(env: Env, relayer: Address) -> Result<(), LendingError> {
-        require_initialized(&env)?;
-        let admin: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Admin)
-            .ok_or(LendingError::NotInitialized)?;
-        admin.require_auth();
-
-        env.storage()
-            .instance()
-            .set(&DataKey::PriceRelayer, &relayer);
-        PriceRelayerSetEvent {
-            relayer: relayer.clone(),
-        }
-        .publish(&env);
-
-        audit_log::record_audit_entry(
-            &env,
-            String::from_str(&env, "set_price_relayer"),
-            admin,
-            None,
-        );
-
-        Ok(())
+        oracle::set_price_relayer(&env, relayer)
     }
 
     /// Read the configured price relayer, if any.
@@ -1498,54 +1251,7 @@ impl LendingContract {
         max_price: i128,
         force: bool,
     ) -> Result<(), LendingError> {
-        require_initialized(&env)?;
-        let admin: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::Admin)
-            .ok_or(LendingError::NotInitialized)?;
-        admin.require_auth();
-
-        if min_price <= 0 || max_price <= 0 || min_price >= max_price {
-            return Err(LendingError::InvalidAmount);
-        }
-
-        if !force {
-            if let Some(current) = env
-                .storage()
-                .persistent()
-                .get::<_, PriceRecord>(&DataKey::OraclePrice(asset.clone()))
-            {
-                if current.price < min_price || current.price > max_price {
-                    return Err(LendingError::PriceOutOfBounds);
-                }
-            }
-        }
-
-        env.storage()
-            .persistent()
-            .set(&DataKey::PriceMin(asset.clone()), &min_price);
-        crate::ttl::bump_global(&env, &DataKey::PriceMin(asset.clone()));
-        env.storage()
-            .persistent()
-            .set(&DataKey::PriceMax(asset.clone()), &max_price);
-        crate::ttl::bump_global(&env, &DataKey::PriceMax(asset.clone()));
-        PriceBoundsSetEvent {
-            asset,
-            min_price,
-            max_price,
-        }
-        .publish(&env);
-
-        // Record audit entry
-        audit_log::record_audit_entry(
-            &env,
-            String::from_str(&env, "set_price_bounds"),
-            admin,
-            None,
-        );
-
-        Ok(())
+        oracle::set_price_bounds(&env, asset, min_price, max_price, force)
     }
 
     // Retrieve price bounds for an asset. Returns `(Option<min>, Option<max>)`.
@@ -5396,64 +5102,6 @@ pub(crate) fn assert_admin(env: &Env) -> Result<(), LendingError> {
         .ok_or(LendingError::NotInitialized)?;
     admin.require_auth();
     Ok(())
-}
-
-/// Assert that `caller` is either the configured price relayer or the protocol
-/// admin.
-///
-/// The relayer role lets an always-online oracle process submit signed prices
-/// without holding the admin key. The ed25519 signature check in `set_price` is
-/// the independent authenticity boundary. Returns
-/// [`LendingError::Unauthorized`] if `caller` is neither address.
-fn require_price_relayer_or_admin(env: &Env, caller: &Address) -> Result<(), LendingError> {
-    let admin: Address = env
-        .storage()
-        .instance()
-        .get(&DataKey::Admin)
-        .ok_or(LendingError::NotInitialized)?;
-    let relayer: Option<Address> = env.storage().instance().get(&DataKey::PriceRelayer);
-    if *caller == admin || relayer.as_ref() == Some(caller) {
-        caller.require_auth();
-        Ok(())
-    } else {
-        Err(LendingError::Unauthorized)
-    }
-}
-
-/// Resolve the effective max oracle age for `asset`, honouring a per-asset
-/// override and falling back to [`DEFAULT_ORACLE_MAX_AGE_SECS`].
-pub(crate) fn max_age_for(env: &Env, asset: &Address) -> u64 {
-    env.storage()
-        .persistent()
-        .get::<_, u64>(&DataKey::OracleMaxAge(asset.clone()))
-        .unwrap_or(DEFAULT_ORACLE_MAX_AGE_SECS)
-}
-
-/// Resolve the configured windowed-deviation window length, falling back to
-/// [`DEFAULT_MOVE_WINDOW_SECS`].
-fn move_window_secs(env: &Env) -> u64 {
-    env.storage()
-        .instance()
-        .get::<_, u64>(&DataKey::MoveWindowSecs)
-        .unwrap_or(DEFAULT_MOVE_WINDOW_SECS)
-}
-
-/// Return the absolute move from `base` to `price` in basis points:
-/// `|price - base| * 10_000 / base`.
-///
-/// Returns [`LendingError::Overflow`] if any intermediate step overflows
-/// `i128`. `base` is assumed positive (prices are validated `> 0`).
-fn bps_move(price: i128, base: i128) -> Result<i128, LendingError> {
-    let delta_abs = if price >= base {
-        price.checked_sub(base).ok_or(LendingError::Overflow)?
-    } else {
-        base.checked_sub(price).ok_or(LendingError::Overflow)?
-    };
-    delta_abs
-        .checked_mul(BPS_DENOM)
-        .ok_or(LendingError::Overflow)?
-        .checked_div(base)
-        .ok_or(LendingError::Overflow)
 }
 
 fn check_and_clear_unhealthy_timestamp(env: &Env, user: &Address) {
