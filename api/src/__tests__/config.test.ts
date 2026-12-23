@@ -66,6 +66,8 @@ function makeValidConfig(overrides: Record<string, unknown> = {}): typeof config
       sorobanRpcUrl: 'https://soroban-testnet.stellar.org',
       networkPassphrase: 'Test SDF Network ; September 2015',
       contractId: '',
+      transactionTimeoutMs: 30000,
+      transactionPollIntervalMs: 1000,
     },
     auth: {
       jwtSecret: 'super-secret-jwt-value-for-tests',

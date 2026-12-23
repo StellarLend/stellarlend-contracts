@@ -96,6 +96,8 @@ export interface TransactionResponse {
   message?: string;
   error?: string;
   ledger?: number;
+  /** Decoded contract return value (Soroban transactions only). */
+  returnValue?: unknown;
 }
 
 export interface PositionResponse {
