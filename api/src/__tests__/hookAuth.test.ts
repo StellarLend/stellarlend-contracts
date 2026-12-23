@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import request from 'supertest';
 import { UnauthorizedError } from '../utils/errors';
+import { DEFAULT_HOOK_AUTH_MESSAGES } from '../utils/hookHmac';
 
 jest.mock('../controllers/lending.controller', () => ({
   processHook: (
@@ -14,6 +15,7 @@ jest.mock('../controllers/lending.controller', () => ({
   borrow: jest.fn(),
   repay: jest.fn(),
   withdraw: jest.fn(),
+  submit: jest.fn(),
 }));
 
 let app: any;
@@ -99,7 +101,7 @@ describe('Hook HMAC middleware', () => {
       .send(payload);
 
     expect(response.status).toBe(401);
-    expect(response.body.error).toMatch(/invalid hook signature/i);
+    expect(response.body.error).toBe(DEFAULT_HOOK_AUTH_MESSAGES.invalidSignature);
   });
 
   it('rejects hook requests outside the 5-minute timestamp window', async () => {
@@ -111,7 +113,7 @@ describe('Hook HMAC middleware', () => {
       .send(payload);
 
     expect(response.status).toBe(401);
-    expect(response.body.error).toMatch(/timestamp outside allowable window/i);
+    expect(response.body.error).toBe(DEFAULT_HOOK_AUTH_MESSAGES.timestampOutsideWindow);
   });
 });
 
@@ -185,7 +187,7 @@ describe('Hook HMAC header handling', () => {
         {} as any,
         next
       )
-    ).toThrow(new UnauthorizedError('Raw request body is required for hook authentication'));
+    ).toThrow(new UnauthorizedError(DEFAULT_HOOK_AUTH_MESSAGES.missingRawBody));
 
     expect(next).not.toHaveBeenCalled();
   });
@@ -203,7 +205,7 @@ describe('Hook HMAC header handling', () => {
         {} as any,
         next
       )
-    ).toThrow(new UnauthorizedError('Invalid hook signature'));
+    ).toThrow(new UnauthorizedError(DEFAULT_HOOK_AUTH_MESSAGES.invalidSignature));
 
     expect(next).not.toHaveBeenCalled();
   });
