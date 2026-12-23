@@ -52,14 +52,24 @@ app.use(
   }),
 );
 
+const RATE_LIMIT_MESSAGE = 'Too many requests from this IP, please try again later.';
+
 const limiter = rateLimit({
   windowMs: config.rateLimit.windowMs,
   max: config.rateLimit.maxRequests,
-  message: 'Too many requests from this IP, please try again later.',
   standardHeaders: true,
   validate: {
     trustProxy: false,
     xForwardedForHeader: false,
+  },
+  handler: (_req: Request, res: Response) => {
+    const retryAfter = res.getHeader('RateLimit-Reset');
+    res.set('Retry-After', String(retryAfter ?? Math.ceil(config.rateLimit.windowMs / 1000)));
+    res.status(429).json({
+      success: false,
+      error: RATE_LIMIT_MESSAGE,
+      code: 'RATE_LIMITED',
+    });
   },
 });
 
