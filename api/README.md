@@ -96,6 +96,11 @@ The health endpoint now includes Soroban RPC circuit breaker metrics under `serv
 ### Token Generation
 `POST /api/lending/token` - Generate a JWT bearer token for an authenticated Stellar address
 
+Only checksum-valid Ed25519 wallet addresses (`G...`) can receive tokens.
+Contract addresses (`C...`) are rejected because they cannot authenticate as
+wallets. The optional `network` field must be `testnet` or `mainnet`; unknown
+request fields are rejected.
+
 Request body:
 ```json
 {

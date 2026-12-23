@@ -118,6 +118,20 @@ export const validateParams =
     }
   };
 
+/**
+ * Schema for issuing wallet bearer tokens.
+ * Contract addresses are deliberately excluded because they cannot sign as wallets.
+ */
+export const tokenRequestSchema = z
+  .object({
+    address: StellarAddress.refine(
+      address => address.startsWith('G'),
+      'Token address must be a Stellar account address'
+    ),
+    network: z.enum(['testnet', 'mainnet']).optional(),
+  })
+  .strict();
+
 export const depositValidation = [validateBody(lendingRequestSchema)];
 export const borrowValidation = [validateBody(lendingRequestSchema)];
 export const repayValidation = [validateBody(lendingRequestSchema)];
