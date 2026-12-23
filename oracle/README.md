@@ -62,6 +62,49 @@ npm run build
 npm start
 ```
 
+### Docker
+
+The multi-stage `Dockerfile` compiles the service and ships only `dist/` and
+production dependencies, running as the non-root `node` user. From the
+repository root:
+
+```bash
+docker build -t stellarlend-oracle oracle/
+docker run -d --name stellarlend-oracle --env-file oracle/.env stellarlend-oracle
+docker logs -f stellarlend-oracle
+docker stop stellarlend-oracle   # logs "Received SIGTERM, shutting down..."
+```
+
+No configuration or secrets are baked into the image, and `.dockerignore` keeps
+`.env*` files out of the build context. Supply everything at run time:
+
+| Variable | In the container |
+|----------|------------------|
+| `CONTRACT_ID` | Required |
+| `ADMIN_SECRET_KEY` | Required; never pass it as a build argument |
+| `STELLAR_NETWORK` | Set explicitly; falls back to `testnet` |
+| `STELLAR_RPC_URL` | Set explicitly; falls back to the public testnet RPC |
+| `ADMIN_API_PORT` | Optional; enables the admin API |
+| `ADMIN_HMAC_SECRET` | Required when `ADMIN_API_PORT` is set |
+| `ADMIN_HOST` | Set to `0.0.0.0` to reach the admin API through a published port (default: `127.0.0.1`) |
+
+The other [environment variables](#environment-variables) are optional.
+`docker --env-file` passes values literally: do not quote them, and delete unused
+`ADMIN_API_PORT=` / `ADMIN_HMAC_SECRET=` lines and the placeholder
+`ASSET_ADDRESSES` from a copied `.env.example`, because they fail validation.
+
+The image declares no `EXPOSE`, since the admin API is disabled by default. When
+you enable it, publish the port yourself, preferably on loopback only:
+
+```bash
+docker run -d --name stellarlend-oracle --env-file oracle/.env \
+  -e ADMIN_API_PORT=8080 -e ADMIN_HOST=0.0.0.0 \
+  -p 127.0.0.1:8080:8080 stellarlend-oracle
+```
+
+There is no `HEALTHCHECK` because the service has no health endpoint; use the
+container's running state and logs for monitoring.
+
 ### Admin reload endpoint
 
 The oracle service can expose a secure admin endpoint when `ADMIN_API_PORT` is configured.
