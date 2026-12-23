@@ -10,6 +10,10 @@ import { errorHandler } from './middleware/errorHandler';
 const app: Application = express();
 
 app.set('trust proxy', config.server.trustProxy);
+// Soroban return values decoded with scValToNative can contain BigInt (e.g. i128).
+app.set('json replacer', (_key: string, value: unknown) =>
+  typeof value === 'bigint' ? value.toString() : value
+);
 
 /**
  * Invariants enforced by this module:

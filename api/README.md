@@ -168,9 +168,55 @@ Returns `{ "xdr": "...", "networkPassphrase": "..." }` for client-side signing.
   "xdr": "<client-signed-transaction-xdr>"
 }
 ```
-Verifies that the transaction's source account matches the authenticated JWT address, submits the signed XDR to Stellar, and monitors confirmation.
+Verifies that the transaction's source account matches the authenticated JWT address, submits the signed Soroban transaction through Soroban RPC `sendTransaction` (behind the Soroban circuit breaker), and polls `getTransaction` until the transaction reaches `SUCCESS` or `FAILED`, or the polling timeout elapses.
+
+Submission statuses:
+- `PENDING` / `DUPLICATE`: accepted; the API polls `getTransaction`.
+- `TRY_AGAIN_LATER`: retried with exponential backoff, bounded by `MAX_RETRIES`, `RETRY_INITIAL_DELAY_MS` and `RETRY_MAX_DELAY_MS`.
+- `ERROR`: returns HTTP `400` with the decoded Soroban transaction result code in `error`.
+
+Successful responses include `{ success, transactionHash, status: 'success', ledger, returnValue? }`. `returnValue` is the contract return value decoded with `scValToNative` when present. If the timeout elapses while the transaction is still unconfirmed, the endpoint responds `200` with `{ success: false, transactionHash, status: 'pending', message }` rather than throwing.
+
+Polling configuration (optional, environment variables):
+```env
+# Maximum time to wait for transaction confirmation in ms (default 30000)
+SOROBAN_TX_TIMEOUT_MS=30000
+# Interval between getTransaction polls in ms (default 1000)
+SOROBAN_TX_POLL_INTERVAL_MS=1000
+```
+
+The legacy `submitTransaction` and `monitorTransaction` service methods post to and poll Horizon `/transactions`. They are kept only for classic (non-Soroban) transactions and are no longer used by `POST /api/lending/submit`.
 
 All amounts in stroops (1 XLM = 10,000,000 stroops)
+
+### Lending contract ABI fixture
+
+Transaction building maps each operation to its contract entrypoint via `LENDING_METHODS` in `src/services/stellar.service.ts`:
+
+| Operation | Single asset (`userAddress`) | Multi asset (`userAddress` + `assetAddress`) |
+|-----------|------------------------------|----------------------------------------------|
+| deposit   | `deposit(user, amount)`      | `deposit_collateral_asset(user, asset, amount)` |
+| borrow    | `borrow(user, amount)`       | `borrow_asset(user, asset, amount)` |
+| repay     | `repay(user, amount)`        | `repay_asset(user, asset, amount)` |
+| withdraw  | `withdraw(user, amount)`     | `withdraw_asset(user, asset, amount)` |
+
+`src/__tests__/fixtures/lending-spec.json` is an array of base64 XDR `ScSpecEntry` values generated from the lending contract's `ContractSpec`. The conformance test (`src/__tests__/contractAbi.test.ts`) fails if any mapped method name or argument count drifts from the contract.
+
+Regenerate the fixture from the built WASM (recommended, works offline):
+
+```bash
+cd api
+cargo build --manifest-path ../stellar-lend/contracts/lending/Cargo.toml --target wasm32v1-none --release
+node scripts/generate-lending-spec.js
+```
+
+(`scripts/generate-lending-spec.js` extracts `contractspecv0` from the WASM. It skips the contract's large `LendingError` enum entries because `@stellar/stellar-sdk` 14 caps `ScSpecUdtErrorEnumV0` at 50 cases; function entries are unaffected.)
+
+Alternatively, with the Stellar CLI installed, point it at the built WASM or a deployed contract:
+
+```bash
+stellar contract info interface --wasm ../stellar-lend/target/wasm32v1-none/release/stellarlend_lending.wasm --output json > src/__tests__/fixtures/lending-spec.json
+```
 
 ## Request Validation
 

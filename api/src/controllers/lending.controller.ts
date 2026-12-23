@@ -316,8 +316,8 @@ export const submit = async (req: AuthRequest, res: Response, next: NextFunction
     const result = await stellarService.submitSignedTransaction(signedXdr, tokenAddress);
 
     if (result.success && result.transactionHash) {
-      const monitorResult = await stellarService.monitorTransaction(result.transactionHash);
-      return res.status(200).json(monitorResult);
+      const confirmed = await stellarService.waitForTransaction(result.transactionHash);
+      return res.status(200).json(confirmed);
     }
 
     return res.status(400).json({

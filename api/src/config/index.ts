@@ -149,6 +149,18 @@ function validateConfig(cfg: typeof config): void {
     throw new Error('Config: NETWORK_PASSPHRASE must not be empty');
   }
 
+  if (cfg.stellar.transactionTimeoutMs < 1) {
+    throw new Error(
+      `Config: SOROBAN_TX_TIMEOUT_MS must be a positive number, got ${cfg.stellar.transactionTimeoutMs}`
+    );
+  }
+
+  if (cfg.stellar.transactionPollIntervalMs < 1) {
+    throw new Error(
+      `Config: SOROBAN_TX_POLL_INTERVAL_MS must be a positive number, got ${cfg.stellar.transactionPollIntervalMs}`
+    );
+  }
+
   // --- auth ---
   if (cfg.auth.jwtSecret.trim() === '') {
     throw new Error('Config: JWT_SECRET must not be empty');
@@ -288,6 +300,8 @@ export const config = {
     sorobanRpcUrl: stringEnv('SOROBAN_RPC_URL', 'https://soroban-testnet.stellar.org'),
     networkPassphrase: stringEnv('NETWORK_PASSPHRASE', 'Test SDF Network ; September 2015'),
     contractId: stringEnv('CONTRACT_ID', ''),
+    transactionTimeoutMs: parseIntEnv('SOROBAN_TX_TIMEOUT_MS', 30000),
+    transactionPollIntervalMs: parseIntEnv('SOROBAN_TX_POLL_INTERVAL_MS', 1000),
   },
   auth: {
     jwtSecret: stringEnv('JWT_SECRET', 'default-secret-change-me'),
