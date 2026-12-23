@@ -12,6 +12,7 @@ These test modules are declared in `lib.rs` and passing:
 - `approval_binding_test.rs` - Approval binding and nonce tests
 - `signer_shrink_guard_test.rs` - Quorum bricking prevention
 - `replay_protection_test.rs` - Replay attack prevention
+- `upgrade_e2e_test.rs` - End-to-end proposal lifecycle for all `ProposalAction` variants (timelock, nonce consumption, payload-hash binding, scoped signer auth)
 
 ## ✅ Newly Wired (Needs Minor Updates)
 
@@ -25,11 +26,6 @@ These modules are now declared in `lib.rs` but may need minor API updates:
   - Uses `initialize(&admin, &threshold)` (current: `initialize(&signers, &threshold)`)
   - Uses `set_signers()` method (signers now set in initialize)
 - Fix: Update to current API patterns from `execution_router_test.rs`
-
-### `upgrade_e2e_test.rs` - Status: **Needs API Update**
-- Tests: Full proposal lifecycle (create → approve → execute)
-- Issues: Same as `quorum_edge_test.rs`
-- Fix: Update initialization pattern and error variants
 
 ### `invoke_contract_with_args_test.rs` - Status: **Nearly Complete**
 - Tests: InvokeContract with typed arguments
@@ -71,7 +67,6 @@ These modules are now declared in `lib.rs` but may need minor API updates:
 
 1. **Quick Wins** (Priority: High)
    - Update `quorum_edge_test.rs` API calls
-   - Update `upgrade_e2e_test.rs` API calls
    - Verify `invoke_contract_with_args_test.rs` compiles
 
 2. **Medium Effort** (Priority: Medium)
