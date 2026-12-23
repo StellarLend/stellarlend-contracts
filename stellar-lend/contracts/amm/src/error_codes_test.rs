@@ -28,6 +28,9 @@ fn test_error_codes_stability() {
     assert_eq!(AmmPoolError::TwapObservationNotFound as u32, 23);
     assert_eq!(AmmPoolError::AlreadyInitialized as u32, 24);
     assert_eq!(AmmPoolError::IdenticalTokens as u32, 25);
+    assert_eq!(AmmPoolError::NoPendingAdmin as u32, 26);
+    assert_eq!(AmmPoolError::AdminProposalExpired as u32, 27);
+    assert_eq!(AmmPoolError::InvalidAdminProposal as u32, 28);
 }
 
 #[test]

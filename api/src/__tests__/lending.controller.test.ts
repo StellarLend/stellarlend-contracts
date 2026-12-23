@@ -33,6 +33,8 @@ jest.mock('../services/stellar.service', () => ({
     submitTransaction: jest.fn(),
     submitSignedTransaction: jest.fn(),
     monitorTransaction: jest.fn(),
+    sendSorobanTransaction: jest.fn(),
+    waitForTransaction: jest.fn(),
     healthCheck: jest.fn(),
     pingContract: jest.fn(),
   })),
@@ -51,6 +53,8 @@ type MockSvc = {
   submitTransaction: jest.Mock;
   submitSignedTransaction: jest.Mock;
   monitorTransaction: jest.Mock;
+  sendSorobanTransaction: jest.Mock;
+  waitForTransaction: jest.Mock;
   healthCheck: jest.Mock;
   pingContract: jest.Mock;
 };
@@ -855,13 +859,14 @@ describe('POST /api/lending/submit', () => {
     appSvc().submitSignedTransaction.mockResolvedValue({
       success: true,
       transactionHash: 'hash_submit_1',
-      status: 'success',
+      status: 'pending',
     });
-    appSvc().monitorTransaction.mockResolvedValue({
+    appSvc().waitForTransaction.mockResolvedValue({
       success: true,
       transactionHash: 'hash_submit_1',
       status: 'success',
       ledger: 2000,
+      returnValue: 42n,
     });
 
     const res = await authPost('/api/lending/submit').send({ xdr: 'signed_tx_xdr' });
@@ -869,7 +874,10 @@ describe('POST /api/lending/submit', () => {
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
     expect(res.body.transactionHash).toBe('hash_submit_1');
+    expect(res.body.returnValue).toBe('42');
     expect(appSvc().submitSignedTransaction).toHaveBeenCalledWith('signed_tx_xdr', VALID_ADDRESS);
+    expect(appSvc().waitForTransaction).toHaveBeenCalledWith('hash_submit_1');
+    expect(appSvc().monitorTransaction).not.toHaveBeenCalled();
   });
 
   it('returns 401 when Authorization token is missing', async () => {
@@ -897,12 +905,33 @@ describe('POST /api/lending/submit', () => {
     appSvc().submitSignedTransaction.mockResolvedValue({
       success: false,
       status: 'failed',
-      error: 'tx_bad_seq',
+      error: 'txBadSeq',
     });
 
     const res = await authPost('/api/lending/submit').send({ xdr: 'signed_tx_xdr' });
     expect(res.status).toBe(400);
     expect(res.body.success).toBe(false);
+    expect(res.body.error).toBe('txBadSeq');
+    expect(appSvc().waitForTransaction).not.toHaveBeenCalled();
+  });
+
+  it('returns pending result with 200 when polling times out', async () => {
+    appSvc().submitSignedTransaction.mockResolvedValue({
+      success: true,
+      transactionHash: 'hash_pending',
+      status: 'pending',
+    });
+    appSvc().waitForTransaction.mockResolvedValue({
+      success: false,
+      transactionHash: 'hash_pending',
+      status: 'pending',
+      message: 'Transaction confirmation timeout',
+    });
+
+    const res = await authPost('/api/lending/submit').send({ xdr: 'signed_tx_xdr' });
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('pending');
+    expect(res.body.transactionHash).toBe('hash_pending');
   });
 });
 

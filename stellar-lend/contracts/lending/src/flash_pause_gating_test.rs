@@ -1,4 +1,4 @@
-use crate::{LendingContract, LendingContractClient, PauseType};
+use crate::{LendingContract, LendingContractClient, LendingError, PauseType};
 use soroban_sdk::{
     contract, contractimpl,
     testutils::{Address as _, Ledger},
@@ -77,7 +77,6 @@ fn repay_flash_loan_rejected_when_granular_flash_pause_active() {
 }
 
 #[test]
-#[should_panic(expected = "OperationDisabledDuringShutdown")]
 fn flash_loan_rejected_during_emergency_shutdown() {
     let (env, client, _admin, initiator, receiver) = setup();
     client.set_emergency_state(
@@ -86,11 +85,13 @@ fn flash_loan_rejected_during_emergency_shutdown() {
     );
 
     let asset = Address::generate(&env);
-    client.flash_loan(&initiator, &receiver, &asset, &10, &Bytes::new(&env));
+    assert_eq!(
+        client.try_flash_loan(&initiator, &receiver, &asset, &10, &Bytes::new(&env)),
+        Err(Ok(LendingError::OperationDisabledDuringShutdown))
+    );
 }
 
 #[test]
-#[should_panic(expected = "OperationDisabledDuringShutdown")]
 fn repay_flash_loan_rejected_during_emergency_shutdown() {
     let (env, client, _admin, payer, _receiver) = {
         let (env, client, admin, user, receiver) = setup();
@@ -103,7 +104,10 @@ fn repay_flash_loan_rejected_during_emergency_shutdown() {
     );
 
     let asset = Address::generate(&env);
-    client.repay_flash_loan(&payer, &asset, &1);
+    assert_eq!(
+        client.try_repay_flash_loan(&payer, &asset, &1),
+        Err(Ok(LendingError::OperationDisabledDuringShutdown))
+    );
 }
 
 #[test]
