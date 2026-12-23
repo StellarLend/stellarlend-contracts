@@ -39,7 +39,7 @@ pub fn get_guardian(env: Env) -> Option<BytesN<32>>;
   `require_admin`). A non-admin caller or an unset admin returns
   `BridgeError::NotAdmin`. On success it emits a `grd_set` event carrying
   the new guardian key so monitors can alert on rotation.
-  Operational guidance: call `set_admin` before `set_guardian`.
+  Operational guidance: initialize the bridge with the admin via `initialize` before calling `set_guardian`.
 
 ### Guardian Payload & Nonce Domain Separation
 

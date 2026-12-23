@@ -29,7 +29,6 @@ import type { ContractUpdaterAdapter, LatestUpdate, UpdateSubmission } from './c
 
 export const DEFAULT_TX_POLL_TIMEOUT_MS = 60_000;
 export const DEFAULT_POLL_INTERVAL_MS = 1_000;
-const MAX_ASSET_SYMBOL_BYTES = 12;
 const STELLAR_SECRET_REGEX = /S[A-Z2-7]{55}/g;
 const ORACLE_PAYLOAD_PREFIX = Buffer.from('StellarLendOracle:v2', 'utf8');
 
@@ -208,19 +207,25 @@ export class SorobanAdapter implements ContractUpdaterAdapter {
       throw new SorobanAdapterError('INVALID_ASSET', 'Asset must be a non-empty string');
     }
 
-    const mapped = this.assetAddresses[asset] ?? asset;
-    if (StrKey.isValidContract(mapped) || StrKey.isValidEd25519PublicKey(mapped)) {
-      return new Address(mapped).toScVal();
+    if (StrKey.isValidContract(asset) || StrKey.isValidEd25519PublicKey(asset)) {
+      return new Address(asset).toScVal();
     }
 
-    if (new TextEncoder().encode(mapped).length > MAX_ASSET_SYMBOL_BYTES) {
+    const mapped = this.assetAddresses[asset];
+    if (mapped === undefined) {
       throw new SorobanAdapterError(
         'INVALID_ASSET',
-        `Invalid asset identifier: exceeds ${MAX_ASSET_SYMBOL_BYTES} bytes and is not a valid Stellar address`,
+        `Unmapped asset symbol '${asset}': configure ASSET_ADDRESSES or ASSET_ADDRESS_${asset}`,
+      );
+    }
+    if (!StrKey.isValidContract(mapped) && !StrKey.isValidEd25519PublicKey(mapped)) {
+      throw new SorobanAdapterError(
+        'INVALID_ASSET',
+        `Invalid contract address configured for asset '${asset}'`,
       );
     }
 
-    return xdr.ScVal.scvSymbol(mapped);
+    return new Address(mapped).toScVal();
   }
 
   private signPricePayload(assetScVal: xdr.ScVal, price: bigint, timestamp: bigint): Buffer {

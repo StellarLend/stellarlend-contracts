@@ -374,7 +374,11 @@ pub(crate) fn remove_from_user_debt_list(env: &Env, user: &Address, asset: &Addr
 /// Return the ordered list of collateral asset addresses for `user`.
 ///
 /// Issues **1 persistent-storage read** per call.
-fn get_user_collateral_assets(env: &Env, user: &Address) -> Vec<Address> {
+///
+/// Assets whose collateral balance is withdrawn to zero are removed from the
+/// list by `withdraw_asset_internal`, so the list contains only assets with a
+/// non-zero collateral balance.
+pub(crate) fn get_user_collateral_assets(env: &Env, user: &Address) -> Vec<Address> {
     let key = DataKey::UserCollateralAssets(user.clone());
     env.storage()
         .persistent()
@@ -385,7 +389,11 @@ fn get_user_collateral_assets(env: &Env, user: &Address) -> Vec<Address> {
 /// Return the ordered list of debt asset addresses for `user`.
 ///
 /// Issues **1 persistent-storage read** per call.
-fn get_user_debt_assets(env: &Env, user: &Address) -> Vec<Address> {
+///
+/// Assets whose debt principal is fully repaid to zero are removed from the
+/// list by `repay_asset_internal` (and failed borrows roll back their list
+/// insertion), so the list contains only assets with a non-zero debt position.
+pub(crate) fn get_user_debt_assets(env: &Env, user: &Address) -> Vec<Address> {
     let key = DataKey::UserDebtAssets(user.clone());
     env.storage()
         .persistent()
@@ -733,7 +741,7 @@ pub fn deposit_collateral_asset_internal(
     amount: i128,
 ) -> Result<i128, LendingError> {
     check_pause_status(env, ProtocolAction::Deposit);
-    check_emergency_status(env, ProtocolAction::Deposit);
+    check_emergency_status(env, ProtocolAction::Deposit)?;
 
     if amount <= 0 {
         return Err(LendingError::InvalidAmount);
@@ -796,7 +804,7 @@ pub fn withdraw_asset_internal(
     amount: i128,
 ) -> Result<i128, LendingError> {
     check_pause_status(env, ProtocolAction::Withdraw);
-    check_emergency_status(env, ProtocolAction::Withdraw);
+    check_emergency_status(env, ProtocolAction::Withdraw)?;
 
     if amount <= 0 {
         return Err(LendingError::InvalidAmount);
@@ -923,7 +931,7 @@ pub fn borrow_asset_internal(
     amount: i128,
 ) -> Result<i128, LendingError> {
     check_pause_status(env, ProtocolAction::Borrow);
-    check_emergency_status(env, ProtocolAction::Borrow);
+    check_emergency_status(env, ProtocolAction::Borrow)?;
 
     if amount <= 0 {
         return Err(LendingError::InvalidAmount);
@@ -1122,7 +1130,7 @@ pub fn repay_asset_internal(
     amount: i128,
 ) -> Result<i128, LendingError> {
     check_pause_status(env, ProtocolAction::Repay);
-    check_emergency_status(env, ProtocolAction::Repay);
+    check_emergency_status(env, ProtocolAction::Repay)?;
 
     if amount <= 0 {
         return Err(LendingError::InvalidAmount);
