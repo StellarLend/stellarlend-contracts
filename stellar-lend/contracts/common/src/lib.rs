@@ -168,6 +168,11 @@ pub enum LendingError {
     InsufficientRepayment = 2016,
     /// A flash loan is already active; reentrant calls are forbidden.
     FlashLoanReentrancy = 2017,
+    /// All operations are disabled while the protocol is in Shutdown state.
+    OperationDisabledDuringShutdown = 2021,
+    /// The requested action is not permitted while the protocol is in Recovery state;
+    /// only repay, withdraw, and liquidate are allowed.
+    ActionBlockedInRecovery = 2022,
 }
 
 /// Multiply `value` by `rate_bps` and divide by [`BPS_DENOM`].
@@ -465,6 +470,8 @@ mod tests {
         assert_eq!(LendingError::SupplyCapExceeded as u32, 2018);
         assert_eq!(LendingError::LtvExceeded as u32, 2019);
         assert_eq!(LendingError::LiquidationGracePeriodActive as u32, 2020);
+        assert_eq!(LendingError::OperationDisabledDuringShutdown as u32, 2021);
+        assert_eq!(LendingError::ActionBlockedInRecovery as u32, 2022);
         assert_eq!(LendingError::AssetNotConfigured as u32, 3001);
         assert_eq!(LendingError::PriceFeedNotFound as u32, 3002);
         assert_eq!(LendingError::HealthFactorTooLow as u32, 3003);
