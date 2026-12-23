@@ -3,6 +3,7 @@
 #![allow(clippy::duplicated_attributes)]
 
 mod audit_log;
+mod borrower_index;
 #[cfg(test)]
 pub mod authorization;
 mod cross_asset;
@@ -389,6 +390,12 @@ pub enum DataKey {
     BorrowerCount,
     /// Number of allocated borrower pages (instance).
     BorrowerPageCount,
+    /// Cursor for bounded position migration batches.
+    BorrowerMigrationPage,
+    /// Cursor for bounded reserve-factor checkpoint batches.
+    BorrowerCheckpointPage,
+    /// O(1) persistent membership marker for the borrower index.
+    IsBorrower(Address),
     /// Set once legacy `BorrowerList` has been migrated into pages.
     BorrowerListMigrated,
     /// Per-asset total outstanding debt (cross-asset tracking).
@@ -2660,11 +2667,8 @@ impl LendingContract {
 
             #[cfg(test)]
             {
-                if let Some(borrowers) = env
-                    .storage()
-                    .instance()
-                    .get::<DataKey, soroban_sdk::Vec<Address>>(&DataKey::BorrowerList)
-                {
+                let borrowers = borrower_index::all_borrowers(&env);
+                if !borrowers.is_empty() {
                     let mut sum_debt: i128 = 0;
                     for i in 0..borrowers.len() {
                         let u = borrowers.get(i).unwrap();
@@ -3324,16 +3328,13 @@ impl LendingContract {
         let current_index = touch_borrow_index(&env, now, rate);
 
         // Step 2: Load the borrower list (empty if no borrows have ever occurred).
-        let borrowers: soroban_sdk::Vec<Address> = env
-            .storage()
-            .instance()
-            .get(&DataKey::BorrowerList)
-            .unwrap_or_else(|| soroban_sdk::vec![&env]);
+        let page_number = env.storage().instance().get(&DataKey::BorrowerMigrationPage).unwrap_or(0u32);
+        let page = borrower_index::read_page(&env, page_number);
 
         // Step 3: Migrate every position whose snapshot is still 0.
         let mut migrated: u32 = 0;
-        for i in 0..borrowers.len() {
-            let user = borrowers.get(i).unwrap();
+        for i in 0..page.len() {
+            let user = page.get(i).unwrap();
             let key = DataKey::Debt(user.clone());
             if let Some(mut position) = env
                 .storage()
@@ -3356,7 +3357,33 @@ impl LendingContract {
             soroban_sdk::String::from_str(&env, "global-borrow-index migration"),
         );
 
+        let page_count = borrower_index::page_count(&env);
+        if page_count > 0 {
+            env.storage().instance().set(&DataKey::BorrowerMigrationPage, &((page_number + 1) % page_count));
+        }
+
         Ok(migrated)
+    }
+
+    /// Move the legacy instance borrower list into the bounded persistent index.
+    /// This operation is admin-only and idempotent.
+    pub fn migrate_borrower_list(env: Env) -> Result<u32, LendingError> {
+        require_initialized(&env)?;
+        let admin: Address = env.storage().instance().get(&DataKey::Admin).ok_or(LendingError::NotInitialized)?;
+        admin.require_auth();
+        if env.storage().instance().get::<_, bool>(&DataKey::BorrowerListMigrated).unwrap_or(false) { return Ok(0); }
+        let legacy: soroban_sdk::Vec<Address> = env.storage().instance().get(&DataKey::BorrowerList).unwrap_or_else(|| soroban_sdk::vec![&env]);
+        let mut moved = 0u32;
+        for i in 0..legacy.len() {
+            let user = legacy.get(i).unwrap();
+            let existed = env.storage().persistent().has(&DataKey::IsBorrower(user.clone()));
+            borrower_index::register(&env, &user);
+            if !existed { moved += 1; }
+        }
+        env.storage().instance().remove(&DataKey::BorrowerList);
+        env.storage().instance().set(&DataKey::BorrowerListMigrated, &true);
+        ttl::extend_instance_ttl(&env);
+        Ok(moved)
     }
 
     // Set the protocol-level debt ceiling (admin-only).
@@ -5016,11 +5043,9 @@ fn checkpoint_reserve_factor(env: &Env) -> Result<(), LendingError> {
     let rate = cached_borrow_rate(env);
     touch_borrow_index(env, now, rate);
 
-    let borrowers: Vec<Address> = env
-        .storage()
-        .instance()
-        .get(&DataKey::BorrowerList)
-        .unwrap_or_else(|| soroban_sdk::vec![env]);
+    let page = env.storage().instance().get(&DataKey::BorrowerCheckpointPage).unwrap_or(0u32);
+    let page_count = borrower_index::page_count(env);
+    let borrowers: Vec<Address> = borrower_index::read_page(env, page);
     let mut accrued_total = 0i128;
 
     for i in 0..borrowers.len() {
@@ -5057,6 +5082,9 @@ fn checkpoint_reserve_factor(env: &Env) -> Result<(), LendingError> {
             .persistent()
             .set(&DataKey::TotalDebt, &new_total_debt);
         crate::ttl::bump_global(env, &DataKey::TotalDebt);
+    }
+    if page_count > 0 {
+        env.storage().instance().set(&DataKey::BorrowerCheckpointPage, &((page + 1) % page_count));
     }
     Ok(())
 }
@@ -5253,30 +5281,13 @@ fn extend_debt_ttl(env: &Env, user: &Address) {
 // over all debt records. Also used by the reserve-factor checkpoint, so it
 // must run in production borrow paths.
 fn register_borrower(env: &Env, user: &Address) {
-    let mut list: soroban_sdk::Vec<Address> = env
-        .storage()
-        .instance()
-        .get(&DataKey::BorrowerList)
-        .unwrap_or_else(|| soroban_sdk::vec![env]);
-
-    // Linear scan is acceptable: the list is bounded by the number of unique
-    // borrowers and is read/written only on borrow (not every tx).
-    for i in 0..list.len() {
-        if list.get(i).unwrap() == *user {
-            return; // already registered
-        }
-    }
-    list.push_back(user.clone());
-    env.storage().instance().set(&DataKey::BorrowerList, &list);
+    borrower_index::register(env, user);
 }
 
 /// Test helper: the registered borrower list (see [`register_borrower`]).
 #[cfg(test)]
 pub(crate) fn get_borrowers(env: &Env) -> soroban_sdk::Vec<Address> {
-    env.storage()
-        .instance()
-        .get(&DataKey::BorrowerList)
-        .unwrap_or_else(|| soroban_sdk::vec![env])
+    borrower_index::all_borrowers(env)
 }
 
 fn pause_is_active(env: &Env, operation: PauseType) -> bool {
