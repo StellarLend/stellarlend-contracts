@@ -42,6 +42,7 @@ lerna-debug.log*
 .soroban/
 
 test_snapshots/
+!stellar-lend/contracts/bridge/test_snapshots/
 .opencode
 stellar-lend/contracts/lending/target_check/
 
