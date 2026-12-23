@@ -21,6 +21,17 @@ based on the contract address being indexed.
 
 ---
 
+## Current Lending Schema
+
+The lending contract currently sets `EVENT_SCHEMA_VERSION` to **2** in
+`stellar-lend/contracts/lending/src/events.rs`. This version is specific to
+the lending contract; other contracts use their own schema versions.
+
+| Version | Lending schema change |
+|---|---|
+| 1 | Initial lending event schema. |
+| 2 | Removed payload timestamps from core deposit, withdraw, borrow, repay, and flash-loan events; promoted key addresses to indexed topics; added versioned cross-asset operation events. |
+
 ## Versioned Events
 
 | Struct                           | Since version | Topics                                  | Notes                                                                                                                                           |
