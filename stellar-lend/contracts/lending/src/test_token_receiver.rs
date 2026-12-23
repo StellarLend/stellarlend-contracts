@@ -56,7 +56,6 @@ fn set_deposit_cap(env: &Env, contract_id: &Address, cap: i128) {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with HostError Error(Auth, ExistingValue)"]
 fn receive_deposit_transfers_tokens_and_updates_accounting() {
     let (env, client, asset, user, token) = setup();
     let action = payload(&env, symbol_short!("deposit"));
@@ -130,21 +129,30 @@ fn sender_and_asset_guards_reject_before_token_pull() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
 fn failed_deposit_rolls_back_token_pull_and_can_be_retried() {
     let (env, client, asset, user, token) = setup();
     let action = payload(&env, symbol_short!("deposit"));
+    // Set the cap below the requested amount so deposit_internal returns
+    // DepositCapExceeded. The token pull (transfer_from) runs before the cap
+    // check, but because try_receive invokes the contract in a transaction
+    // that the host rolls back on error, all state — token balances, allowance,
+    // TotalDeposits — reverts to its pre-call values.
     set_deposit_cap(&env, &client.address, 100);
 
-    assert!(matches!(
-        client.try_receive(&asset, &user, &250, &action),
-        Err(Ok(LendingError::DepositCapExceeded))
-    ));
+    assert!(
+        matches!(
+            client.try_receive(&asset, &user, &250, &action),
+            Err(Ok(LendingError::DepositCapExceeded))
+        ),
+        "expected DepositCapExceeded from try_receive"
+    );
+    // Everything must be unchanged: the host rolled back the token pull.
     assert_eq!(token.balance(&user), 1_000);
     assert_eq!(token.balance(&client.address), 0);
     assert_eq!(token.allowance(&user, &client.address), 1_000);
     assert_eq!(total_deposits(&env, &client.address), 0);
 
+    // Raise the cap and retry: this time it must succeed and settle.
     set_deposit_cap(&env, &client.address, 250);
     client.receive(&asset, &user, &250, &action);
     assert_eq!(token.balance(&user), 750);
