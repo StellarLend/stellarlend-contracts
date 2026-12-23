@@ -1,5 +1,8 @@
 use super::*;
-use soroban_sdk::{testutils::{Address as _, MockAuth, MockAuthInvoke}, Address, Env, IntoVal, Vec};
+use soroban_sdk::{
+    testutils::{Address as _, MockAuth, MockAuthInvoke},
+    Address, Env, IntoVal, Vec,
+};
 
 fn setup() -> (Env, Address, Vec<Address>) {
     let env = Env::default();
@@ -13,7 +16,12 @@ fn setup() -> (Env, Address, Vec<Address>) {
     (env, contract_id, signers)
 }
 
-fn create(client: &MultisigContractClient, env: &Env, signer: &Address, action: ProposalAction) -> u64 {
+fn create(
+    client: &MultisigContractClient,
+    env: &Env,
+    signer: &Address,
+    action: ProposalAction,
+) -> u64 {
     let hash = MultisigContract::action_hash(env, &action).to_bytes();
     client.create_proposal(signer, &action, &hash, &100)
 }
@@ -49,7 +57,10 @@ fn hashes_differ_for_different_invoke_args() {
     b.push_back(2u32.into_val(&env));
     let action_a = ProposalAction::InvokeContract(contract.clone(), Symbol::new(&env, "run"), a);
     let action_b = ProposalAction::InvokeContract(contract, Symbol::new(&env, "run"), b);
-    assert_ne!(MultisigContract::action_hash(&env, &action_a), MultisigContract::action_hash(&env, &action_b));
+    assert_ne!(
+        MultisigContract::action_hash(&env, &action_a),
+        MultisigContract::action_hash(&env, &action_b)
+    );
 }
 
 #[test]
@@ -109,9 +120,14 @@ fn legacy_migration_stamps_action_hash() {
     let id = create(&client, &env, &signer, ProposalAction::SetThreshold(2));
     let proposal = client.get_proposal(&id);
     env.as_contract(&contract_id, || {
-        env.storage().persistent().remove(&MultisigDataKey::ActionHash(id));
+        env.storage()
+            .persistent()
+            .remove(&MultisigDataKey::ActionHash(id));
     });
     assert_eq!(client.get_action_hash(&id), None);
     client.migrate_proposal_security(&signer, &id);
-    assert_eq!(client.get_action_hash(&id), Some(MultisigContract::action_hash(&env, &proposal.action)));
+    assert_eq!(
+        client.get_action_hash(&id),
+        Some(MultisigContract::action_hash(&env, &proposal.action))
+    );
 }

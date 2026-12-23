@@ -1,8 +1,11 @@
 use proptest::prelude::*;
-use soroban_sdk::{testutils::{Address as _, Events as _}, Address, Env};
+use soroban_sdk::{
+    testutils::{Address as _, Events as _},
+    Address, Env,
+};
 use stellarlend_lending::{
-    LendingContract, LendingContractClient, LendingError,
-    DEFAULT_MAX_LTV_BPS, LIQUIDATION_THRESHOLD_BPS, MAX_LIQUIDATION_THRESHOLD_BPS, MAX_LTV_BPS,
+    LendingContract, LendingContractClient, LendingError, DEFAULT_MAX_LTV_BPS,
+    LIQUIDATION_THRESHOLD_BPS, MAX_LIQUIDATION_THRESHOLD_BPS, MAX_LTV_BPS,
     MIN_LIQUIDATION_THRESHOLD_BPS,
 };
 

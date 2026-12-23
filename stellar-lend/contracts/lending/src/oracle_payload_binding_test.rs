@@ -8,8 +8,7 @@
 
 use super::*;
 
-use ed25519_dalek::{Keypair, Signer};
-use rand::rngs::OsRng;
+use ed25519_dalek::{Signer, SigningKey};
 use soroban_sdk::{
     testutils::{Address as _, Ledger},
     Address, BytesN, Env,
@@ -17,7 +16,7 @@ use soroban_sdk::{
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-fn setup() -> (Env, LendingContractClient<'static>, Keypair) {
+fn setup() -> (Env, LendingContractClient<'static>, SigningKey) {
     let env = Env::default();
     env.mock_all_auths();
     let id = env.register(LendingContract, ());
@@ -25,9 +24,8 @@ fn setup() -> (Env, LendingContractClient<'static>, Keypair) {
     let admin = Address::generate(&env);
     client.initialize(&admin);
 
-    let mut csprng = OsRng;
-    let keypair = Keypair::generate(&mut csprng);
-    let pubkey = BytesN::from_array(&env, &keypair.public.to_bytes());
+    let keypair = SigningKey::from_bytes(&[7u8; 32]);
+    let pubkey = BytesN::from_array(&env, &keypair.verifying_key().to_bytes());
     client.set_oracle_pubkey(&pubkey);
 
     // Ledger timestamp must make `now` within [timestamp, timestamp + MAX_AGE]
@@ -40,7 +38,7 @@ fn setup() -> (Env, LendingContractClient<'static>, Keypair) {
 fn sign(
     env: &Env,
     client: &LendingContractClient<'static>,
-    keypair: &Keypair,
+    keypair: &SigningKey,
     asset: &Address,
     price: i128,
     timestamp: u64,
@@ -64,7 +62,13 @@ fn test_valid_signature_accepted() {
     let timestamp = 999_999_u64;
 
     let sig = sign(&env, &client, &keypair, &asset, price, timestamp);
-    client.set_price(&asset, &price, &timestamp, &sig);
+    client.set_price(
+        &client.get_admin().unwrap(),
+        &asset,
+        &price,
+        &timestamp,
+        &sig,
+    );
     assert!(!client.oracle_payload(&asset, &price, &timestamp).is_empty());
 
     let record = client.get_price_record(&asset).unwrap();
@@ -87,7 +91,13 @@ fn test_different_asset_rejected() {
 
     // Sign for asset_a, try to use against asset_b.
     let sig = sign(&env, &client, &keypair, &asset_a, price, timestamp);
-    client.set_price(&asset_b, &price, &timestamp, &sig);
+    client.set_price(
+        &client.get_admin().unwrap(),
+        &asset_b,
+        &price,
+        &timestamp,
+        &sig,
+    );
 }
 
 /// A signature over `(asset, price_A, timestamp)` must be rejected for
@@ -101,7 +111,13 @@ fn test_different_price_rejected() {
 
     let sig = sign(&env, &client, &keypair, &asset, 1_000_i128, timestamp);
     // Submit with a different price.
-    client.set_price(&asset, &2_000_i128, &timestamp, &sig);
+    client.set_price(
+        &client.get_admin().unwrap(),
+        &asset,
+        &2_000_i128,
+        &timestamp,
+        &sig,
+    );
 }
 
 /// A signature over `(asset, price, timestamp_A)` must be rejected for
@@ -116,7 +132,13 @@ fn test_different_timestamp_rejected() {
     let sig = sign(&env, &client, &keypair, &asset, price, 999_990_u64);
     // Submit with a different (but still valid) timestamp.
     env.ledger().set_timestamp(1_000_001);
-    client.set_price(&asset, &price, &999_991_u64, &sig);
+    client.set_price(
+        &client.get_admin().unwrap(),
+        &asset,
+        &price,
+        &999_991_u64,
+        &sig,
+    );
 }
 
 /// Ambiguous-framing splice attempt: craft `asset_xdr` that, under the old
@@ -146,5 +168,11 @@ fn test_splice_forgery_rejected() {
     // Sign for (asset_a, price_a).
     let sig = sign(&env, &client, &keypair, &asset_a, price_a, timestamp);
     // Attempt replay against a different (asset_b, price_b) — must panic.
-    client.set_price(&asset_b, &price_b, &timestamp, &sig);
+    client.set_price(
+        &client.get_admin().unwrap(),
+        &asset_b,
+        &price_b,
+        &timestamp,
+        &sig,
+    );
 }

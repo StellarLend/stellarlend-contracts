@@ -5,7 +5,6 @@ use super::*;
 use ed25519_dalek::{Signer, SigningKey};
 use soroban_sdk::{testutils::Address as _, Bytes, BytesN, Env, Vec};
 
-
 #[test]
 fn validator_pause_test_compile_smoke() {}
 fn sign_payload(signing_key: &SigningKey, payload_bytes: &BytesN<32>) -> BytesN<64> {
@@ -137,7 +136,10 @@ fn test_set_guardian_non_admin_rejected() {
     let client = BridgeClient::new(&env, &contract_id);
 
     let validators = make_validators(&env);
-    client.initialize(&validators, &Bytes::from_slice(&env, b"bridge_non_admin_test"));
+    client.initialize(
+        &validators,
+        &Bytes::from_slice(&env, b"bridge_non_admin_test"),
+    );
 
     let admin = Address::generate(&env);
     client.set_admin(&admin);
@@ -149,6 +151,7 @@ fn test_set_guardian_non_admin_rejected() {
     // Expect Err(Ok(NotAdmin))
     assert!(
         matches!(result, Err(Ok(BridgeError::NotAdmin))),
-        "expected NotAdmin, got {:?}", result
+        "expected NotAdmin, got {:?}",
+        result
     );
 }

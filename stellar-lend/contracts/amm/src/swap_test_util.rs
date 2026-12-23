@@ -3,11 +3,11 @@
 //! Swaps now move real tokens, so tests need Stellar Asset Contract tokens,
 //! a funded trader, and a pool whose token balances back its reserves.
 
+use crate::AmmContractClient;
 use soroban_sdk::testutils::Address as _;
 use soroban_sdk::token::Client as TokenClient;
 use soroban_sdk::token::StellarAssetClient;
 use soroban_sdk::{Address, Env};
-use crate::AmmContractClient;
 
 /// Balance minted to every test trader, per token.
 pub const TRADER_FUNDS: i128 = 1_000_000_000_000_000_000;
@@ -62,8 +62,18 @@ pub fn assert_pool_invariants(
     let bal_a = TokenClient::new(env, token_a).balance(pool);
     let bal_b = TokenClient::new(env, token_b).balance(pool);
 
-    assert!(bal_a >= ra, "Solvency violated for Token A: balance {} < reserve {}", bal_a, ra);
-    assert!(bal_b >= rb, "Solvency violated for Token B: balance {} < reserve {}", bal_b, rb);
+    assert!(
+        bal_a >= ra,
+        "Solvency violated for Token A: balance {} < reserve {}",
+        bal_a,
+        ra
+    );
+    assert!(
+        bal_b >= rb,
+        "Solvency violated for Token B: balance {} < reserve {}",
+        bal_b,
+        rb
+    );
 
     let total_supply = client.get_total_supply();
     let locked = client.get_locked_liquidity();

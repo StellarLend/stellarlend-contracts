@@ -47,7 +47,10 @@ fn raising_threshold_invalidates_cached_pass_until_new_approval() {
     approve(&client, &signers, raise_id, 2);
     let (target_id, target_hash) = propose(&env, &client, &signers.get(0).unwrap(), 1);
     approve(&client, &signers, target_id, 2);
-    assert_eq!(client.get_proposal(&target_id).status, ProposalStatus::Passed);
+    assert_eq!(
+        client.get_proposal(&target_id).status,
+        ProposalStatus::Passed
+    );
 
     client.execute_proposal(&signers.get(0).unwrap(), &raise_id, &raise_hash);
     assert_eq!(client.get_threshold(), 3);
@@ -72,11 +75,17 @@ fn lowering_threshold_makes_existing_active_proposal_executable() {
     approve(&client, &signers, lower_id, 3);
     let (target_id, target_hash) = propose(&env, &client, &signers.get(0).unwrap(), 1);
     approve(&client, &signers, target_id, 2);
-    assert_eq!(client.get_proposal(&target_id).status, ProposalStatus::Active);
+    assert_eq!(
+        client.get_proposal(&target_id).status,
+        ProposalStatus::Active
+    );
 
     client.execute_proposal(&signers.get(0).unwrap(), &lower_id, &lower_hash);
     assert_eq!(client.get_threshold(), 2);
-    assert_eq!(client.get_proposal(&target_id).status, ProposalStatus::Active);
+    assert_eq!(
+        client.get_proposal(&target_id).status,
+        ProposalStatus::Active
+    );
 
     client.execute_proposal(&signers.get(0).unwrap(), &target_id, &target_hash);
     assert_eq!(
@@ -109,7 +118,16 @@ fn batch_rechecks_quorum_after_threshold_is_raised_and_rolls_back() {
         Err(Ok(MultisigError::QuorumNotReached))
     );
     assert_eq!(client.get_threshold(), 2);
-    assert_eq!(client.get_proposal(&raise_id).status, ProposalStatus::Passed);
-    assert_eq!(client.get_proposal(&target_id).status, ProposalStatus::Passed);
-    assert_eq!(client.get_proposal(&third_id).status, ProposalStatus::Passed);
+    assert_eq!(
+        client.get_proposal(&raise_id).status,
+        ProposalStatus::Passed
+    );
+    assert_eq!(
+        client.get_proposal(&target_id).status,
+        ProposalStatus::Passed
+    );
+    assert_eq!(
+        client.get_proposal(&third_id).status,
+        ProposalStatus::Passed
+    );
 }

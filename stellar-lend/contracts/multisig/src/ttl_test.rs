@@ -78,7 +78,10 @@ fn keeper_refreshes_signers_proposal_and_consumed_nonce() {
                 .get_ttl(&MultisigDataKey::ConsumedNonce(nonce))
                 > remaining
         );
-        assert!(env.storage().persistent().has(&MultisigDataKey::ConsumedNonce(nonce)));
+        assert!(env
+            .storage()
+            .persistent()
+            .has(&MultisigDataKey::ConsumedNonce(nonce)));
     });
 }
 
@@ -108,7 +111,12 @@ fn execution_keeps_signers_proposal_and_consumed_nonce_alive() {
     client.execute_proposal(&signer_a, &id, &payload_hash);
 
     env.as_contract(&contract_id, || {
-        assert!(env.storage().persistent().get_ttl(&MultisigDataKey::Signers) > 0);
+        assert!(
+            env.storage()
+                .persistent()
+                .get_ttl(&MultisigDataKey::Signers)
+                > 0
+        );
         assert!(
             env.storage()
                 .persistent()

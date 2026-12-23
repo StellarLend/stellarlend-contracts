@@ -369,7 +369,14 @@ fn setup_unhealthy_borrower() -> (
     info.sequence_number = info.sequence_number.saturating_add(1);
     env.ledger().set(info);
 
-    (env, client, borrower, liquidator, debt_asset, collateral_asset)
+    (
+        env,
+        client,
+        borrower,
+        liquidator,
+        debt_asset,
+        collateral_asset,
+    )
 }
 
 #[test]

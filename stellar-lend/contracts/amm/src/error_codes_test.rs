@@ -37,8 +37,12 @@ fn test_error_paths() {
     let id = env.register(AmmContract, ());
     let client = AmmContractClient::new(&env, &id);
     let caller = Address::generate(&env);
-    let ta = env.register_stellar_asset_contract_v2(Address::generate(&env)).address();
-    let tb = env.register_stellar_asset_contract_v2(Address::generate(&env)).address();
+    let ta = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    let tb = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
 
     // Test NonPositiveAmount in swap_a_for_b
     let trader = Address::generate(&env);

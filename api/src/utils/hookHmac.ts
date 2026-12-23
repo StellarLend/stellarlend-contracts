@@ -46,9 +46,9 @@ const firstHeader = (value: string | string[] | undefined): string | undefined =
   return value;
 };
 
-const fail = (message: string): never => {
+function fail(message: string): never {
   throw new UnauthorizedError(message);
-};
+}
 
 export const assertHookHmac = (input: AssertHookHmacInput): void => {
   const messages = { ...DEFAULT_HOOK_AUTH_MESSAGES, ...input.messages };

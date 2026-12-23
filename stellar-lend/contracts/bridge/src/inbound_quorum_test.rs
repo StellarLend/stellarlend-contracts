@@ -10,7 +10,11 @@ mod inbound_quorum_tests {
         let client = BridgeClient::new(env, &contract_id);
 
         let keys: std::vec::Vec<SigningKey> = (0..3)
-            .map(|i| { let mut seed = [0u8; 32]; seed[0] = i + 1; SigningKey::from_bytes(&seed) })
+            .map(|i| {
+                let mut seed = [0u8; 32];
+                seed[0] = i + 1;
+                SigningKey::from_bytes(&seed)
+            })
             .collect();
         let mut validators = Vec::new(env);
         for k in &keys {
@@ -22,7 +26,9 @@ mod inbound_quorum_tests {
 
         let sdk_keys: Vec<BytesN<32>> = {
             let mut v = Vec::new(env);
-            for k in &keys { v.push_back(BytesN::from_array(env, &k.verifying_key().to_bytes())); }
+            for k in &keys {
+                v.push_back(BytesN::from_array(env, &k.verifying_key().to_bytes()));
+            }
             v
         };
         (client, keys, sdk_keys)
@@ -31,12 +37,22 @@ mod inbound_quorum_tests {
     fn register_source(client: &BridgeClient, env: &Env) -> SourceDomain {
         let admin = Address::generate(env);
         client.set_admin(&admin);
-        let source = SourceDomain { chain_id: 1u32, contract: BytesN::from_array(env, &[0xABu8; 32]) };
+        let source = SourceDomain {
+            chain_id: 1u32,
+            contract: BytesN::from_array(env, &[0xABu8; 32]),
+        };
         client.register_source_domain(&admin, &source);
         source
     }
 
-    fn sign_inbound(env: &Env, client: &BridgeClient, keys: &[SigningKey], source: &SourceDomain, nonce: u64, epoch: u64) -> Vec<(BytesN<32>, BytesN<64>)> {
+    fn sign_inbound(
+        env: &Env,
+        client: &BridgeClient,
+        keys: &[SigningKey],
+        source: &SourceDomain,
+        nonce: u64,
+        epoch: u64,
+    ) -> Vec<(BytesN<32>, BytesN<64>)> {
         let payload = client.inbound_message_payload(source, &nonce, &epoch);
         let payload_bytes: [u8; 32] = payload.into();
         let mut proofs = Vec::new(env);
@@ -98,9 +114,14 @@ mod inbound_quorum_tests {
         let (client, keys, _) = setup_bridge(&env);
         let source = register_source(&client, &env);
         let proofs = sign_inbound(&env, &client, &keys, &source, 0, 0);
-        client.consume_inbound_message(&source, &0u64, &0u64, &proofs).unwrap();
+        client
+            .consume_inbound_message(&source, &0u64, &0u64, &proofs)
+            .unwrap();
         // Replay: same proofs, same nonce — but nonce is now advanced.
         let result = client.try_consume_inbound_message(&source, &0u64, &0u64, &proofs);
-        assert!(matches!(result, Err(Ok(BridgeError::MessageAlreadyConsumed))));
+        assert!(matches!(
+            result,
+            Err(Ok(BridgeError::MessageAlreadyConsumed))
+        ));
     }
 }
