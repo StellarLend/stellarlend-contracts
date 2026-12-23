@@ -46,6 +46,17 @@ function stringEnv(name: string, defaultValue: string): string {
   return raw !== undefined && raw.trim() !== '' ? raw.trim() : defaultValue;
 }
 
+function contractIdEnv(): string {
+  const contractId = stringEnv('CONTRACT_ID', '');
+  const legacy = stringEnv('LENDING_CONTRACT_ID', '');
+  if (legacy === '') return contractId;
+
+  console.warn(
+    '[DEPRECATION WARNING] LENDING_CONTRACT_ID is deprecated; set CONTRACT_ID instead.'
+  );
+  return contractId !== '' ? contractId : legacy;
+}
+
 function corsOriginsEnv(): string[] {
   const defaultOrigins = process.env.NODE_ENV === 'production' ? '' : '*';
   return stringEnv('CORS_ALLOWED_ORIGINS', defaultOrigins)
@@ -146,8 +157,26 @@ function validateConfig(cfg: typeof config): void {
     );
   }
 
+  if (cfg.stellar.contractId !== '' && !StrKey.isValidContract(cfg.stellar.contractId)) {
+    throw new Error(
+      `Config: CONTRACT_ID must be a valid Stellar contract ID, got "${cfg.stellar.contractId}"`
+    );
+  }
+
   if (!cfg.stellar.networkPassphrase || cfg.stellar.networkPassphrase.trim() === '') {
     throw new Error('Config: NETWORK_PASSPHRASE must not be empty');
+  }
+
+  if (cfg.stellar.transactionTimeoutMs < 1) {
+    throw new Error(
+      `Config: SOROBAN_TX_TIMEOUT_MS must be a positive number, got ${cfg.stellar.transactionTimeoutMs}`
+    );
+  }
+
+  if (cfg.stellar.transactionPollIntervalMs < 1) {
+    throw new Error(
+      `Config: SOROBAN_TX_POLL_INTERVAL_MS must be a positive number, got ${cfg.stellar.transactionPollIntervalMs}`
+    );
   }
 
   if (cfg.stellar.ammContractId && !StrKey.isValidContract(cfg.stellar.ammContractId)) {
@@ -238,6 +267,13 @@ function validateConfig(cfg: typeof config): void {
       `Config: CB_HALF_OPEN_TRIAL must be at least 1, got ${cfg.circuitBreaker.halfOpenMaxTrial}`
     );
   }
+
+  // --- cache ---
+  if (cfg.cache.positionTtlMs < 0) {
+    throw new Error(
+      `Config: POSITION_CACHE_TTL_MS must be >= 0, got ${cfg.cache.positionTtlMs}`
+    );
+  }
 }
 
 /**
@@ -292,7 +328,9 @@ export const config = {
     horizonUrl: stringEnv('HORIZON_URL', 'https://horizon-testnet.stellar.org'),
     sorobanRpcUrl: stringEnv('SOROBAN_RPC_URL', 'https://soroban-testnet.stellar.org'),
     networkPassphrase: stringEnv('NETWORK_PASSPHRASE', 'Test SDF Network ; September 2015'),
-    contractId: stringEnv('CONTRACT_ID', ''),
+    contractId: contractIdEnv(),
+    transactionTimeoutMs: parseIntEnv('SOROBAN_TX_TIMEOUT_MS', 30000),
+    transactionPollIntervalMs: parseIntEnv('SOROBAN_TX_POLL_INTERVAL_MS', 1000),
     ammContractId: stringEnv('AMM_CONTRACT_ID', ''),
   },
   auth: {
@@ -322,6 +360,9 @@ export const config = {
     minRequests: parseIntEnv('CB_MIN_REQUESTS', 5),
     openMs: parseIntEnv('CB_OPEN_MS', 30000),
     halfOpenMaxTrial: parseIntEnv('CB_HALF_OPEN_TRIAL', 2),
+  },
+  cache: {
+    positionTtlMs: parseIntEnv('POSITION_CACHE_TTL_MS', 5000),
   },
 };
 

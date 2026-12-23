@@ -60,6 +60,7 @@
 | `get_rate_model_diagnostics` | `()` | `RateModelDiagnostics { rate_model_active: bool, utilization_bps: i128, target_rate_bps: i128, applied_rate_bps: i128, last_update_ledger: u32, elapsed_ledgers: u32 }` |
 | `get_health_factor` | `(user: Address)` | `i128` |
 | `get_protocol_metrics` | `()` | `ProtocolMetrics { total_borrow: i128, total_supply: i128, utilization_bps: i128, ledger: u32 }` |
+| `get_supply_rate` | `()` | `i128` (depositor supply rate in bps; `0` with no borrow; read-only) |
 | `get_rate_model_diagnostics` | `()` | `RateModelDiagnostics { utilization_bps: i128, target_rate_bps: i128, applied_rate_bps: i128, last_update_ledger: u32 }` |
 
 ### Upgrade Governance
@@ -185,6 +186,8 @@
 | `get_cross_health_factor` | `(user: Address)` | `i128` |
 | `get_collateral_asset_balance` | `(user: Address, asset: Address)` | `i128` |
 | `get_debt_asset_position` | `(user: Address, asset: Address)` | `DebtPosition` |
+| `get_user_collateral_assets` | `(user: Address)` | `Vec<Address>` - ordered collateral assets; empty for unknown users; zero-balance assets are removed |
+| `get_user_debt_assets` | `(user: Address)` | `Vec<Address>` - ordered debt assets; empty for unknown users; fully repaid assets are removed |
 
 ---
 
