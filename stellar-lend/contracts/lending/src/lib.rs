@@ -3822,6 +3822,18 @@ impl LendingContract {
         }
     }
 
+    // Current depositor supply rate in basis points. Read-only.
+    //
+    // Returns 0 when there is no borrow.
+    pub fn get_supply_rate(env: Env) -> i128 {
+        let snapshot = debt::load_rate_snapshot(&env);
+        let utilization_bps = debt::compute_utilization_bps(&snapshot).unwrap_or(0);
+        let borrow_rate_bps = debt::view_borrow_rate(&env, &snapshot, utilization_bps);
+        let reserve_factor_bps = Self::get_reserve_factor_bps(env) as u32;
+        debt::effective_supply_rate(borrow_rate_bps, utilization_bps, reserve_factor_bps)
+            .unwrap_or(0)
+    }
+
     // ════════════════════════════════════════════════════════════════
     // Cross-Asset Entrypoints
     // ════════════════════════════════════════════════════════════════
