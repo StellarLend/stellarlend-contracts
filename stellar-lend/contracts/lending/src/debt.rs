@@ -39,30 +39,30 @@ const SECONDS_PER_YEAR: u64 = 365 * 24 * 60 * 60; // 31_536_000
 // DebtPosition
 // ---------------------------------------------------------------------------
 
-/// Per-borrower debt record.
-///
-/// Layout change (global-borrow-index feature):
-/// - `last_update` is **removed**; the global `LastIndexUpdate` timestamp
-///   drives time tracking.
-/// - `borrow_index_snapshot` is added; it holds the value of the index at the
-///   time the position was last touched. Single-asset positions snapshot the
-///   global `DataKey::BorrowIndex`; cross-asset positions snapshot the
-///   per-asset `DataKey::BorrowIndexAsset(asset)` instead.
-///
-/// Migration: pre-existing positions without a snapshot are treated as
-/// having `borrow_index_snapshot == 0`, which `migrate_positions` fixes
-/// by writing the current index into every such record before normal
-/// operations resume.
+// Per-borrower debt record.
+//
+// Layout change (global-borrow-index feature):
+// - `last_update` is **removed**; the global `LastIndexUpdate` timestamp
+//   drives time tracking.
+// - `borrow_index_snapshot` is added; it holds the value of the index at the
+//   time the position was last touched. Single-asset positions snapshot the
+//   global `DataKey::BorrowIndex`; cross-asset positions snapshot the
+//   per-asset `DataKey::BorrowIndexAsset(asset)` instead.
+//
+// Migration: pre-existing positions without a snapshot are treated as
+// having `borrow_index_snapshot == 0`, which `migrate_positions` fixes
+// by writing the current index into every such record before normal
+// operations resume.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DebtPosition {
-    /// Recorded principal at last touch (does not include un-accrued interest).
+    // Recorded principal at last touch (does not include un-accrued interest).
     pub principal: i128,
-    /// Snapshot of the global borrow index at the time this position was last
-    /// modified.  Zero signals "pre-migration; treat as current index".
+    // Snapshot of the global borrow index at the time this position was last
+    // modified.  Zero signals "pre-migration; treat as current index".
     pub borrow_index_snapshot: i128,
-    /// Wall-clock timestamp of the last explicit settlement, kept for
-    /// backward-compatible reads.  Updated on every position write.
+    // Wall-clock timestamp of the last explicit settlement, kept for
+    // backward-compatible reads.  Updated on every position write.
     pub last_update: u64,
 }
 
@@ -911,8 +911,8 @@ pub fn effective_supply_rate(
 
 // ─── Accrual-split event log ──────────────────────────────────────────────────
 
-/// One entry in the persistent accrual-split history.
-#[contracttype]
+// One entry in the persistent accrual-split history.
+#[contracttype(export = false)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct AccrualSplitEntry {
     pub borrower: Address,
