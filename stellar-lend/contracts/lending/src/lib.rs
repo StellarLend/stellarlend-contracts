@@ -2030,7 +2030,7 @@ impl LendingContract {
     pub fn deposit(env: Env, user: Address, amount: i128) -> Result<i128, LendingError> {
         require_initialized(&env)?;
         check_pause_status(&env, ProtocolAction::Deposit);
-        check_emergency_status(&env, ProtocolAction::Deposit);
+        check_emergency_status(&env, ProtocolAction::Deposit)?;
         if amount <= 0 {
             return Err(LendingError::InvalidAmount);
         }
@@ -2082,7 +2082,7 @@ impl LendingContract {
     pub fn withdraw(env: Env, user: Address, amount: i128) -> Result<i128, LendingError> {
         require_initialized(&env)?;
         check_pause_status(&env, ProtocolAction::Withdraw);
-        check_emergency_status(&env, ProtocolAction::Withdraw);
+        check_emergency_status(&env, ProtocolAction::Withdraw)?;
         if amount <= 0 {
             return Err(LendingError::InvalidAmount);
         }
@@ -2194,7 +2194,7 @@ impl LendingContract {
     pub fn borrow(env: Env, user: Address, amount: i128) -> Result<i128, LendingError> {
         require_initialized(&env)?;
         check_pause_status(&env, ProtocolAction::Borrow);
-        check_emergency_status(&env, ProtocolAction::Borrow);
+        check_emergency_status(&env, ProtocolAction::Borrow)?;
         require_no_active_flash_loan(&env)?;
         if amount <= 0 {
             return Err(LendingError::InvalidAmount);
@@ -2242,7 +2242,7 @@ impl LendingContract {
     ) -> Result<i128, LendingError> {
         require_initialized(&env)?;
         check_pause_status(&env, ProtocolAction::Borrow);
-        check_emergency_status(&env, ProtocolAction::Borrow);
+        check_emergency_status(&env, ProtocolAction::Borrow)?;
         require_no_active_flash_loan(&env)?;
         if amount <= 0 {
             return Err(LendingError::InvalidAmount);
@@ -2292,7 +2292,7 @@ impl LendingContract {
     ) -> Result<i128, LendingError> {
         require_initialized(&env)?;
         check_pause_status(&env, ProtocolAction::Repay);
-        check_emergency_status(&env, ProtocolAction::Repay);
+        check_emergency_status(&env, ProtocolAction::Repay)?;
         if amount <= 0 {
             return Err(LendingError::InvalidAmount);
         }
@@ -3222,7 +3222,7 @@ impl LendingContract {
     pub fn repay(env: Env, user: Address, amount: i128) -> Result<i128, LendingError> {
         require_initialized(&env)?;
         check_pause_status(&env, ProtocolAction::Repay);
-        check_emergency_status(&env, ProtocolAction::Repay);
+        check_emergency_status(&env, ProtocolAction::Repay)?;
 
         if amount <= 0 {
             return Err(LendingError::InvalidAmount);
@@ -3520,7 +3520,7 @@ impl LendingContract {
     ) -> Result<(), LendingError> {
         require_initialized(&env)?;
         check_pause_status(&env, ProtocolAction::FlashLoan);
-        check_emergency_status(&env, ProtocolAction::FlashLoan);
+        check_emergency_status(&env, ProtocolAction::FlashLoan)?;
         if amount <= 0 {
             return Err(LendingError::InvalidAmount);
         }
@@ -3577,7 +3577,7 @@ impl LendingContract {
     ) -> Result<(), LendingError> {
         require_initialized(&env)?;
         check_pause_status(&env, ProtocolAction::FlashLoan);
-        check_emergency_status(&env, ProtocolAction::FlashLoan);
+        check_emergency_status(&env, ProtocolAction::FlashLoan)?;
         
         // Check reentrancy guard
         let active: bool = env
@@ -5323,15 +5323,18 @@ fn set_emergency_state_internal(env: &Env, state: EmergencyState) {
         .set(&DataKey::EmergencyState, &state);
 }
 
-fn check_emergency_status(env: &Env, action: ProtocolAction) {
+fn check_emergency_status(env: &Env, action: ProtocolAction) -> Result<(), LendingError> {
     match read_emergency_state(env) {
         EmergencyState::Normal => {}
-        EmergencyState::Shutdown => panic!("OperationDisabledDuringShutdown"),
+        EmergencyState::Shutdown => {
+            panic_with_error!(&env, LendingError::OperationDisabledDuringShutdown)
+        }
         EmergencyState::Recovery => match action {
             ProtocolAction::Repay | ProtocolAction::Withdraw | ProtocolAction::Liquidate => {}
-            _ => panic!("ActionBlockedInRecovery"),
+            _ => panic_with_error!(&env, LendingError::ActionBlockedInRecovery),
         },
     }
+    Ok(())
 }
 
 // Guard that every state-mutating entry point calls first.
@@ -6662,45 +6665,55 @@ pub(crate) mod test {
     }
 
     #[test]
-    #[should_panic(expected = "OperationDisabledDuringShutdown")]
     fn test_shutdown_blocks_deposit() {
         let (_env, client, _admin, user) = setup();
         client.set_emergency_state(&client.get_admin().unwrap(), &EmergencyState::Shutdown);
-        client.deposit(&user, &10);
+        assert_eq!(
+            client.try_deposit(&user, &10),
+            Err(Ok(LendingError::OperationDisabledDuringShutdown))
+        );
     }
 
     #[test]
-    #[should_panic(expected = "OperationDisabledDuringShutdown")]
     fn test_shutdown_blocks_borrow() {
         let (_env, client, _admin, user) = setup();
         client.set_emergency_state(&client.get_admin().unwrap(), &EmergencyState::Shutdown);
-        client.borrow(&user, &5);
+        assert_eq!(
+            client.try_borrow(&user, &5),
+            Err(Ok(LendingError::OperationDisabledDuringShutdown))
+        );
     }
 
     #[test]
-    #[should_panic(expected = "OperationDisabledDuringShutdown")]
     fn test_shutdown_blocks_repay() {
         let (_env, client, _admin, user) = setup();
         client.deposit(&user, &250);
         client.borrow(&user, &100);
         client.set_emergency_state(&client.get_admin().unwrap(), &EmergencyState::Shutdown);
-        client.repay(&user, &10);
+        assert_eq!(
+            client.try_repay(&user, &10),
+            Err(Ok(LendingError::OperationDisabledDuringShutdown))
+        );
     }
 
     #[test]
-    #[should_panic(expected = "ActionBlockedInRecovery")]
     fn test_recovery_blocks_deposit() {
         let (_env, client, _admin, user) = setup();
         client.set_emergency_state(&client.get_admin().unwrap(), &EmergencyState::Recovery);
-        client.deposit(&user, &10);
+        assert_eq!(
+            client.try_deposit(&user, &10),
+            Err(Ok(LendingError::ActionBlockedInRecovery))
+        );
     }
 
     #[test]
-    #[should_panic(expected = "ActionBlockedInRecovery")]
     fn test_recovery_blocks_borrow() {
         let (_env, client, _admin, user) = setup();
         client.set_emergency_state(&client.get_admin().unwrap(), &EmergencyState::Recovery);
-        client.borrow(&user, &10);
+        assert_eq!(
+            client.try_borrow(&user, &10),
+            Err(Ok(LendingError::ActionBlockedInRecovery))
+        );
     }
 
     #[test]

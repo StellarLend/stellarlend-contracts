@@ -733,7 +733,7 @@ pub fn deposit_collateral_asset_internal(
     amount: i128,
 ) -> Result<i128, LendingError> {
     check_pause_status(env, ProtocolAction::Deposit);
-    check_emergency_status(env, ProtocolAction::Deposit);
+    check_emergency_status(env, ProtocolAction::Deposit)?;
 
     if amount <= 0 {
         return Err(LendingError::InvalidAmount);
@@ -794,7 +794,7 @@ pub fn withdraw_asset_internal(
     amount: i128,
 ) -> Result<i128, LendingError> {
     check_pause_status(env, ProtocolAction::Withdraw);
-    check_emergency_status(env, ProtocolAction::Withdraw);
+    check_emergency_status(env, ProtocolAction::Withdraw)?;
 
     if amount <= 0 {
         return Err(LendingError::InvalidAmount);
@@ -921,7 +921,7 @@ pub fn borrow_asset_internal(
     amount: i128,
 ) -> Result<i128, LendingError> {
     check_pause_status(env, ProtocolAction::Borrow);
-    check_emergency_status(env, ProtocolAction::Borrow);
+    check_emergency_status(env, ProtocolAction::Borrow)?;
 
     if amount <= 0 {
         return Err(LendingError::InvalidAmount);
@@ -1120,7 +1120,7 @@ pub fn repay_asset_internal(
     amount: i128,
 ) -> Result<i128, LendingError> {
     check_pause_status(env, ProtocolAction::Repay);
-    check_emergency_status(env, ProtocolAction::Repay);
+    check_emergency_status(env, ProtocolAction::Repay)?;
 
     if amount <= 0 {
         return Err(LendingError::InvalidAmount);
