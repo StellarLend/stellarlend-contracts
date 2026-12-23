@@ -10,6 +10,7 @@ import {
   xdr,
   Address,
   nativeToScVal,
+  scValToNative,
 } from '@stellar/stellar-sdk';
 import { Server as SorobanServer, Api } from '@stellar/stellar-sdk/rpc';
 import axios from 'axios';
@@ -597,11 +598,11 @@ export class StellarService {
   }
 
   public parseAmmEventTopic(topics: unknown): AmmEventTopic | null {
-    if (!Array.isArray(topics) || topics.length !== 3) {
+    if (!Array.isArray(topics) || (topics.length !== 3 && topics.length !== 4)) {
       return null;
     }
 
-    const [module, version, kind] = topics;
+    const [module, version, kind, user] = topics;
     if (
       module !== AMM_EVENT_TOPIC_MODULE ||
       version !== AMM_EVENT_TOPIC_VERSION ||
@@ -611,8 +612,28 @@ export class StellarService {
     }
 
     const eventKind = kind as AmmEventKind;
-    if (!['swap', 'add_liquidity', 'remove_liquidity'].includes(eventKind)) {
+    if (
+      ![
+        'swap',
+        'add_liquidity',
+        'remove_liquidity',
+        'flash_swap',
+        'flash_swap_repay',
+      ].includes(eventKind)
+    ) {
       return null;
+    }
+
+    if (topics.length === 4) {
+      if (typeof user !== 'string' || !/^[GC][A-Z2-7]{55}$/.test(user)) {
+        return null;
+      }
+      return {
+        module: AMM_EVENT_TOPIC_MODULE,
+        version: AMM_EVENT_TOPIC_VERSION,
+        kind: eventKind,
+        user,
+      };
     }
 
     return {
@@ -622,7 +643,52 @@ export class StellarService {
     };
   }
 
+  private normalizeAmmEventData(
+    rawData: Record<string, unknown>,
+    topic: AmmEventTopic
+  ): Record<string, unknown> {
+    const normalized: Record<string, unknown> = { ...rawData };
+    if (topic.user && normalized.user === undefined) {
+      normalized.user = topic.user;
+    }
+    if (topic.user && normalized.event === undefined) {
+      normalized.event = topic.kind;
+    }
+    for (const key of [
+      'amount_in',
+      'amount_out',
+      'amount_a',
+      'amount_b',
+      'shares_minted',
+      'shares_burned',
+    ]) {
+      if (typeof normalized[key] === 'bigint') {
+        normalized[key] = (normalized[key] as bigint).toString();
+      }
+    }
+    if (typeof normalized.timestamp === 'bigint') {
+      normalized.timestamp = Number(normalized.timestamp);
+    }
+    return normalized;
+  }
+
+  public decodeAmmEventXdr(xdrBase64: string): AmmEventDecodeResult | null {
+    try {
+      const contractEvent = xdr.ContractEvent.fromXDR(xdrBase64, 'base64');
+      const v0 = contractEvent.body().v0();
+      const topics = v0.topics().map((t) => scValToNative(t));
+      const rawData = scValToNative(v0.data());
+      return this.decodeAmmEvent({ topics, data: rawData });
+    } catch {
+      return null;
+    }
+  }
+
   public decodeAmmEvent(rawEvent: unknown): AmmEventDecodeResult | null {
+    if (typeof rawEvent === 'string') {
+      return this.decodeAmmEventXdr(rawEvent);
+    }
+
     if (!rawEvent || typeof rawEvent !== 'object') {
       return null;
     }
@@ -637,7 +703,11 @@ export class StellarService {
       return null;
     }
 
-    const data = event.data as unknown as AmmEventV1;
+    const normalized = this.normalizeAmmEventData(
+      event.data as Record<string, unknown>,
+      topic
+    );
+    const data = normalized as unknown as AmmEventV1;
     if (data.schema_version !== 1 || data.event !== topic.kind) {
       return null;
     }
