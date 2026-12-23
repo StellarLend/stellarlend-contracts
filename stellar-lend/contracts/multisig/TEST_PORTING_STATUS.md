@@ -15,6 +15,7 @@ These test modules are declared in `lib.rs` and passing:
 - `cross_contract_error_test.rs` - Cross-contract failure rollback, retryability, and batch atomicity tests
 - `quorum_edge_test.rs` - Duplicate approvals, approvals from rotated-out signers, live threshold after the execution delay
 - `invoke_contract_with_args_test.rs` - InvokeContract typed-argument forwarding (u32, i128, Address, Symbol) with canonical payload hash
+- `upgrade_e2e_test.rs` - End-to-end proposal lifecycle for all `ProposalAction` variants (timelock, nonce consumption, payload-hash binding, scoped signer auth)
 
 ## ✅ Newly Wired (Needs Minor Updates)
 
@@ -27,7 +28,6 @@ These modules are now declared in `lib.rs` but may need minor API updates:
   - Uses `InsufficientApprovals` error (should be `QuorumNotReached`)
   - Uses `initialize(&admin, &threshold)` (current: `initialize(&signers, &threshold)`)
   - Uses `set_signers()` method (signer changes now go through `ProposalAction::RotateSigners`)
-- Fix: Update initialization pattern and error variants
 
 ## ❌ Not Wired (Out of Scope or Deprecated)
 
@@ -54,7 +54,6 @@ These modules are now declared in `lib.rs` but may need minor API updates:
 ## Next Steps
 
 1. **Quick Wins** (Priority: High)
-   - Update `upgrade_e2e_test.rs` API calls
 
 2. **Medium Effort** (Priority: Medium)
    - Rewrite `cross_contract_error_test.rs` with real helper functions
