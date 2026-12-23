@@ -1,14 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
+import { config } from '../config';
 import { StellarService } from '../services/stellar.service';
-import {
-  DepositRequest,
-  BorrowRequest,
-  RepayRequest,
-  WithdrawRequest,
-  SubmitTransactionRequest,
-} from '../types';
-import { AuthRequest } from '../middleware/auth';
-import { UnauthorizedError } from '../utils/errors';
+import { DepositRequest, BorrowRequest, RepayRequest, WithdrawRequest } from '../types';
 import logger from '../utils/logger';
 import {
   decodeCursor,
@@ -21,8 +14,8 @@ import {
 
 // Module-level singleton used by the standalone route handlers
 const stellarService = new StellarService(
-  process.env.SOROBAN_RPC_URL || '',
-  process.env.LENDING_CONTRACT_ID || ''
+  config.stellar.sorobanRpcUrl,
+  config.stellar.contractId
 );
 
 // ---------------------------------------------------------------------------
@@ -229,6 +222,16 @@ const lendingController = new LendingController(stellarService);
  * fresh service per request.
  */
 export const getActivity = lendingController.getActivity.bind(lendingController);
+
+export const getPosition = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { address } = req.params;
+    const position = await stellarService.getPosition(address);
+    return res.status(200).json(position);
+  } catch (error) {
+    next(error);
+  }
+};
 
 export const deposit = async (req: Request, res: Response, next: NextFunction) => {
   try {

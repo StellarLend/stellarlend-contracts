@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
   "contracts/amm",
+  "contracts/amm_factory",
   "contracts/bridge",
   "contracts/common",
   "contracts/lending",

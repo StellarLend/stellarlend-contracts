@@ -11,6 +11,7 @@ import {
   Address,
   nativeToScVal,
   scValToNative,
+  scValToNative,
   FeeBumpTransaction,
   Transaction,
 } from '@stellar/stellar-sdk';
@@ -21,6 +22,7 @@ import logger from '../utils/logger';
 import { ApiError, ForbiddenError, InternalServerError, ValidationError } from '../utils/errors';
 import {
   PreparedTransactionResponse,
+  PositionResponse,
   TransactionResponse,
   TransactionStatus,
   AmmEventDecodeResult,
@@ -85,6 +87,15 @@ interface FetchActivityResult {
 }
 
 
+const SIMULATION_SOURCE_ACCOUNT = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF';
+
+interface PositionSummaryV2Native {
+  collateral: bigint | number | string;
+  debt: bigint | number | string;
+  health_factor: bigint | number | string;
+  price_stale: boolean;
+}
+
 export class StellarService {
   private horizonUrl: string;
   private sorobanRpcUrl: string;
@@ -94,6 +105,7 @@ export class StellarService {
   private sorobanBreaker: CircuitBreaker;
   private rpc: rpc.Server;
   private lendingContractId: string;
+  private positionCache = new Map<string, { value: PositionResponse; expiresAt: number }>();
   private transactionTimeoutMs: number;
   private transactionPollIntervalMs: number;
 
@@ -892,6 +904,96 @@ export class StellarService {
         (decoded: AmmEventDecodeResult | null): decoded is AmmEventDecodeResult =>
           decoded !== null
       );
+  }
+
+  /**
+   * Simulate a read-only Soroban contract view function through the circuit breaker
+   * and decode its return value via `scValToNative`.
+   */
+  async simulateView<T = unknown>(method: string, args: xdr.ScVal[] = []): Promise<T> {
+    try {
+      const account = new Account(SIMULATION_SOURCE_ACCOUNT, '0');
+      const contract = new Contract(this.contractId);
+      const operation = contract.call(method, ...args);
+
+      const tx = new TransactionBuilder(account, {
+        fee: BASE_FEE,
+        networkPassphrase: this.networkPassphrase,
+      })
+        .addOperation(operation)
+        .setTimeout(30)
+        .build();
+
+      const simResponse = await this.sorobanBreaker.exec(() =>
+        this.sorobanServer.simulateTransaction(tx)
+      );
+
+      if (Api.isSimulationError(simResponse) || !Api.isSimulationSuccess(simResponse)) {
+        logger.error('Soroban simulation returned an error', {
+          method,
+          error: Api.isSimulationError(simResponse) ? simResponse.error : 'Unexpected simulation state',
+        });
+        throw new ServiceUnavailableError('Unable to simulate contract view');
+      }
+
+      if (!simResponse.result?.retval) {
+        logger.error('Soroban simulation returned no retval', { method });
+        throw new ServiceUnavailableError('Unable to simulate contract view');
+      }
+
+      return scValToNative(simResponse.result.retval) as T;
+    } catch (error) {
+      if (error instanceof ServiceUnavailableError) {
+        throw error;
+      }
+      logger.error('Soroban view simulation failed', { method, error });
+      throw new ServiceUnavailableError('Unable to simulate contract view');
+    }
+  }
+
+  /**
+   * Clear the in-memory position cache.
+   */
+  clearPositionCache(): void {
+    this.positionCache.clear();
+  }
+
+  /**
+   * Fetch a user's lending position by simulating `get_position_v2` and
+   * `compute_debt_view`, with optional short in-memory caching.
+   */
+  async getPosition(address: string): Promise<PositionResponse> {
+    const ttlMs = config.cache.positionTtlMs;
+    if (ttlMs > 0) {
+      const cached = this.positionCache.get(address);
+      if (cached && Date.now() < cached.expiresAt) {
+        return cached.value;
+      }
+    }
+
+    const userScVal = new Address(address).toScVal();
+    const [summary, debtWithInterest] = await Promise.all([
+      this.simulateView<PositionSummaryV2Native>('get_position_v2', [userScVal]),
+      this.simulateView<bigint | number | string>('compute_debt_view', [userScVal]),
+    ]);
+
+    const position: PositionResponse = {
+      userAddress: address,
+      collateral: BigInt(summary.collateral ?? 0).toString(),
+      debt: BigInt(summary.debt ?? 0).toString(),
+      debtWithInterest: BigInt(debtWithInterest ?? 0).toString(),
+      healthFactor: BigInt(summary.health_factor ?? 0).toString(),
+      priceStale: Boolean(summary.price_stale),
+    };
+
+    if (ttlMs > 0) {
+      this.positionCache.set(address, {
+        value: position,
+        expiresAt: Date.now() + ttlMs,
+      });
+    }
+
+    return position;
   }
 
   async healthCheck(): Promise<{ horizon: boolean; sorobanRpc: boolean }> {

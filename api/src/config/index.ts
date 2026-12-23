@@ -1,4 +1,5 @@
 import dotenv from 'dotenv';
+import { StrKey } from '@stellar/stellar-sdk';
 
 dotenv.config();
 
@@ -43,6 +44,17 @@ function parseFloatEnv(name: string, defaultValue: number): number {
 function stringEnv(name: string, defaultValue: string): string {
   const raw = process.env[name];
   return raw !== undefined && raw.trim() !== '' ? raw.trim() : defaultValue;
+}
+
+function contractIdEnv(): string {
+  const contractId = stringEnv('CONTRACT_ID', '');
+  const legacy = stringEnv('LENDING_CONTRACT_ID', '');
+  if (legacy === '') return contractId;
+
+  console.warn(
+    '[DEPRECATION WARNING] LENDING_CONTRACT_ID is deprecated; set CONTRACT_ID instead.'
+  );
+  return contractId !== '' ? contractId : legacy;
 }
 
 function corsOriginsEnv(): string[] {
@@ -142,6 +154,12 @@ function validateConfig(cfg: typeof config): void {
   if (!cfg.stellar.sorobanRpcUrl.startsWith('http')) {
     throw new Error(
       `Config: SOROBAN_RPC_URL must be a valid URL, got "${cfg.stellar.sorobanRpcUrl}"`
+    );
+  }
+
+  if (cfg.stellar.contractId !== '' && !StrKey.isValidContract(cfg.stellar.contractId)) {
+    throw new Error(
+      `Config: CONTRACT_ID must be a valid Stellar contract ID, got "${cfg.stellar.contractId}"`
     );
   }
 
@@ -245,6 +263,13 @@ function validateConfig(cfg: typeof config): void {
       `Config: CB_HALF_OPEN_TRIAL must be at least 1, got ${cfg.circuitBreaker.halfOpenMaxTrial}`
     );
   }
+
+  // --- cache ---
+  if (cfg.cache.positionTtlMs < 0) {
+    throw new Error(
+      `Config: POSITION_CACHE_TTL_MS must be >= 0, got ${cfg.cache.positionTtlMs}`
+    );
+  }
 }
 
 /**
@@ -299,7 +324,7 @@ export const config = {
     horizonUrl: stringEnv('HORIZON_URL', 'https://horizon-testnet.stellar.org'),
     sorobanRpcUrl: stringEnv('SOROBAN_RPC_URL', 'https://soroban-testnet.stellar.org'),
     networkPassphrase: stringEnv('NETWORK_PASSPHRASE', 'Test SDF Network ; September 2015'),
-    contractId: stringEnv('CONTRACT_ID', ''),
+    contractId: contractIdEnv(),
     transactionTimeoutMs: parseIntEnv('SOROBAN_TX_TIMEOUT_MS', 30000),
     transactionPollIntervalMs: parseIntEnv('SOROBAN_TX_POLL_INTERVAL_MS', 1000),
   },
@@ -330,6 +355,9 @@ export const config = {
     minRequests: parseIntEnv('CB_MIN_REQUESTS', 5),
     openMs: parseIntEnv('CB_OPEN_MS', 30000),
     halfOpenMaxTrial: parseIntEnv('CB_HALF_OPEN_TRIAL', 2),
+  },
+  cache: {
+    positionTtlMs: parseIntEnv('POSITION_CACHE_TTL_MS', 5000),
   },
 };
 

@@ -36,6 +36,8 @@ CORS_ALLOWED_ORIGINS=https://app.example.com,https://admin.example.com
 TRUST_PROXY=false
 ```
 
+`CONTRACT_ID` is the single source of truth for the lending contract and `SOROBAN_RPC_URL` for the RPC endpoint; `CONTRACT_ID` is validated as a Stellar contract StrKey when non-empty. `LENDING_CONTRACT_ID` is deprecated: if it is set, the API logs a deprecation warning and only falls back to it when `CONTRACT_ID` is empty.
+
 `TRUST_PROXY` is false by default, preserving direct peer IP behavior. When the API runs behind a trusted load balancer or ingress, set it to `1` for one proxy hop (or to the exact number of trusted hops). Boolean `true` is also accepted. Only enable this in a deployment where untrusted clients cannot bypass the proxy, because forwarded addresses are security-sensitive.
 
 `CORS_ALLOWED_ORIGINS` is a comma-separated list of browser origins. Entries are trimmed and empty entries are ignored. In production, the default is an empty list, so cross-origin access is denied unless origins are explicitly configured. In development, the default is `*`.
@@ -245,6 +247,42 @@ npm test -- --coverage  # With coverage report
 
 Test coverage: 95%+ (branches, functions, lines, statements)
 
+## Wallet authentication (signed challenge)
+
+The API uses a two-step signed-challenge flow so that tokens prove ed25519 key ownership. The old unauthenticated `POST /token` endpoint has been removed.
+
+### Step 1 — Request a challenge
+
+```
+POST /api/lending/auth/challenge
+{ "address": "G...", "network": "testnet" }
+→ { "nonce": "...", "message": "stellarlend-auth:G...:testnet:...:...", "expiresAt": 1234567890000 }
+```
+
+### Step 2 — Sign the message
+
+Sign the returned `message` string with the ed25519 key for `address` using your Stellar wallet or keypair. Challenges expire after **5 minutes** and are single-use.
+
+### Step 3 — Exchange for a JWT
+
+```
+POST /api/lending/auth/token
+{ "address": "G...", "network": "testnet", "nonce": "...", "signedChallenge": "<hex-sig>" }
+→ { "token": "<JWT>" }
+```
+
+Use the token as `Authorization: Bearer <token>` on all subsequent requests. JWT claims include `sub`, `address`, `network`, and `auth_method: "signed_challenge"`.
+
+### Error codes (HTTP 401)
+
+| Code | Meaning |
+|------|---------|
+| `CHALLENGE_NOT_FOUND` | Nonce unknown or already consumed |
+| `CHALLENGE_EXPIRED` | Challenge TTL (5 min) elapsed |
+| `CHALLENGE_ADDRESS_MISMATCH` | Nonce was issued for a different address |
+| `CHALLENGE_NETWORK_MISMATCH` | Nonce was issued for a different network — testnet signatures are rejected on mainnet |
+| `CHALLENGE_INVALID_SIGNATURE` | ed25519 verification failed |
+
 ## Indexer write hook authentication
 
 The API now protects internal indexer write hooks using HMAC-SHA256 and a shared secret. Every request to `/api/lending/hooks/*` must include the following headers:
@@ -273,6 +311,46 @@ The middleware rejects requests when:
 npm run build
 npm start
 ```
+
+## Docker
+
+Build the production image from the repository root:
+
+```bash
+docker build -t stellarlend-api api/
+```
+
+Run the container with the required production environment variables (`NODE_ENV=production` is set by default in the image, which requires a strong `JWT_SECRET` and a non-empty `CONTRACT_ID`):
+
+```bash
+docker run --rm \
+  -p 3000:3000 \
+  -e JWT_SECRET="<your_strong_jwt_secret>" \
+  -e CONTRACT_ID="<your_deployed_contract_id>" \
+  stellarlend-api
+```
+
+### Required & Common Environment Variables
+
+| Variable | Required in Production | Default | Description |
+| --- | --- | --- | --- |
+| `JWT_SECRET` | Yes | — | Strong signing secret for JWT authentication (insecure defaults are rejected when `NODE_ENV=production`) |
+| `CONTRACT_ID` | Yes | — | Deployed StellarLend Soroban contract ID |
+| `PORT` | No | `3000` | HTTP server port (exposed by the container and used by `HEALTHCHECK`) |
+| `STELLAR_NETWORK` | No | `testnet` | Stellar network (`testnet`, `public`, or `futurenet`) |
+| `HORIZON_URL` | No | `https://horizon-testnet.stellar.org` | Stellar Horizon server URL |
+| `SOROBAN_RPC_URL` | No | `https://soroban-testnet.stellar.org` | Soroban RPC endpoint URL |
+| `STELLAR_API_HOOK_SECRET` | No | — | Shared HMAC-SHA256 secret for `/api/lending/hooks/*` |
+| `CORS_ALLOWED_ORIGINS` | No | `""` (deny all) | Comma-separated list of allowed browser origins |
+| `TRUST_PROXY` | No | `false` | Trusted reverse-proxy hop count or boolean |
+
+Verify the running container:
+
+```bash
+curl http://localhost:3000/api/health
+```
+
+The image runs as the non-root `node` user, includes a Docker `HEALTHCHECK` against `GET /api/health`, and excludes `.env*`, `coverage`, `node_modules`, `dist`, and test files via `.dockerignore`.
 
 ## Project Structure
 
