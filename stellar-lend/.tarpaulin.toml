@@ -1,12 +1,13 @@
-[profile.default]
+[default]
+# `exclude` is only accepted together with `workspace`.
+workspace = true
 exclude = [
     "stellarlend-client",
 ]
 exclude-files = [
     "client/**/*",
     "indexing_system/**/*",
-    "contracts/hello-world/**/*",
-    "contracts/amm/**/*"
+    "**/target_check/**/*",
+    "**/examples/**/*",
+    "**/fuzz/**/*"
 ]
-
-

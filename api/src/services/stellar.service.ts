@@ -1,5 +1,4 @@
 import {
-  Keypair,
   Networks,
   TransactionBuilder,
   Operation,
@@ -7,16 +6,22 @@ import {
   Account,
   BASE_FEE,
   Contract,
+  Keypair,
   xdr,
   Address,
   nativeToScVal,
+  scValToNative,
+  FeeBumpTransaction,
+  Transaction,
 } from '@stellar/stellar-sdk';
-import { Server as SorobanServer } from '@stellar/stellar-sdk/rpc';
+import { Server as SorobanServer, Api } from '@stellar/stellar-sdk/rpc';
 import axios from 'axios';
 import { config } from '../config';
 import logger from '../utils/logger';
-import { InternalServerError } from '../utils/errors';
+import { ApiError, ForbiddenError, InternalServerError, ValidationError } from '../utils/errors';
 import {
+  PreparedTransactionResponse,
+  PositionResponse,
   TransactionResponse,
   TransactionStatus,
   AmmEventDecodeResult,
@@ -26,22 +31,26 @@ import {
   AMM_EVENT_TOPIC_MODULE,
   AMM_EVENT_TOPIC_VERSION,
 } from '../types';
-import { SorobanRpc } from '@stellar/stellar-sdk';
+import { rpc } from '@stellar/stellar-sdk';
 import { Cursor } from '../utils/cursor';
+import CircuitBreaker from '../utils/circuitBreaker';
+
+/**
+ * Lending contract entrypoints per operation: `[singleAsset, multiAsset]`.
+ * Single-asset calls take `(user, amount)`; multi-asset calls take
+ * `(user, asset, amount)`. Keep in sync with the contract spec fixture
+ * (`src/__tests__/fixtures/lending-spec.json`).
+ */
+export const LENDING_METHODS = {
+  deposit: ['deposit', 'deposit_collateral_asset'],
+  borrow: ['borrow', 'borrow_asset'],
+  repay: ['repay', 'repay_asset'],
+  withdraw: ['withdraw', 'withdraw_asset'],
+} as const;
+
+export type LendingOperation = keyof typeof LENDING_METHODS;
 
 /** Raw event from Soroban RPC */
-interface RawContractEvent {
-  id: string;
-  type: string;
-  ledger: number;
-  ledgerClosedAt: string;
-  contractId: string;
-  topic: xdr.ScVal[];
-  value: xdr.ScVal;
-  inSuccessfulContractCall: boolean;
-  txHash: string;
-}
-
 /** Parsed activity event */
 interface ActivityEvent {
   id: string;
@@ -77,6 +86,15 @@ interface FetchActivityResult {
 }
 
 
+const SIMULATION_SOURCE_ACCOUNT = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF';
+
+interface PositionSummaryV2Native {
+  collateral: bigint | number | string;
+  debt: bigint | number | string;
+  health_factor: bigint | number | string;
+  price_stale: boolean;
+}
+
 export class StellarService {
   private horizonUrl: string;
   private sorobanRpcUrl: string;
@@ -84,16 +102,21 @@ export class StellarService {
   private contractId: string;
   private sorobanServer: SorobanServer;
   private sorobanBreaker: CircuitBreaker;
-  private rpc: SorobanRpc.Server;
+  private rpc: rpc.Server;
   private lendingContractId: string;
+  private positionCache = new Map<string, { value: PositionResponse; expiresAt: number }>();
+  private transactionTimeoutMs: number;
+  private transactionPollIntervalMs: number;
 
-  constructor(rpcUrl: string, lendingContractId: string) {
-    this.rpc = new SorobanRpc.Server(rpcUrl);
-    this.lendingContractId = lendingContractId;
+  constructor(rpcUrl?: string, lendingContractId?: string) {
     this.horizonUrl = config.stellar.horizonUrl;
-    this.sorobanRpcUrl = config.stellar.sorobanRpcUrl;
+    this.sorobanRpcUrl = rpcUrl || config.stellar.sorobanRpcUrl;
     this.networkPassphrase = config.stellar.networkPassphrase;
-    this.contractId = config.stellar.contractId;
+    this.contractId = lendingContractId || config.stellar.contractId;
+    this.transactionTimeoutMs = config.stellar.transactionTimeoutMs;
+    this.transactionPollIntervalMs = config.stellar.transactionPollIntervalMs;
+    this.rpc = new rpc.Server(this.sorobanRpcUrl);
+    this.lendingContractId = this.contractId;
     this.sorobanServer = new SorobanServer(this.sorobanRpcUrl);
     this.sorobanBreaker = new CircuitBreaker({
       windowMs: config.circuitBreaker.windowMs,
@@ -112,6 +135,81 @@ export class StellarService {
       logger.error('Failed to fetch account:', error);
       throw new InternalServerError('Failed to fetch account information');
     }
+  }
+
+  /**
+   * Submit a signed classic (non-Soroban) transaction to Horizon.
+   * The lending `/submit` endpoint no longer uses this path; Soroban contract
+   * invocations go through `sendSorobanTransaction` / `waitForTransaction`.
+   */
+  async simulateView(method: string, params: Array<bigint | boolean> = []): Promise<unknown> {
+    const contractId = config.stellar.ammContractId;
+    if (!contractId) throw new Error('AMM_CONTRACT_ID is not configured');
+
+    const account = Keypair.random();
+    const contract = new Contract(contractId);
+    const scParams = params.map(value =>
+      typeof value === 'boolean'
+        ? nativeToScVal(value)
+        : nativeToScVal(value, { type: 'i128' })
+    );
+    const transaction = new TransactionBuilder(new Account(account.publicKey(), '0'), {
+      fee: BASE_FEE,
+      networkPassphrase: this.networkPassphrase,
+    })
+      .addOperation(contract.call(method, ...scParams))
+      .setTimeout(30)
+      .build();
+
+    const simulation = await this.sorobanServer.simulateTransaction(transaction);
+    if (!Api.isSimulationSuccess(simulation) || !simulation.result) {
+      throw new Error(Api.isSimulationError(simulation) ? simulation.error : 'Simulation failed');
+    }
+    return scValToNative(simulation.result.retval);
+  }
+
+  async getAmmQuote(amountIn: string, direction: 'a_for_b' | 'b_for_a') {
+    const fee = await this.simulateView('get_fee_bps');
+    const feeBps = typeof fee === 'bigint' ? fee : BigInt(String(fee));
+    let quote: any = await this.simulateView(
+      'get_swap_quote',
+      [BigInt(amountIn), feeBps, direction === 'a_for_b']
+    );
+    if (Array.isArray(quote) && (quote[0] === 'Ok' || quote[0] === 'ok')) quote = quote[1];
+    if (quote && typeof quote === 'object' && ('Ok' in quote || 'ok' in quote)) {
+      quote = (quote as any).Ok ?? (quote as any).ok;
+    }
+    return {
+      amountOut: String(quote.amount_out ?? quote.amountOut),
+      fee: String(quote.fee),
+      reserveAAfter: String(quote.reserve_a_after ?? quote.reserveAAfter),
+      reserveBAfter: String(quote.reserve_b_after ?? quote.reserveBAfter),
+    };
+  }
+
+  async getAmmPool() {
+    const contractId = config.stellar.ammContractId;
+    if (!contractId) throw new Error('AMM_CONTRACT_ID is not configured');
+    const [reserves, fee] = await Promise.all([
+      this.simulateView('get_reserves'),
+      this.simulateView('get_fee_bps'),
+    ]);
+    const reserveValues = reserves as unknown[];
+    const tokenKey = (name: 'token_a' | 'token_b') =>
+      xdr.LedgerKey.contractData(new xdr.LedgerKeyContractData({
+        contract: new Address(contractId).toScAddress(),
+        durability: xdr.ContractDataDurability.persistent(),
+        key: nativeToScVal(['pool', name], { type: ['symbol', 'symbol'] }),
+      }));
+    const entries = await this.sorobanServer.getLedgerEntries(tokenKey('token_a'), tokenKey('token_b'));
+    const tokens = entries.entries.map(entry => scValToNative(entry.val.contractData().val()));
+    return {
+      reserveA: String(reserveValues[0]),
+      reserveB: String(reserveValues[1]),
+      feeBps: String(fee),
+      tokenA: String(tokens[0]),
+      tokenB: String(tokens[1]),
+    };
   }
 
   async submitTransaction(txXdr: string): Promise<TransactionResponse> {
@@ -136,40 +234,281 @@ export class StellarService {
     }
   }
 
+  private parseSignedTransaction(signedXdr: string): Transaction | FeeBumpTransaction {
+    if (typeof signedXdr !== 'string' || signedXdr.trim() === '') {
+      throw new ValidationError('Invalid transaction XDR');
+    }
+    try {
+      return TransactionBuilder.fromXDR(signedXdr, this.networkPassphrase);
+    } catch (error) {
+      logger.warn('Failed to parse signed transaction XDR');
+      throw new ValidationError('Invalid transaction XDR');
+    }
+  }
+
+  /**
+   * Validate that the signed transaction's source matches the authenticated
+   * user, then submit it to Soroban RPC `sendTransaction`.
+   */
+  async submitSignedTransaction(
+    signedXdr: string,
+    expectedSourceAddress: string
+  ): Promise<TransactionResponse> {
+    const tx = this.parseSignedTransaction(signedXdr);
+    const sourceAccount: string =
+      'innerTransaction' in tx && tx.innerTransaction
+        ? tx.innerTransaction.source
+        : (tx as Transaction).source;
+
+    if (sourceAccount !== expectedSourceAddress) {
+      throw new ForbiddenError(
+        'Transaction source account does not match authenticated user address'
+      );
+    }
+
+    return this.sendSorobanTransactionTx(tx);
+  }
+
+  /** Submit a signed Soroban transaction via RPC `sendTransaction`. */
+  async sendSorobanTransaction(signedXdr: string): Promise<TransactionResponse> {
+    return this.sendSorobanTransactionTx(this.parseSignedTransaction(signedXdr));
+  }
+
+  private async sendSorobanTransactionTx(
+    tx: Transaction | FeeBumpTransaction
+  ): Promise<TransactionResponse> {
+    const maxAttempts = config.request.maxRetries + 1;
+    let lastStatus = 'TRY_AGAIN_LATER';
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      let response: Api.SendTransactionResponse;
+      try {
+        response = await this.sorobanBreaker.exec(() =>
+          this.sorobanServer.sendTransaction(tx)
+        );
+      } catch (error: any) {
+        logger.error('Soroban transaction submission failed:', error);
+        throw this.toRpcError(error, 'Failed to submit Soroban transaction');
+      }
+
+      const status = String(response.status).toUpperCase();
+      if (status === 'PENDING' || status === 'DUPLICATE') {
+        return {
+          success: true,
+          transactionHash: response.hash,
+          status: 'pending',
+        };
+      }
+
+      if (status === 'TRY_AGAIN_LATER') {
+        lastStatus = status;
+        if (attempt < maxAttempts - 1) {
+          const delay = Math.min(
+            config.request.retryInitialDelayMs * 2 ** attempt,
+            config.request.retryMaxDelayMs
+          );
+          await new Promise((resolve) => setTimeout(resolve, delay));
+        }
+        continue;
+      }
+
+      // ERROR (or any unknown status): surface the decoded result code.
+      return {
+        success: false,
+        transactionHash: response.hash,
+        status: 'failed',
+        error: this.decodeSorobanError(
+          response.errorResult ?? (response as any).errorResultXdr
+        ),
+      };
+    }
+
+    return {
+      success: false,
+      status: 'failed',
+      error: `Transaction submission failed after ${maxAttempts} attempts (${lastStatus})`,
+    };
+  }
+
+  /**
+   * Poll Soroban RPC `getTransaction` until SUCCESS/FAILED or timeout.
+   * On timeout returns `{ status: 'pending' }` with the hash instead of throwing.
+   */
+  async waitForTransaction(
+    txHash: string,
+    timeoutMs: number = this.transactionTimeoutMs
+  ): Promise<TransactionResponse> {
+    if (typeof txHash !== 'string' || txHash.trim() === '') {
+      throw new ValidationError('Transaction hash is required');
+    }
+    if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
+      throw new ValidationError('Timeout must be a non-negative number');
+    }
+
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      let response: Api.GetTransactionResponse;
+      try {
+        response = await this.sorobanBreaker.exec(() =>
+          this.sorobanServer.getTransaction(txHash)
+        );
+      } catch (error: any) {
+        logger.error('Error polling Soroban transaction:', error);
+        throw this.toRpcError(error, 'Failed to monitor transaction');
+      }
+
+      const status = String(response.status).toUpperCase();
+      if (status === 'SUCCESS') {
+        const successResponse = response as Api.GetSuccessfulTransactionResponse;
+        const result: TransactionResponse = {
+          success: true,
+          transactionHash: txHash,
+          status: 'success',
+          ledger: successResponse.ledger,
+        };
+        const returnValue = this.decodeReturnValue(successResponse.returnValue);
+        if (returnValue !== undefined) {
+          result.returnValue = returnValue;
+        }
+        return result;
+      }
+
+      if (status === 'FAILED') {
+        const failedResponse = response as Api.GetFailedTransactionResponse;
+        return {
+          success: false,
+          transactionHash: txHash,
+          status: 'failed',
+          ledger: failedResponse.ledger,
+          error: this.decodeSorobanError(failedResponse.resultXdr),
+        };
+      }
+
+      const remaining = timeoutMs - (Date.now() - start);
+      if (remaining <= 0) break;
+      await new Promise((resolve) =>
+        setTimeout(resolve, Math.min(this.transactionPollIntervalMs, remaining))
+      );
+    }
+
+    return {
+      success: false,
+      transactionHash: txHash,
+      status: 'pending',
+      message: 'Transaction confirmation timeout',
+    };
+  }
+
+  private toRpcError(error: any, fallbackMessage: string): ApiError {
+    if (error instanceof ApiError) return error;
+    if (error?.message === 'Circuit is open') {
+      return new InternalServerError('Soroban RPC circuit breaker is open');
+    }
+    return new InternalServerError(fallbackMessage);
+  }
+
+  private decodeReturnValue(value: unknown): unknown {
+    if (value === undefined || value === null) return undefined;
+    if (typeof scValToNative !== 'function') return undefined;
+    try {
+      return scValToNative(value as xdr.ScVal);
+    } catch (error) {
+      logger.warn('Failed to decode Soroban return value:', error);
+      return undefined;
+    }
+  }
+
+  private decodeSorobanError(errorResult: unknown): string {
+    if (!errorResult) return 'Transaction failed';
+    try {
+      const result =
+        errorResult instanceof xdr.TransactionResult
+          ? errorResult
+          : typeof errorResult === 'string'
+            ? xdr.TransactionResult.fromXDR(errorResult, 'base64')
+            : (errorResult as xdr.TransactionResult);
+      const outcome = result.result();
+      const code = outcome.switch().name;
+      if (code !== 'txFailed') return code;
+      const opCodes: string[] = (outcome.results() ?? []).map((op: any) => {
+        try {
+          const tr = op.tr();
+          if (tr.switch().name === 'invokeHostFunction') {
+            return tr.invokeHostFunctionResult().switch().name;
+          }
+          return tr.switch().name;
+        } catch {
+          return op.switch().name;
+        }
+      });
+      return opCodes.length > 0 ? `${code}: ${opCodes.join(', ')}` : code;
+    } catch (error) {
+      logger.warn('Failed to decode Soroban error result:', error);
+      return 'Transaction failed';
+    }
+  }
+
+  private async buildContractTransaction(
+    userAddress: string,
+    method: string,
+    params: xdr.ScVal[]
+  ): Promise<PreparedTransactionResponse> {
+    const account = await this.getAccount(userAddress);
+    const contract = new Contract(this.contractId);
+    const operation = contract.call(method, ...params);
+
+    const transaction = new TransactionBuilder(account, {
+      fee: BASE_FEE,
+      networkPassphrase: this.networkPassphrase,
+    })
+      .addOperation(operation)
+      .setTimeout(30)
+      .build();
+
+    const preparedTx = await this.sorobanBreaker.exec(() =>
+      this.sorobanServer.prepareTransaction(transaction)
+    );
+
+    return {
+      xdr: preparedTx.toXDR(),
+      networkPassphrase: this.networkPassphrase,
+    };
+  }
+
+  private async buildLendingTransaction(
+    operation: LendingOperation,
+    userAddress: string,
+    assetAddress: string | undefined,
+    amount: string
+  ): Promise<PreparedTransactionResponse> {
+    const parsedAmount = BigInt(amount);
+    if (parsedAmount <= 0n) {
+      throw new ValidationError('Amount must be greater than zero');
+    }
+
+    const [singleAssetMethod, multiAssetMethod] = LENDING_METHODS[operation];
+    const method = assetAddress ? multiAssetMethod : singleAssetMethod;
+    const params: xdr.ScVal[] = [new Address(userAddress).toScVal()];
+    if (assetAddress) {
+      params.push(new Address(assetAddress).toScVal());
+    }
+    params.push(nativeToScVal(parsedAmount, { type: 'i128' }));
+
+    return this.buildContractTransaction(userAddress, method, params);
+  }
+
   async buildDepositTransaction(
     userAddress: string,
     assetAddress: string | undefined,
-    amount: string,
-    userSecret: string
-  ): Promise<string> {
+    amount: string
+  ): Promise<PreparedTransactionResponse> {
     try {
-      const sourceKeypair = Keypair.fromSecret(userSecret);
-      const account = await this.getAccount(userAddress);
-
-      const contract = new Contract(this.contractId);
-      
-      const params = [
-        new Address(userAddress).toScVal(),
-        assetAddress ? new Address(assetAddress).toScVal() : xdr.ScVal.scvVoid(),
-        nativeToScVal(BigInt(amount), { type: 'i128' }),
-      ];
-
-      const operation = contract.call('deposit_collateral', ...params);
-
-      const transaction = new TransactionBuilder(account, {
-        fee: BASE_FEE,
-        networkPassphrase: this.networkPassphrase,
-      })
-        .addOperation(operation)
-        .setTimeout(30)
-        .build();
-
-      const preparedTx = await this.sorobanBreaker.exec(() =>
-        this.sorobanServer.prepareTransaction(transaction)
+      return await this.buildLendingTransaction(
+        'deposit',
+        userAddress,
+        assetAddress,
+        amount
       );
-      preparedTx.sign(sourceKeypair);
-
-      return preparedTx.toXDR();
     } catch (error) {
       logger.error('Failed to build deposit transaction:', error);
       throw new InternalServerError('Failed to build deposit transaction');
@@ -179,37 +518,15 @@ export class StellarService {
   async buildBorrowTransaction(
     userAddress: string,
     assetAddress: string | undefined,
-    amount: string,
-    userSecret: string
-  ): Promise<string> {
+    amount: string
+  ): Promise<PreparedTransactionResponse> {
     try {
-      const sourceKeypair = Keypair.fromSecret(userSecret);
-      const account = await this.getAccount(userAddress);
-
-      const contract = new Contract(this.contractId);
-      
-      const params = [
-        new Address(userAddress).toScVal(),
-        assetAddress ? new Address(assetAddress).toScVal() : xdr.ScVal.scvVoid(),
-        nativeToScVal(BigInt(amount), { type: 'i128' }),
-      ];
-
-      const operation = contract.call('borrow_asset', ...params);
-
-      const transaction = new TransactionBuilder(account, {
-        fee: BASE_FEE,
-        networkPassphrase: this.networkPassphrase,
-      })
-        .addOperation(operation)
-        .setTimeout(30)
-        .build();
-
-      const preparedTx = await this.sorobanBreaker.exec(() =>
-        this.sorobanServer.prepareTransaction(transaction)
+      return await this.buildLendingTransaction(
+        'borrow',
+        userAddress,
+        assetAddress,
+        amount
       );
-      preparedTx.sign(sourceKeypair);
-
-      return preparedTx.toXDR();
     } catch (error) {
       logger.error('Failed to build borrow transaction:', error);
       throw new InternalServerError('Failed to build borrow transaction');
@@ -219,37 +536,15 @@ export class StellarService {
   async buildRepayTransaction(
     userAddress: string,
     assetAddress: string | undefined,
-    amount: string,
-    userSecret: string
-  ): Promise<string> {
+    amount: string
+  ): Promise<PreparedTransactionResponse> {
     try {
-      const sourceKeypair = Keypair.fromSecret(userSecret);
-      const account = await this.getAccount(userAddress);
-
-      const contract = new Contract(this.contractId);
-      
-      const params = [
-        new Address(userAddress).toScVal(),
-        assetAddress ? new Address(assetAddress).toScVal() : xdr.ScVal.scvVoid(),
-        nativeToScVal(BigInt(amount), { type: 'i128' }),
-      ];
-
-      const operation = contract.call('repay_debt', ...params);
-
-      const transaction = new TransactionBuilder(account, {
-        fee: BASE_FEE,
-        networkPassphrase: this.networkPassphrase,
-      })
-        .addOperation(operation)
-        .setTimeout(30)
-        .build();
-
-      const preparedTx = await this.sorobanBreaker.exec(() =>
-        this.sorobanServer.prepareTransaction(transaction)
+      return await this.buildLendingTransaction(
+        'repay',
+        userAddress,
+        assetAddress,
+        amount
       );
-      preparedTx.sign(sourceKeypair);
-
-      return preparedTx.toXDR();
     } catch (error) {
       logger.error('Failed to build repay transaction:', error);
       throw new InternalServerError('Failed to build repay transaction');
@@ -259,37 +554,15 @@ export class StellarService {
   async buildWithdrawTransaction(
     userAddress: string,
     assetAddress: string | undefined,
-    amount: string,
-    userSecret: string
-  ): Promise<string> {
+    amount: string
+  ): Promise<PreparedTransactionResponse> {
     try {
-      const sourceKeypair = Keypair.fromSecret(userSecret);
-      const account = await this.getAccount(userAddress);
-
-      const contract = new Contract(this.contractId);
-      
-      const params = [
-        new Address(userAddress).toScVal(),
-        assetAddress ? new Address(assetAddress).toScVal() : xdr.ScVal.scvVoid(),
-        nativeToScVal(BigInt(amount), { type: 'i128' }),
-      ];
-
-      const operation = contract.call('withdraw_collateral', ...params);
-
-      const transaction = new TransactionBuilder(account, {
-        fee: BASE_FEE,
-        networkPassphrase: this.networkPassphrase,
-      })
-        .addOperation(operation)
-        .setTimeout(30)
-        .build();
-
-      const preparedTx = await this.sorobanBreaker.exec(() =>
-        this.sorobanServer.prepareTransaction(transaction)
+      return await this.buildLendingTransaction(
+        'withdraw',
+        userAddress,
+        assetAddress,
+        amount
       );
-      preparedTx.sign(sourceKeypair);
-
-      return preparedTx.toXDR();
     } catch (error) {
       logger.error('Failed to build withdraw transaction:', error);
       throw new InternalServerError('Failed to build withdraw transaction');
@@ -350,6 +623,18 @@ export class StellarService {
   async fetchActivityByLedgerRange(params: FetchActivityParams): Promise<FetchActivityResult> {
     const { startLedger, startEventIndex, limit } = params;
 
+    // Boundary validation: reject non-positive limits and negative cursors so
+    // pagination cannot silently return inconsistent slices.
+    if (!Number.isInteger(limit) || limit <= 0) {
+      throw new InternalServerError('limit must be a positive integer');
+    }
+    if (startLedger !== null && (!Number.isInteger(startLedger) || startLedger < 1)) {
+      throw new InternalServerError('startLedger must be a positive integer or null');
+    }
+    if (startEventIndex !== null && (!Number.isInteger(startEventIndex) || startEventIndex < 0)) {
+      throw new InternalServerError('startEventIndex must be a non-negative integer or null');
+    }
+
     // Determine start ledger for RPC call
     // If cursor provided, start from that ledger
     // Otherwise, use a reasonable lookback (e.g., last 1000 ledgers)
@@ -358,7 +643,7 @@ export class StellarService {
     const toLedger = currentLedger;
 
     // Build event filters for lending contract
-    const filters: SorobanRpc.EventFilter[] = [
+    const filters: rpc.Api.EventFilter[] = [
       {
         type: 'contract',
         contractIds: [this.lendingContractId],
@@ -401,8 +686,10 @@ export class StellarService {
     });
 
     // Determine if there are more events
-    // We requested `limit` events; if we got exactly `limit`, there may be more
-    const hasMore = filteredEvents.length >= limit;
+    // We requested `limit` events; if we got more than `limit`, there are more.
+    // Using `>` (not `>=`) avoids reporting hasMore=true when the page is exactly full
+    // and no further events exist beyond it.
+    const hasMore = filteredEvents.length > limit;
 
     return {
       events: filteredEvents.slice(0, limit),
@@ -424,6 +711,13 @@ export class StellarService {
   ): Promise<FetchActivityResult> {
     const { userAddress, startLedger, startEventIndex, limit } = params;
 
+    if (typeof userAddress !== 'string' || userAddress.length === 0) {
+      throw new InternalServerError('userAddress is required');
+    }
+    if (!Number.isInteger(limit) || limit <= 0) {
+      throw new InternalServerError('limit must be a positive integer');
+    }
+
     // Fetch all activity first (same as general fetch)
     const { events, hasMore: generalHasMore } = await this.fetchActivityByLedgerRange({
       startLedger,
@@ -438,9 +732,11 @@ export class StellarService {
       return event.user.toLowerCase() === userAddress.toLowerCase();
     });
 
-    // If we filtered out too many, we might need to fetch more
-    // For simplicity, we return what we have and let the client paginate
-    const hasMore = generalHasMore || userEvents.length >= limit;
+    // hasMore must reflect whether the *user-filtered* stream has more pages.
+    // If the general stream has more, we cannot be sure the user stream is exhausted,
+    // so we conservatively report hasMore=true. Otherwise, only report true when
+    // the user-filtered page is strictly larger than the requested limit.
+    const hasMore = generalHasMore || userEvents.length > limit;
 
     return {
       events: userEvents.slice(0, limit),
@@ -463,9 +759,9 @@ export class StellarService {
    * Extracts event type, user address, amount, asset, and assigns
    * stable event indices within each ledger.
    */
-  private parseEvents(rawEvents: RawContractEvent[]): ActivityEvent[] {
+  private parseEvents(rawEvents: rpc.Api.EventResponse[]): ActivityEvent[] {
     // Group by ledger to assign event indices
-    const ledgerGroups = new Map<number, RawContractEvent[]>();
+    const ledgerGroups = new Map<number, rpc.Api.EventResponse[]>();
 
     for (const event of rawEvents) {
       const existing = ledgerGroups.get(event.ledger) ?? [];
@@ -506,7 +802,7 @@ export class StellarService {
    * @returns Parsed event or null if unparseable
    */
   private parseSingleEvent(
-    event: RawContractEvent,
+    event: rpc.Api.EventResponse,
     ledgerSequence: number,
     eventIndex: number
   ): ActivityEvent | null {
@@ -533,7 +829,7 @@ export class StellarService {
         txHash: event.txHash,
       };
     } catch (error) {
-      console.warn('Failed to parse event:', event.id, error);
+      logger.warn('Failed to parse event:', event.id, error);
       return null;
     }
   }
@@ -556,11 +852,17 @@ export class StellarService {
 
   /**
    * Parse address from ScVal.
+   *
+   * `ScAddress` has no meaningful `toString()` override, so calling it
+   * directly yields the literal string "[object Object]". The address must be
+   * converted back to its strkey form via `Address.fromScAddress`, otherwise
+   * every parsed event reports a bogus user and user-scoped activity queries
+   * can never match.
    */
   private parseAddress(val: xdr.ScVal | undefined): string {
     if (!val) return '';
     try {
-      return val.address().toString();
+      return Address.fromScAddress(val.address()).toString();
     } catch {
       return '';
     }
@@ -574,15 +876,22 @@ export class StellarService {
       // Assuming value is a Map with 'amount' and 'asset' keys
       // Adjust based on actual contract event structure
       const map = val.map();
+      if (!map) {
+        return { amount: '0', asset: '' };
+      }
       let amount = '0';
       let asset = '';
 
-      for (const entry of map) {
+      for (const entry of map ?? []) {
         const key = entry.key().sym().toString();
         if (key === 'amount') {
-          amount = entry.val().i128().lo().toString();
+          // An i128 is a two's-complement 128-bit integer split into a signed
+          // high word and an unsigned low word. Reading `lo()` alone silently
+          // saturates at 2^64 - 1, so reassemble the full signed value.
+          const i128 = entry.val().i128();
+          amount = ((BigInt(i128.hi().toString()) << 64n) + BigInt(i128.lo().toString())).toString();
         } else if (key === 'asset') {
-          asset = entry.val().address().toString();
+          asset = Address.fromScAddress(entry.val().address()).toString();
         }
       }
 
@@ -590,13 +899,14 @@ export class StellarService {
     } catch {
       return { amount: '0', asset: '' };
     }
+  }
 
   public parseAmmEventTopic(topics: unknown): AmmEventTopic | null {
-    if (!Array.isArray(topics) || topics.length !== 3) {
+    if (!Array.isArray(topics) || (topics.length !== 3 && topics.length !== 4)) {
       return null;
     }
 
-    const [module, version, kind] = topics;
+    const [module, version, kind, user] = topics;
     if (
       module !== AMM_EVENT_TOPIC_MODULE ||
       version !== AMM_EVENT_TOPIC_VERSION ||
@@ -606,8 +916,28 @@ export class StellarService {
     }
 
     const eventKind = kind as AmmEventKind;
-    if (!['swap', 'add_liquidity', 'remove_liquidity'].includes(eventKind)) {
+    if (
+      ![
+        'swap',
+        'add_liquidity',
+        'remove_liquidity',
+        'flash_swap',
+        'flash_swap_repay',
+      ].includes(eventKind)
+    ) {
       return null;
+    }
+
+    if (topics.length === 4) {
+      if (typeof user !== 'string' || !/^[GC][A-Z2-7]{55}$/.test(user)) {
+        return null;
+      }
+      return {
+        module: AMM_EVENT_TOPIC_MODULE,
+        version: AMM_EVENT_TOPIC_VERSION,
+        kind: eventKind,
+        user,
+      };
     }
 
     return {
@@ -617,7 +947,52 @@ export class StellarService {
     };
   }
 
+  private normalizeAmmEventData(
+    rawData: Record<string, unknown>,
+    topic: AmmEventTopic
+  ): Record<string, unknown> {
+    const normalized: Record<string, unknown> = { ...rawData };
+    if (topic.user && normalized.user === undefined) {
+      normalized.user = topic.user;
+    }
+    if (topic.user && normalized.event === undefined) {
+      normalized.event = topic.kind;
+    }
+    for (const key of [
+      'amount_in',
+      'amount_out',
+      'amount_a',
+      'amount_b',
+      'shares_minted',
+      'shares_burned',
+    ]) {
+      if (typeof normalized[key] === 'bigint') {
+        normalized[key] = (normalized[key] as bigint).toString();
+      }
+    }
+    if (typeof normalized.timestamp === 'bigint') {
+      normalized.timestamp = Number(normalized.timestamp);
+    }
+    return normalized;
+  }
+
+  public decodeAmmEventXdr(xdrBase64: string): AmmEventDecodeResult | null {
+    try {
+      const contractEvent = xdr.ContractEvent.fromXDR(xdrBase64, 'base64');
+      const v0 = contractEvent.body().v0();
+      const topics = v0.topics().map((t) => scValToNative(t));
+      const rawData = scValToNative(v0.data());
+      return this.decodeAmmEvent({ topics, data: rawData });
+    } catch {
+      return null;
+    }
+  }
+
   public decodeAmmEvent(rawEvent: unknown): AmmEventDecodeResult | null {
+    if (typeof rawEvent === 'string') {
+      return this.decodeAmmEventXdr(rawEvent);
+    }
+
     if (!rawEvent || typeof rawEvent !== 'object') {
       return null;
     }
@@ -632,8 +1007,21 @@ export class StellarService {
       return null;
     }
 
-    const data = event.data as unknown as AmmEventV1;
+    const normalized = this.normalizeAmmEventData(
+      event.data as Record<string, unknown>,
+      topic
+    );
+    const data = normalized as unknown as AmmEventV1;
     if (data.schema_version !== 1 || data.event !== topic.kind) {
+      return null;
+    }
+
+    // Boundary validation: reject malformed payloads so downstream consumers
+    // never see a partially-populated AmmEventV1.
+    if (
+      data.event === 'swap' &&
+      (typeof data.amount_in !== 'string' || typeof data.amount_out !== 'string')
+    ) {
       return null;
     }
 
@@ -654,6 +1042,96 @@ export class StellarService {
         (decoded: AmmEventDecodeResult | null): decoded is AmmEventDecodeResult =>
           decoded !== null
       );
+  }
+
+  /**
+   * Simulate a read-only Soroban contract view function through the circuit breaker
+   * and decode its return value via `scValToNative`.
+   */
+  async simulateView<T = unknown>(method: string, args: xdr.ScVal[] = []): Promise<T> {
+    try {
+      const account = new Account(SIMULATION_SOURCE_ACCOUNT, '0');
+      const contract = new Contract(this.contractId);
+      const operation = contract.call(method, ...args);
+
+      const tx = new TransactionBuilder(account, {
+        fee: BASE_FEE,
+        networkPassphrase: this.networkPassphrase,
+      })
+        .addOperation(operation)
+        .setTimeout(30)
+        .build();
+
+      const simResponse = await this.sorobanBreaker.exec(() =>
+        this.sorobanServer.simulateTransaction(tx)
+      );
+
+      if (Api.isSimulationError(simResponse) || !Api.isSimulationSuccess(simResponse)) {
+        logger.error('Soroban simulation returned an error', {
+          method,
+          error: Api.isSimulationError(simResponse) ? simResponse.error : 'Unexpected simulation state',
+        });
+        throw new ServiceUnavailableError('Unable to simulate contract view');
+      }
+
+      if (!simResponse.result?.retval) {
+        logger.error('Soroban simulation returned no retval', { method });
+        throw new ServiceUnavailableError('Unable to simulate contract view');
+      }
+
+      return scValToNative(simResponse.result.retval) as T;
+    } catch (error) {
+      if (error instanceof ServiceUnavailableError) {
+        throw error;
+      }
+      logger.error('Soroban view simulation failed', { method, error });
+      throw new ServiceUnavailableError('Unable to simulate contract view');
+    }
+  }
+
+  /**
+   * Clear the in-memory position cache.
+   */
+  clearPositionCache(): void {
+    this.positionCache.clear();
+  }
+
+  /**
+   * Fetch a user's lending position by simulating `get_position_v2` and
+   * `compute_debt_view`, with optional short in-memory caching.
+   */
+  async getPosition(address: string): Promise<PositionResponse> {
+    const ttlMs = config.cache.positionTtlMs;
+    if (ttlMs > 0) {
+      const cached = this.positionCache.get(address);
+      if (cached && Date.now() < cached.expiresAt) {
+        return cached.value;
+      }
+    }
+
+    const userScVal = new Address(address).toScVal();
+    const [summary, debtWithInterest] = await Promise.all([
+      this.simulateView<PositionSummaryV2Native>('get_position_v2', [userScVal]),
+      this.simulateView<bigint | number | string>('compute_debt_view', [userScVal]),
+    ]);
+
+    const position: PositionResponse = {
+      userAddress: address,
+      collateral: BigInt(summary.collateral ?? 0).toString(),
+      debt: BigInt(summary.debt ?? 0).toString(),
+      debtWithInterest: BigInt(debtWithInterest ?? 0).toString(),
+      healthFactor: BigInt(summary.health_factor ?? 0).toString(),
+      priceStale: Boolean(summary.price_stale),
+    };
+
+    if (ttlMs > 0) {
+      this.positionCache.set(address, {
+        value: position,
+        expiresAt: Date.now() + ttlMs,
+      });
+    }
+
+    return position;
   }
 
   async healthCheck(): Promise<{ horizon: boolean; sorobanRpc: boolean }> {

@@ -1,128 +1,77 @@
-//! Tests for `Bridge::admit_inbound` rolling-window reset: verifies that once
-//! the window expires the full cap is available again at the next boundary tick.
-//!
-//! # Coverage
-//!
-//! 1. Fill cap, advance to exact boundary, full-cap admit succeeds.
-//! 2. Admit at `boundary - 1` still counts against the old window.
-//! 3. Two partial admits accumulate within one window; reset cleanly at next.
-//! 4. Long idle gap spanning multiple windows: only one full cap is available.
+//! Tests for bridge cap-window rollover behaviour.
 
-#[cfg(test)]
-mod window_rollover_tests {
-    use crate::{Bridge, ValidatorSet};
+use crate::test_util::setup_bridge;
+use crate::BridgeError;
+use soroban_sdk::Env;
 
-    const CAP: i128 = 1_000;
-    const DAY: u64 = 86_400;
+#[test]
+fn test_window_does_not_roll_before_end() {
+    let env = Env::default();
+    env.mock_all_auths();
 
-    /// Create a Bridge configured with `max_per_window = CAP` and `window_size = DAY`.
-    /// The window starts at time 0.
-    fn make_bridge() -> Bridge {
-        let vs = ValidatorSet { validators: vec![vec![1, 2, 3]] };
-        let mut b = Bridge::new(vs);
-        b.set_inbound_cap(CAP, DAY, 0).expect("set_inbound_cap must succeed");
-        b
-    }
+    let (_, client, _) = setup_bridge(&env);
+    client.set_inbound_cap(&500i128, &1000u64, &200u64);
 
-    // -- Test 1: full-cap admit succeeds at exact boundary --
+    assert_eq!(client.try_admit_inbound(&500i128, &200u64), Ok(Ok(())));
+    // One second before window end (200 + 1000 - 1 = 1199): must not roll.
+    assert_eq!(
+        client.try_admit_inbound(&1i128, &1199u64),
+        Err(Ok(BridgeError::InboundCapExceeded))
+    );
+}
 
-    /// Fill the window completely, advance to the boundary tick, then assert a
-    /// fresh full-cap admit succeeds. This is the core rollover behaviour.
-    #[test]
-    fn test_full_cap_available_at_exact_boundary() {
-        let mut bridge = make_bridge();
+#[test]
+fn test_window_rolls_at_exact_end() {
+    let env = Env::default();
+    env.mock_all_auths();
 
-        // Fill the cap within the first window.
-        bridge.admit_inbound(CAP, 10).expect("cap fill must succeed");
-        // Still within the first window — must be rejected.
-        assert!(
-            bridge.admit_inbound(1, 20).is_err(),
-            "cap exceeded within window"
-        );
+    let (_, client, _) = setup_bridge(&env);
+    client.set_inbound_cap(&500i128, &1000u64, &200u64);
 
-        // Advance to the exact window boundary.
-        let boundary = 0 + DAY;
-        bridge
-            .admit_inbound(CAP, boundary)
-            .expect("full cap must be available at the exact boundary tick");
+    assert_eq!(client.try_admit_inbound(&500i128, &200u64), Ok(Ok(())));
+    // Exactly at window end (200 + 1000 = 1200): rolls and resets total.
+    assert_eq!(client.try_admit_inbound(&500i128, &1200u64), Ok(Ok(())));
+}
 
-        assert_eq!(
-            bridge.window_inbound_total, CAP,
-            "window total must equal CAP after fresh full-cap admit"
-        );
-    }
+#[test]
+fn test_window_rolls_across_multiple_windows() {
+    let env = Env::default();
+    env.mock_all_auths();
 
-    // -- Test 2: admit at boundary - 1 counts against old window --
+    let (_, client, _) = setup_bridge(&env);
+    client.set_outbound_cap(&500i128, &1000u64, &0u64);
 
-    /// An admit at `boundary - 1` is still inside the original window and
-    /// must be rejected when the cap is already exhausted.
-    #[test]
-    fn test_admit_at_boundary_minus_one_uses_old_window() {
-        let mut bridge = make_bridge();
+    assert_eq!(client.try_admit_outbound(&500i128, &0u64), Ok(Ok(())));
 
-        bridge.admit_inbound(CAP, 10).expect("fill cap");
+    // Jump 5 windows ahead; new window anchors at t = 5500.
+    assert_eq!(client.try_admit_outbound(&400i128, &5500u64), Ok(Ok(())));
+    // Within [5500, 6500), only 100 remains.
+    assert_eq!(
+        client.try_admit_outbound(&101i128, &6499u64),
+        Err(Ok(BridgeError::OutboundCapExceeded))
+    );
+    assert_eq!(client.try_admit_outbound(&100i128, &6499u64), Ok(Ok(())));
 
-        let boundary_minus_one = DAY - 1;
-        let result = bridge.admit_inbound(1, boundary_minus_one);
-        assert!(
-            result.is_err(),
-            "admit at boundary - 1 must still count against the old (exhausted) window"
-        );
-        // The total must remain unchanged — the rejected call must not mutate state.
-        assert_eq!(bridge.window_inbound_total, CAP);
-    }
+    // At t = 6500, rolls again.
+    assert_eq!(client.try_admit_outbound(&500i128, &6500u64), Ok(Ok(())));
+}
 
-    // -- Test 3: partial admits accumulate then reset at next window --
+#[test]
+fn test_window_rollover_inbound_and_outbound_independent() {
+    let env = Env::default();
+    env.mock_all_auths();
 
-    /// Two partial admits within one window must accumulate correctly;
-    /// after the window boundary the running total resets to zero.
-    #[test]
-    fn test_partial_admits_accumulate_and_reset_at_boundary() {
-        let mut bridge = make_bridge();
+    let (_, client, _) = setup_bridge(&env);
+    client.set_inbound_cap(&500i128, &100u64, &0u64);
+    client.set_outbound_cap(&500i128, &500u64, &0u64);
 
-        // First partial admit at t=10.
-        bridge.admit_inbound(300, 10).expect("first partial admit");
-        assert_eq!(bridge.window_inbound_total, 300);
+    assert_eq!(client.try_admit_inbound(&500i128, &0u64), Ok(Ok(())));
+    assert_eq!(client.try_admit_outbound(&500i128, &0u64), Ok(Ok(())));
 
-        // Second partial admit at t=20.
-        bridge.admit_inbound(400, 20).expect("second partial admit");
-        assert_eq!(bridge.window_inbound_total, 700, "cumulative total must be 700");
-
-        // A third would push over the cap (700 + 400 > 1000).
-        assert!(bridge.admit_inbound(400, 30).is_err(), "over cap must fail");
-
-        // Advance to the next window boundary.
-        bridge
-            .admit_inbound(CAP, DAY)
-            .expect("full cap must be available in the new window");
-        assert_eq!(
-            bridge.window_inbound_total, CAP,
-            "window total after rollover must equal fresh admit amount"
-        );
-    }
-
-    // -- Test 4: long idle gap spanning multiple windows --
-
-    /// After a long idle period spanning several windows only one full cap is
-    /// available — not a multiple. The rollover does not accumulate credits.
-    #[test]
-    fn test_long_idle_gap_credits_only_one_window() {
-        let mut bridge = make_bridge();
-
-        // Fill the first window.
-        bridge.admit_inbound(CAP, 10).expect("fill cap in first window");
-
-        // Jump far into the future — 10 window-lengths later.
-        let far_future = DAY * 10 + 5;
-        // The cap must be fully available (not 10 × CAP).
-        bridge
-            .admit_inbound(CAP, far_future)
-            .expect("full cap must be available after a long idle gap");
-
-        // One more unit must be rejected — no accumulation across multiple windows.
-        assert!(
-            bridge.admit_inbound(1, far_future + 1).is_err(),
-            "no extra credit for idle windows: only one cap's worth is available"
-        );
-    }
+    // At t = 100, inbound rolls but outbound is still within its 500s window.
+    assert_eq!(client.try_admit_inbound(&500i128, &100u64), Ok(Ok(())));
+    assert_eq!(
+        client.try_admit_outbound(&1i128, &100u64),
+        Err(Ok(BridgeError::OutboundCapExceeded))
+    );
 }

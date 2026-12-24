@@ -18,9 +18,13 @@ fn setup() -> (
     let id = env.register(AmmContract, ());
     let amm = AmmContractClient::new(&env, &id);
     let token = TokenClient::new(&env, &id);
-    let alice = Address::generate(&env);
+    let admin = Address::generate(&env);
+    let token_a = crate::swap_test_util::register_token(&env);
+    let token_b = crate::swap_test_util::register_token(&env);
+    let alice = crate::swap_test_util::new_trader(&env, &token_a, &token_b);
     let bob = Address::generate(&env);
-    amm.add_liquidity(&alice, &100_000, &200_000);
+    amm.init_pool(&admin, &0, &0, &token_a, &token_b);
+    amm.add_liquidity(&alice, &100_000, &200_000, &0, &0, &0, &u64::MAX);
     (env, id, amm, token, alice, bob)
 }
 
@@ -57,29 +61,29 @@ fn transfer_from_respects_allowance_and_expiry() {
 #[test]
 fn minimum_liquidity_not_transferable() {
     let (_env, id, amm, token, alice, receiver) = setup();
-    let contract_address = id.clone();
+    // The locked minimum is tracked separately, so the contract has no
+    // spendable LP balance at all.
     assert_eq!(
-        token.balance(&contract_address),
+        amm.get_locked_liquidity(),
         crate::liquidity_math::MINIMUM_LIQUIDITY
     );
+    assert_eq!(token.balance(&id), 0);
     let receiver = MuxedAddress::from(&receiver);
-    assert!(token
-        .try_transfer(&contract_address, &receiver, &1)
-        .is_err());
+    assert!(token.try_transfer(&id, &receiver, &1).is_err());
     assert_eq!(
-        token.balance(&contract_address),
+        amm.get_locked_liquidity(),
         crate::liquidity_math::MINIMUM_LIQUIDITY
     );
     assert_eq!(
         amm.get_total_supply(),
-        token.balance(&contract_address) + token.balance(&alice)
+        amm.get_locked_liquidity() + token.balance(&alice)
     );
 }
 
 #[test]
 fn transfer_during_flash_rejected() {
     let (env, _id, amm, token, alice, bob) = setup();
-    amm.flash_swap_a_for_b(&100, &soroban_sdk::Bytes::new(&env));
+    amm.flash_swap_a_for_b(&alice, &100, &soroban_sdk::Bytes::new(&env));
     let recipient = MuxedAddress::from(&bob);
 
     assert!(token.try_transfer(&alice, &recipient, &1).is_err());
@@ -92,7 +96,7 @@ fn receiver_can_remove_liquidity() {
     let recipient = MuxedAddress::from(&bob);
     token.transfer(&alice, &recipient, &transferred);
 
-    let (amount_a, amount_b) = amm.remove_liquidity(&bob, &transferred);
+    let (amount_a, amount_b) = amm.remove_liquidity(&bob, &transferred, &0, &0, &u64::MAX);
 
     assert!(amount_a > 0);
     assert!(amount_b > 0);

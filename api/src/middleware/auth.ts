@@ -1,19 +1,17 @@
-import crypto from 'crypto';
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { config } from '../config';
 import { UnauthorizedError } from '../utils/errors';
+import { assertHookHmac } from '../utils/hookHmac';
 
 export interface AuthRequest extends Request {
   user?: {
     address: string;
+    network?: string;
+    auth_method?: string;
   };
   rawBody?: string;
 }
-
-const HOOK_SIGNATURE_HEADER = 'x-hook-signature';
-const HOOK_TIMESTAMP_HEADER = 'x-hook-timestamp';
-const HOOK_WINDOW_MS = 5 * 60 * 1000;
 
 export const authenticateToken = (
   req: AuthRequest,
@@ -28,7 +26,11 @@ export const authenticateToken = (
   }
 
   try {
-    const decoded = jwt.verify(token, config.auth.jwtSecret) as { address: string };
+    const decoded = jwt.verify(token, config.auth.jwtSecret) as {
+      address: string;
+      network?: string;
+      auth_method?: string;
+    };
     req.user = decoded;
     next();
   } catch (error) {
@@ -36,60 +38,37 @@ export const authenticateToken = (
   }
 };
 
-export const generateToken = (address: string): string => {
-  return jwt.sign({ address }, config.auth.jwtSecret, {
-    expiresIn: config.auth.jwtExpiresIn,
-  } as jwt.SignOptions);
+/**
+ * Issue a JWT for a verified address.
+ *
+ * Claims include:
+ *   sub           — the Stellar G-address
+ *   address       — same value (kept for backward compatibility)
+ *   network       — the Stellar network passphrase alias ("testnet" | "public" | "futurenet")
+ *   auth_method   — always "signed_challenge" for tokens issued via the challenge flow
+ */
+export const generateToken = (address: string, network?: string): string => {
+  return jwt.sign(
+    {
+      sub: address,
+      address,
+      network,
+      auth_method: 'signed_challenge',
+    },
+    config.auth.jwtSecret,
+    { expiresIn: config.auth.jwtExpiresIn } as jwt.SignOptions,
+  );
 };
 
 export const verifyHookHmac = (
   req: AuthRequest,
-  res: Response,
+  _res: Response,
   next: NextFunction
 ) => {
-  const signatureHeader = req.headers[HOOK_SIGNATURE_HEADER];
-  const timestampHeader = req.headers[HOOK_TIMESTAMP_HEADER];
-  const signature = Array.isArray(signatureHeader)
-    ? signatureHeader[0]
-    : signatureHeader;
-  const timestampValue = Array.isArray(timestampHeader)
-    ? timestampHeader[0]
-    : timestampHeader;
-
-  if (!config.auth.hookSecret) {
-    throw new UnauthorizedError('Hook authentication secret is not configured');
-  }
-
-  if (!signature || !timestampValue) {
-    throw new UnauthorizedError('Hook signature and timestamp headers are required');
-  }
-
-  const timestamp = Number(timestampValue);
-
-  if (!Number.isFinite(timestamp)) {
-    throw new UnauthorizedError('Invalid hook timestamp');
-  }
-
-  if (Math.abs(Date.now() - timestamp) > HOOK_WINDOW_MS) {
-    throw new UnauthorizedError('Hook timestamp outside allowable window');
-  }
-
-  const rawBody = req.rawBody ?? JSON.stringify(req.body ?? {});
-  const payload = `${timestampValue}.${rawBody}`;
-  const expectedSignature = crypto
-    .createHmac('sha256', config.auth.hookSecret)
-    .update(payload)
-    .digest('hex');
-
-  const signatureBuffer = Buffer.from(signature, 'hex');
-  const expectedBuffer = Buffer.from(expectedSignature, 'hex');
-
-  if (
-    signatureBuffer.length !== expectedBuffer.length ||
-    !crypto.timingSafeEqual(signatureBuffer, expectedBuffer)
-  ) {
-    throw new UnauthorizedError('Invalid hook signature');
-  }
-
+  assertHookHmac({
+    headers: req.headers,
+    rawBody: req.rawBody,
+    secret: config.auth.hookSecret,
+  });
   next();
 };

@@ -4,17 +4,10 @@ use soroban_sdk::{
 use soroban_token_sdk::events::{Approve, Burn, MintWithAmountOnly, Transfer};
 use stellar_lend_common::ttl::{extend_persistent_ttl, PERSISTENT_TTL_LEDGERS};
 
-use crate::liquidity_math::MINIMUM_LIQUIDITY;
-use crate::{AmmContract, AmmContractArgs, AmmContractClient};
-
-const KEY_LP_TOTAL_SUPPLY: (&str, &str) = ("lp", "total_supply");
-
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum LpBalanceKey {
-    User(Address),
-    Allowance(Address, Address),
-}
+// Balances and total supply are the pool's own LP accounting. The permanently
+// locked minimum liquidity lives under `LpBalanceKey::Locked`, never in a user
+// balance, so it cannot be transferred or burned.
+use crate::{AmmContract, AmmContractArgs, AmmContractClient, LpBalanceKey, KEY_LP_TOTAL_SUPPLY};
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -45,19 +38,7 @@ pub(crate) fn total_supply(env: &Env) -> i128 {
     supply
 }
 
-pub(crate) fn mint(env: &Env, to: &Address, amount: i128) {
-    assert!(amount > 0, "LP mint amount must be positive");
-    let balance = balance_of(env, to)
-        .checked_add(amount)
-        .expect("LP balance overflow");
-    let supply = total_supply(env)
-        .checked_add(amount)
-        .expect("LP total supply overflow");
-    write_balance(env, to, balance);
-    env.storage()
-        .persistent()
-        .set(&KEY_LP_TOTAL_SUPPLY, &supply);
-    extend_persistent_ttl(env, &KEY_LP_TOTAL_SUPPLY);
+pub(crate) fn emit_mint(env: &Env, to: &Address, amount: i128) {
     MintWithAmountOnly {
         to: to.clone(),
         amount,
@@ -65,7 +46,15 @@ pub(crate) fn mint(env: &Env, to: &Address, amount: i128) {
     .publish(env);
 }
 
-pub(crate) fn burn_shares(env: &Env, from: &Address, amount: i128) {
+pub(crate) fn emit_burn(env: &Env, from: &Address, amount: i128) {
+    Burn {
+        from: from.clone(),
+        amount,
+    }
+    .publish(env);
+}
+
+fn burn_shares(env: &Env, from: &Address, amount: i128) {
     let balance = balance_of(env, from);
     assert!(amount >= 0 && balance >= amount, "insufficient LP balance");
     if amount == 0 {
@@ -76,7 +65,6 @@ pub(crate) fn burn_shares(env: &Env, from: &Address, amount: i128) {
         .publish(env);
         return;
     }
-    assert_unlocked_balance(env, from, balance, balance - amount);
     let supply = total_supply(env);
     let new_supply = supply.checked_sub(amount).expect("LP supply underflow");
     write_balance(env, from, balance - amount);
@@ -97,20 +85,10 @@ fn write_balance(env: &Env, owner: &Address, balance: i128) {
     extend_persistent_ttl(env, &key);
 }
 
-fn assert_unlocked_balance(env: &Env, owner: &Address, current: i128, remaining: i128) {
-    if owner == &env.current_contract_address() && current >= MINIMUM_LIQUIDITY {
-        assert!(
-            remaining >= MINIMUM_LIQUIDITY,
-            "minimum liquidity is locked"
-        );
-    }
-}
-
 fn move_balance(env: &Env, from: &Address, to: &Address, amount: i128) {
     assert!(amount >= 0, "transfer amount must not be negative");
     let from_balance = balance_of(env, from);
     assert!(from_balance >= amount, "insufficient LP balance");
-    assert_unlocked_balance(env, from, from_balance, from_balance - amount);
 
     if from != to && amount > 0 {
         let to_balance = balance_of(env, to)

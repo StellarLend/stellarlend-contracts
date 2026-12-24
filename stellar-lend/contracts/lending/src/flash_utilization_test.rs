@@ -1,7 +1,10 @@
-#![cfg(test)]
-
-use crate::{DataKey, LendingContract, LendingContractClient, LendingError};
-use soroban_sdk::{contract, contractimpl, testutils::Address as _, Address, Bytes, Env, Symbol};
+use crate::{LendingContract, LendingContractClient, LendingError};
+use soroban_sdk::{
+    contract, contractimpl,
+    testutils::Address as _,
+    token::{Client as TokenClient, StellarAssetClient},
+    Address, Bytes, Env, Symbol,
+};
 
 #[contract]
 pub struct FlashLoanReceiver;
@@ -26,7 +29,7 @@ impl FlashLoanReceiver {
         _initiator: Address,
         asset: Address,
         amount: i128,
-        _fee: i128,
+        fee: i128,
         _params: Bytes,
     ) {
         let count: u32 = env
@@ -43,14 +46,14 @@ impl FlashLoanReceiver {
             .instance()
             .get(&Symbol::new(&env, "lending"))
             .unwrap();
-        env.as_contract(&lending_contract, || {
-            let tre_key = DataKey::Treasury(asset.clone());
-            let tre_bal: i128 = env.storage().persistent().get(&tre_key).unwrap_or(0);
-            let new_tre_bal = tre_bal
-                .checked_add(amount)
-                .expect("flash loan repayment overflow");
-            env.storage().persistent().set(&tre_key, &new_tre_bal);
-        });
+        let repayment = amount
+            .checked_add(fee)
+            .expect("flash loan repayment overflow");
+        TokenClient::new(&env, &asset).transfer(
+            &env.current_contract_address(),
+            &lending_contract,
+            &repayment,
+        );
     }
 }
 
@@ -72,8 +75,11 @@ fn setup() -> (
     let receiver_client = FlashLoanReceiverClient::new(&env, &receiver_id);
 
     let admin = Address::generate(&env);
-    let asset = Address::generate(&env);
+    let asset = env.register_stellar_asset_contract(admin.clone());
     lending_client.initialize(&admin);
+    lending_client.set_flash_fee(&0);
+    lending_client.set_max_flash_bps(&5_000);
+    StellarAssetClient::new(&env, &asset).mint(&lending_id, &1_000);
     receiver_client.set_lending_contract(&lending_id);
 
     (
@@ -89,19 +95,7 @@ fn setup() -> (
 
 #[test]
 fn test_flash_loan_allows_amount_at_utilization_cap() {
-    let (env, client, receiver, _admin, asset, lending_id, _receiver_id) = setup();
-
-    client.set_flash_fee(&0);
-    client.set_max_flash_bps(&5_000);
-    env.as_contract(&lending_id, || {
-        env.storage()
-            .persistent()
-            .set(&DataKey::Treasury(asset.clone()), &1_000i128);
-        env.storage().persistent().set(
-            &DataKey::Balance(asset.clone(), receiver.address.clone()),
-            &500i128,
-        );
-    });
+    let (env, client, receiver, _admin, asset, _lending_id, _receiver_id) = setup();
 
     client.flash_loan(
         &Address::generate(&env),
@@ -117,15 +111,7 @@ fn test_flash_loan_allows_amount_at_utilization_cap() {
 
 #[test]
 fn test_flash_loan_rejects_amount_above_utilization_cap() {
-    let (env, client, receiver, _admin, asset, lending_id, _receiver_id) = setup();
-
-    client.set_flash_fee(&0);
-    client.set_max_flash_bps(&5_000);
-    env.as_contract(&lending_id, || {
-        env.storage()
-            .persistent()
-            .set(&DataKey::Treasury(asset.clone()), &1_000i128);
-    });
+    let (env, client, receiver, _admin, asset, _lending_id, _receiver_id) = setup();
 
     let res = client.try_flash_loan(
         &Address::generate(&env),

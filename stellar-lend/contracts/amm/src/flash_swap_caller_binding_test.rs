@@ -22,9 +22,7 @@
 //! | `test_k_invariant_preserved`                  | Verify-k still enforced (under-repay reverts).                      |
 //! | `test_initiator_via_proxy_matches_proxy`      | When a proxy contract calls flash_swap, *that proxy* must repay.    |
 
-#![cfg(test)]
-
-use crate::{inverse_swap_in, AmmContract, AmmContractClient};
+use crate::{inverse_swap_in, AmmContract, AmmContractClient, AmmPoolError};
 use soroban_sdk::{contract, contractimpl, testutils::Address as _, Address, Bytes, Env};
 
 const FEE_BPS: i128 = 30;
@@ -38,7 +36,20 @@ fn setup_pool(ra: i128, rb: i128) -> (Env, Address) {
     env.mock_all_auths();
     let id = env.register(AmmContract, ());
     let client = AmmContractClient::new(&env, &id);
-    client.init_pool(&ra, &rb);
+    let token_a = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    let token_b = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    let admin = Address::generate(&env);
+    if ra > 0 {
+        soroban_sdk::token::StellarAssetClient::new(&env, &token_a).mint(&admin, &ra);
+    }
+    if rb > 0 {
+        soroban_sdk::token::StellarAssetClient::new(&env, &token_b).mint(&admin, &rb);
+    }
+    client.init_pool(&admin, &ra, &rb, &token_a, &token_b);
     (env, id)
 }
 
@@ -51,14 +62,27 @@ fn setup_two_users(ra: i128, rb: i128) -> (Env, Address, Address, Address) {
     let bob = Address::generate(&env);
     let id = env.register(AmmContract, ());
     let client = AmmContractClient::new(&env, &id);
-    client.init_pool(&ra, &rb);
+    let token_a = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    let token_b = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    let admin = Address::generate(&env);
+    if ra > 0 {
+        soroban_sdk::token::StellarAssetClient::new(&env, &token_a).mint(&admin, &ra);
+    }
+    if rb > 0 {
+        soroban_sdk::token::StellarAssetClient::new(&env, &token_b).mint(&admin, &rb);
+    }
+    client.init_pool(&admin, &ra, &rb, &token_a, &token_b);
     (env, id, alice, bob)
 }
 
 /// Proxy contract that initiates a flash swap on behalf of a caller.
-/// The proxy's address (not the outer caller's) becomes the recorded
-/// initiator, because `env.current_contract_address()` resolves to the
-/// executing contract.
+/// The proxy passes its own address as the explicit `caller` argument, so
+/// the proxy's address (not the outer caller's) becomes the recorded
+/// initiator.
 #[contract]
 pub struct FlashProxy;
 
@@ -66,13 +90,15 @@ pub struct FlashProxy;
 impl FlashProxy {
     pub fn open_flash(env: Env, amm: Address, amount_out: i128) {
         let client = AmmContractClient::new(&env, &amm);
-        client.flash_swap_a_for_b(&amount_out, &Bytes::new(&env));
+        let this = env.current_contract_address();
+        client.flash_swap_a_for_b(&this, &amount_out, &Bytes::new(&env));
     }
 
     pub fn open_and_repay(env: Env, amm: Address, amount_out: i128, amount_in: i128) {
         let client = AmmContractClient::new(&env, &amm);
-        client.flash_swap_a_for_b(&amount_out, &Bytes::new(&env));
-        client.repay_flash_swap(&amount_in);
+        let this = env.current_contract_address();
+        client.flash_swap_a_for_b(&this, &amount_out, &Bytes::new(&env));
+        client.repay_flash_swap(&this, &amount_in);
     }
 }
 
@@ -84,9 +110,10 @@ pub struct InterloperContract;
 
 #[contractimpl]
 impl InterloperContract {
-    pub fn repay_from_interloper(env: Env, amm: Address, amount_in: i128) {
+    pub fn attempt_repay(env: Env, amm: Address, amount_in: i128) {
         let client = AmmContractClient::new(&env, &amm);
-        client.repay_flash_swap(&amount_in);
+        let this = env.current_contract_address();
+        client.repay_flash_swap(&this, &amount_in);
     }
 }
 
@@ -97,14 +124,14 @@ impl InterloperContract {
 /// The initiator can always repay their own flash swap.
 #[test]
 fn test_initiator_can_repay() {
-    let (env, amm_id, _alice, _bob) = setup_two_users(1_000, 1_000);
+    let (env, amm_id, alice, _bob) = setup_two_users(1_000, 1_000);
     let client = AmmContractClient::new(&env, &amm_id);
 
     let amount_out: i128 = 200;
-    client.flash_swap_a_for_b(&amount_out, &Bytes::new(&env));
+    client.flash_swap_a_for_b(&alice, &amount_out, &Bytes::new(&env));
 
-    let amount_in: i128 = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS);
-    client.repay_flash_swap(&amount_in);
+    let amount_in: i128 = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS).unwrap();
+    client.repay_flash_swap(&alice, &amount_in);
 
     let (ra, rb) = client.get_reserves();
     let k_after = ra * rb;
@@ -119,24 +146,32 @@ fn test_initiator_can_repay() {
 /// `UnauthorizedCaller`.
 #[test]
 fn test_non_initiator_rejected() {
-    let (env, amm_id, _alice, _bob) = setup_two_users(1_000, 1_000);
+    let (env, amm_id, alice, _bob) = setup_two_users(1_000, 1_000);
 
     // Register a separate contract (the "interloper") that will call
     // repay_flash_swap on the AMM.
     let interloper_id = env.register(InterloperContract, ());
     let interloper = InterloperContractClient::new(&env, &interloper_id);
 
-    // First, open a flash swap via the AMM client directly.
+    // Alice opens a flash swap via the AMM client directly -- she is the
+    // recorded initiator.
     let amm_client = AmmContractClient::new(&env, &amm_id);
     let amount_out: i128 = 200;
-    amm_client.flash_swap_a_for_b(&amount_out, &Bytes::new(&env));
+    amm_client.flash_swap_a_for_b(&alice, &amount_out, &Bytes::new(&env));
 
-    // The interloper tries to repay -- must be rejected.
-    let amount_in: i128 = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS);
-    let res = interloper.try_repay_from_interloper(&amm_id, &amount_in);
+    // The interloper tries to repay -- it must be rejected as the typed
+    // `UnauthorizedCaller` result, while the original flash remains active.
+    let amount_in: i128 = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS).unwrap();
+    assert_eq!(
+        interloper.try_attempt_repay(&amm_id, &amount_in),
+        Err(Ok(soroban_sdk::Error::from(
+            AmmPoolError::UnauthorizedCaller
+        ))),
+        "non-initiator repay must return AmmPoolError::UnauthorizedCaller"
+    );
     assert!(
-        res.is_err(),
-        "non-initiator repay must fail with UnauthorizedCaller"
+        amm_client.is_flash_active(),
+        "mismatched repay must leave the flash active"
     );
 }
 
@@ -144,14 +179,14 @@ fn test_non_initiator_rejected() {
 /// (no stale reference lingers).
 #[test]
 fn test_initiator_cleared_on_success() {
-    let (env, amm_id, _alice, _bob) = setup_two_users(1_000, 1_000);
+    let (env, amm_id, alice, _bob) = setup_two_users(1_000, 1_000);
     let client = AmmContractClient::new(&env, &amm_id);
 
     let amount_out: i128 = 100;
-    client.flash_swap_a_for_b(&amount_out, &Bytes::new(&env));
+    client.flash_swap_a_for_b(&alice, &amount_out, &Bytes::new(&env));
 
-    let amount_in: i128 = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS);
-    client.repay_flash_swap(&amount_in);
+    let amount_in: i128 = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS).unwrap();
+    client.repay_flash_swap(&alice, &amount_in);
 
     assert!(!client.is_flash_active());
     // Initiator should no longer be stored -- opening a new flash swap
@@ -160,45 +195,61 @@ fn test_initiator_cleared_on_success() {
     new_env.mock_all_auths();
     let new_id = new_env.register(AmmContract, ());
     let new_client = AmmContractClient::new(&new_env, &new_id);
-    new_client.init_pool(&1_000, &1_000);
-    new_client.flash_swap_a_for_b(&50, &Bytes::new(&new_env));
-    new_client.repay_flash_swap(&inverse_swap_in(1_000, 1_000, 50, FEE_BPS));
+    let carol = Address::generate(&new_env);
+    let new_token_a = new_env
+        .register_stellar_asset_contract_v2(Address::generate(&new_env))
+        .address();
+    let new_token_b = new_env
+        .register_stellar_asset_contract_v2(Address::generate(&new_env))
+        .address();
+    let new_admin = Address::generate(&new_env);
+    soroban_sdk::token::StellarAssetClient::new(&new_env, &new_token_a).mint(&new_admin, &1_000);
+    soroban_sdk::token::StellarAssetClient::new(&new_env, &new_token_b).mint(&new_admin, &1_000);
+    new_client.init_pool(&new_admin, &1_000, &1_000, &new_token_a, &new_token_b);
+    new_client.flash_swap_a_for_b(&carol, &50, &Bytes::new(&new_env));
+    new_client.repay_flash_swap(&carol, &inverse_swap_in(1_000, 1_000, 50, FEE_BPS).unwrap());
 }
 
 /// The reentrancy guard still works -- a nested flash swap is blocked.
 #[test]
 fn test_reentrancy_blocks_flash() {
-    let (env, amm_id, _alice, _bob) = setup_two_users(1_000, 1_000);
+    let (env, amm_id, alice, _bob) = setup_two_users(1_000, 1_000);
     let client = AmmContractClient::new(&env, &amm_id);
 
-    client.flash_swap_a_for_b(&100, &Bytes::new(&env));
+    client.flash_swap_a_for_b(&alice, &100, &Bytes::new(&env));
     // Nested flash swap must be rejected by the reentrancy guard.
-    let res = client.try_flash_swap_a_for_b(&1, &Bytes::new(&env));
+    let res = client.try_flash_swap_a_for_b(&alice, &1, &Bytes::new(&env));
     assert!(res.is_err(), "nested flash swap must be rejected");
 }
 
-/// Verify-k invariant is still enforced: an under-repay panics.
+/// Verify-k invariant is still enforced: an under-repay returns
+/// `AmmPoolError::InvariantViolation`, and the proxy transaction rolls back
+/// both the debit and all flash-swap state.
 #[test]
 fn test_k_invariant_preserved() {
     let (env, amm_id, _alice, _bob) = setup_two_users(1_000, 1_000);
-    let client = AmmContractClient::new(&env, &amm_id);
+
+    let proxy_id = env.register(FlashProxy, ());
+    let proxy_client = FlashProxyClient::new(&env, &proxy_id);
 
     let amount_out: i128 = 300;
-    client.flash_swap_a_for_b(&amount_out, &Bytes::new(&env));
-
-    let exact_in: i128 = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS);
+    let exact_in: i128 = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS).unwrap();
     let under_in: i128 = exact_in - 1;
 
-    let res = client.try_repay_flash_swap(&under_in);
-    assert!(
-        res.is_err(),
-        "under-repay must fail (k-violation rolled back)"
+    assert_eq!(
+        proxy_client.try_open_and_repay(&amm_id, &amount_out, &under_in),
+        Err(Ok(soroban_sdk::Error::from(
+            AmmPoolError::InvariantViolation
+        ))),
+        "under-repay must return AmmPoolError::InvariantViolation"
     );
+
     // Pool should be fully rolled back.
-    let (ra, rb) = client.get_reserves();
+    let amm_client = AmmContractClient::new(&env, &amm_id);
+    let (ra, rb) = amm_client.get_reserves();
     assert_eq!(ra, 1_000, "reserve_a rolled back");
     assert_eq!(rb, 1_000, "reserve_b rolled back");
-    assert!(!client.is_flash_active(), "flag cleared on rollback");
+    assert!(!amm_client.is_flash_active(), "flag cleared on rollback");
 }
 
 /// When a proxy contract initiates the flash swap, `repay_flash_swap`
@@ -206,48 +257,59 @@ fn test_k_invariant_preserved() {
 /// invoked the proxy.
 #[test]
 fn test_initiator_via_proxy_matches_proxy() {
-    let env = Env::default();
-    env.mock_all_auths();
-    let amm_id = env.register(AmmContract, ());
-    AmmContractClient::new(&env, &amm_id).init_pool(&1_000, &1_000);
+    let (env, amm_id) = setup_pool(1_000, 1_000);
 
     let proxy_id = env.register(FlashProxy, ());
     let proxy_client = FlashProxyClient::new(&env, &proxy_id);
 
     let amount_out: i128 = 100;
-    let amount_in: i128 = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS);
+    let amount_in: i128 = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS).unwrap();
 
     // The proxy opens the flash swap -- its address becomes the initiator.
     proxy_client.open_flash(&amm_id, &amount_out);
 
     // The human user trying to repay directly must be rejected because
     // the initiator is the *proxy*, not the human.
+    let human = Address::generate(&env);
     let amm_client = AmmContractClient::new(&env, &amm_id);
-    let res = amm_client.try_repay_flash_swap(&amount_in);
+    assert_eq!(
+        amm_client.try_repay_flash_swap(&human, &amount_in),
+        Err(Ok(AmmPoolError::UnauthorizedCaller)),
+        "direct repay by human on proxy-initiated flash must return UnauthorizedCaller"
+    );
     assert!(
-        res.is_err(),
-        "direct repay by human on proxy-initiated flash must fail"
+        amm_client.is_flash_active(),
+        "mismatched repay must leave the flash active"
     );
 
-    // The proxy itself can repay (it is the initiator).
-    proxy_client.open_and_repay(&amm_id, &amount_out, &amount_in);
+    // The proxy itself can repay (it is the initiator), settling and clearing
+    // the active flag.
+    assert_eq!(
+        amm_client.try_repay_flash_swap(&proxy_id, &amount_in),
+        Ok(Ok(())),
+        "proxy initiator must successfully repay"
+    );
+    assert!(
+        !amm_client.is_flash_active(),
+        "flag must clear after proxy repay"
+    );
 }
 
 /// Multiple consecutive flash swaps from the same address all succeed
 /// and the initiator binding holds for each one.
 #[test]
 fn test_consecutive_swaps_same_initiator() {
-    let (env, amm_id, _alice, _bob) = setup_two_users(1_000, 1_000);
+    let (env, amm_id, alice, _bob) = setup_two_users(1_000, 1_000);
     let client = AmmContractClient::new(&env, &amm_id);
 
     for i in 0..3u32 {
         let amount_out: i128 = 50 + (i as i128) * 20;
-        client.flash_swap_a_for_b(&amount_out, &Bytes::new(&env));
+        client.flash_swap_a_for_b(&alice, &amount_out, &Bytes::new(&env));
 
         let (ra_pre, rb_pre) = client.get_reserves();
         let rb_before_debit = rb_pre + amount_out;
-        let amount_in = inverse_swap_in(ra_pre, rb_before_debit, amount_out, FEE_BPS);
-        client.repay_flash_swap(&amount_in);
+        let amount_in = inverse_swap_in(ra_pre, rb_before_debit, amount_out, FEE_BPS).unwrap();
+        client.repay_flash_swap(&alice, &amount_in);
         assert!(
             !client.is_flash_active(),
             "flag must be cleared after swap {i}"

@@ -2,13 +2,16 @@
 resolver = "2"
 members = [
   "contracts/amm",
+  "contracts/amm_factory",
+  "contracts/bridge",
   "contracts/common",
-  "contracts/hello-world",
   "contracts/lending",
   "contracts/vesting",
   "contracts/multisig",
   "cross_asset_test",
 ]
+# The retired legacy prototype was removed; `contracts/lending` is the active
+# lending contract.
 
 [workspace.dependencies]
 # Keep shared Soroban and test dependency versions pinned in one place.

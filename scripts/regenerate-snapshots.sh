@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Regenerate All Test Snapshots
+# Paths below are relative to the repo root.
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+# Regenerate Committed Test Snapshots (bridge only; lending is gitignored)
 # Use this when snapshot drift is intentional (e.g., contract logic change).
 # After running, review the diff and commit the updated snapshots.
 #
 # Usage:
 #   ./scripts/regenerate-snapshots.sh
-#   git diff stellar-lend/contracts/*/test_snapshots/
-#   git add stellar-lend/contracts/*/test_snapshots/
+#   git diff stellar-lend/contracts/bridge/test_snapshots/
+#   git add stellar-lend/contracts/bridge/test_snapshots/
 #   git commit -m "chore: regenerate test snapshots"
 
-CRATES=("hello-world" "lending")
+CRATES=("bridge")
 
 echo "========================================"
 echo "  Regenerating Test Snapshots"
@@ -37,8 +40,8 @@ for crate in "${CRATES[@]}"; do
     # Run tests to regenerate
     echo "  Running tests..."
     (
-        cd "${CRATE_DIR}"
-        cargo test --features testutils 2>&1 | tail -10
+        cd stellar-lend
+        cargo test -p "stellarlend-${crate}" 2>&1 | tail -10
     )
 
     echo "  Done: ${crate}"
@@ -51,12 +54,12 @@ echo "========================================"
 echo ""
 echo "Next steps:"
 echo "  1. Review changes:"
-echo "     git diff stellar-lend/contracts/*/test_snapshots/"
+echo "     git diff stellar-lend/contracts/bridge/test_snapshots/"
 echo ""
 echo "  2. Ensure every change matches your intent"
 echo "     (changed contract logic → expected snapshot change)"
 echo ""
 echo "  3. Commit:"
-echo "     git add stellar-lend/contracts/*/test_snapshots/"
+echo "     git add stellar-lend/contracts/bridge/test_snapshots/"
 echo "     git commit -m 'chore: regenerate test snapshots'"
 echo ""
