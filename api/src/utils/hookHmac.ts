@@ -21,13 +21,14 @@ export interface HookAuthMessages {
   invalidSignature: string;
 }
 
+/** Single source of truth for hook-auth failure messages. */
 export const DEFAULT_HOOK_AUTH_MESSAGES: HookAuthMessages = {
   secretNotConfigured: 'Hook authentication secret is not configured',
   missingHeaders: 'Hook signature and timestamp headers are required',
   invalidTimestamp: 'Invalid hook timestamp',
-  timestampOutsideWindow: 'Hook timestamp outside allowable window',
+  timestampOutsideWindow: 'Hook timestamp outside allowable window (replay attack detected)',
   missingRawBody: 'Raw request body is required for hook authentication',
-  invalidSignature: 'Invalid hook signature',
+  invalidSignature: 'Invalid hook signature (tampering detected)',
 };
 
 export interface AssertHookHmacInput {

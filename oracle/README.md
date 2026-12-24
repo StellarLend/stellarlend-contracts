@@ -133,18 +133,23 @@ npm run test:coverage    # With coverage report
 npm run test:watch       # Watch mode
 ```
 
-## Live Integration Test
+## Live Smoke Check
 
-To verify proper operation with real APIs (CoinGecko, Binance), run the live test script:
+The live smoke check makes real network calls to CoinGecko and Binance, so it
+is not part of the test suite. It lives in `scripts/live-smoke.ts`, is excluded
+from Vitest and the production TypeScript build, and refuses to run unless you
+explicitly opt in:
 
 ```bash
-npx tsx tests/live-test.ts
+ORACLE_LIVE_SMOKE=1 npm run live-smoke
+ORACLE_LIVE_SMOKE=1 npm run live-smoke -- --assets XLM,BTC
 ```
 
-This script will:
-1. Initialize the CoinGecko and Binance providers.
-2. Fetch live prices for XLM and BTC from each.
-3. Aggregate the prices and display the result.
+Without `ORACLE_LIVE_SMOKE=1` it exits non-zero without making network calls.
+With the opt-in it fetches each asset from CoinGecko and Binance, aggregates the
+prices, prints a per-asset table, and exits non-zero if any provider or the
+aggregation fails. `--assets` accepts a comma-separated list (default:
+`XLM,BTC,ETH`).
 
 ## Supported Assets
 
@@ -266,7 +271,8 @@ oracle/
 │   │   └── contract-updater.ts
 │   ├── types/                # TypeScript types
 │   └── utils/                # Utilities
-├── tests/                    # Test suites
+├── scripts/                  # Opt-in live smoke check (not tests/build)
+├── tests/                    # Test suites (no real network calls)
 └── package.json
 ```
 

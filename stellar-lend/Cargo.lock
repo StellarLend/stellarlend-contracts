@@ -1751,7 +1751,17 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "soroban-sdk",
+ "soroban-token-sdk",
  "stellar-lend-common",
+]
+
+[[package]]
+name = "stellarlend-amm-factory"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk",
+ "stellar-lend-common",
+ "stellarlend-amm",
 ]
 
 [[package]]
