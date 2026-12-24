@@ -5,12 +5,13 @@
 //! inflate rent costs or cause premature state loss are caught early.
 //!
 //! Only `DataKey` variants that actually exist in the current codebase are
-//! tested here.  Variants planned for future features (e.g.
-//! `ReservedForFlashLoan`, `InterestIndex`) are documented but kept as
-//! `#[ignore]` placeholders until the features land.
+//! tested here.
 
 use crate::{DataKey, LendingContract, LendingContractClient};
-use soroban_sdk::{testutils::Address as _, Address, Env};
+use soroban_sdk::{
+    testutils::{storage::Instance as _, Address as _, Ledger, LedgerInfo},
+    Address, Env,
+};
 
 // ---------------------------------------------------------------------------
 // Shared setup
@@ -244,7 +245,7 @@ fn test_per_address_keys_never_in_instance_storage() {
 }
 
 // ---------------------------------------------------------------------------
-// Planned-feature placeholders (ignored until features land)
+// Borrow-index and flash-loan reservation keys
 // ---------------------------------------------------------------------------
 
 /// `DataKey::ReservedForFlashLoan(asset)` — Temporary-storage key for the
@@ -274,8 +275,68 @@ fn test_flash_loan_reserved_uses_temporary_storage() {
     });
 }
 
-/// `DataKey::InterestIndex(asset)` — planned Persistent-storage key for the
-/// per-asset cumulative interest index.  Ignored until the feature lands.
+/// The cumulative interest (borrow) index is stored under
+/// `DataKey::BorrowIndex` / `DataKey::LastIndexUpdate` globally and
+/// `DataKey::BorrowIndexAsset(asset)` /
+/// `DataKey::LastIndexUpdateAsset(asset)` per asset. All four are small
+/// protocol scalars, so they live in instance storage, not persistent or
+/// temporary storage. A mutating entrypoint that touches the index also
+/// bumps the instance TTL via `require_initialized`.
 #[test]
-#[ignore = "InterestIndex DataKey not yet implemented"]
-fn test_interest_index_uses_persistent_storage() {}
+fn test_borrow_index_uses_instance_storage_and_ttl_is_bumped_on_touch() {
+    let env = Env::default();
+    let (contract_id, client) = setup(&env);
+    let user = Address::generate(&env);
+    let asset = Address::generate(&env);
+
+    client.deposit(&user, &100_000_000);
+
+    // Seed the per-asset index the same way cross-asset debt does.
+    env.as_contract(&contract_id, || {
+        crate::debt::touch_borrow_index_asset(&env, &asset, env.ledger().timestamp(), 500);
+    });
+
+    env.as_contract(&contract_id, || {
+        for key in [
+            DataKey::BorrowIndex,
+            DataKey::LastIndexUpdate,
+            DataKey::BorrowIndexAsset(asset.clone()),
+            DataKey::LastIndexUpdateAsset(asset.clone()),
+        ] {
+            assert!(
+                env.storage().instance().has(&key),
+                "{key:?} must be in Instance storage"
+            );
+            assert!(
+                !env.storage().persistent().has(&key),
+                "{key:?} must NOT be in Persistent storage"
+            );
+            assert!(
+                !env.storage().temporary().has(&key),
+                "{key:?} must NOT be in Temporary storage"
+            );
+        }
+    });
+
+    // Let the instance TTL decay below the bump threshold, then borrow:
+    // the entrypoint touches the borrow index and must extend instance TTL.
+    let ttl_before = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+    let mut ledger: LedgerInfo = env.ledger().get();
+    ledger.sequence_number = ledger.sequence_number.saturating_add(600_000);
+    ledger.timestamp = ledger.timestamp.saturating_add(31_536_000);
+    env.ledger().set(ledger);
+
+    let ttl_decayed = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+    assert!(
+        ttl_decayed < ttl_before,
+        "instance TTL should decay as ledgers advance"
+    );
+
+    client.borrow(&user, &1_000);
+
+    let ttl_after = env.as_contract(&contract_id, || env.storage().instance().get_ttl());
+    assert!(
+        ttl_after > ttl_decayed,
+        "touching the borrow index must bump instance TTL: decayed={ttl_decayed} after={ttl_after}"
+    );
+}

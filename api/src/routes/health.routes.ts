@@ -58,12 +58,14 @@ function safeHandler(
             route: name,
             method: req.method,
             path: req.originalUrl,
+            requestId: req.id,
           });
           if (!res.headersSent) {
             res.status(503).json({
               status: 'error',
               code: 'health_unavailable',
               message: 'Health check temporarily unavailable',
+              requestId: req.id,
             });
           }
         });
@@ -74,12 +76,14 @@ function safeHandler(
         route: name,
         method: req.method,
         path: req.originalUrl,
+        requestId: req.id,
       });
       if (!res.headersSent) {
         res.status(503).json({
           status: 'error',
           code: 'health_unavailable',
           message: 'Health check temporarily unavailable',
+          requestId: req.id,
         });
       }
     }

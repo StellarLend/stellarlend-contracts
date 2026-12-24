@@ -6,6 +6,7 @@
  * @see https://github.com/stellarlend/stellarlend-contracts
  */
 
+import { StrKey } from "@stellar/stellar-sdk";
 import { loadConfig, type OracleServiceConfig } from "./config.js";
 import { configureLogger, logger } from "./utils/logger.js";
 import {
@@ -20,7 +21,8 @@ import {
   createContractUpdater,
   type PriceAggregator,
   type PriceValidator,
-  type PriceCache,
+  type PriceCacheLike,
+  type PriceCacheStatus,
 } from "./services/index.js";
 import { AdminServer } from "./services/admin-server.js";
 import type {
@@ -46,6 +48,7 @@ export interface OracleServiceStatus {
   updateIntervalMs: number;
   providers: ProviderConfig[];
   aggregatorStats?: Record<string, unknown>;
+  cacheStatus?: PriceCacheStatus;
   lastUpdateTimestamp?: number;
   lastUpdateDurationMs?: number;
   lastUpdateResults?: {
@@ -63,7 +66,7 @@ export interface OracleServiceDependencies {
   contractUpdater?: IContractUpdater;
   adminServer?: AdminServer;
   validator?: PriceValidator;
-  cache?: PriceCache;
+  cache?: PriceCacheLike;
 }
 
 /**
@@ -123,6 +126,62 @@ export function validateOracleConfig(config: OracleServiceConfig): void {
       );
     }
   }
+
+  if (config.maxRetries !== undefined) {
+    if (
+      !Number.isInteger(config.maxRetries) ||
+      config.maxRetries < 0 ||
+      config.maxRetries > 10
+    ) {
+      throw new Error("maxRetries must be an integer between 0 and 10");
+    }
+  }
+  if (config.retryDelayMs !== undefined) {
+    if (!Number.isInteger(config.retryDelayMs) || config.retryDelayMs < 1) {
+      throw new Error("retryDelayMs must be an integer >= 1");
+    }
+  }
+
+  if (config.assetAddresses !== undefined) {
+    if (
+      !config.assetAddresses ||
+      typeof config.assetAddresses !== "object" ||
+      Array.isArray(config.assetAddresses)
+    ) {
+      throw new Error("assetAddresses must be an object mapping symbols to contract addresses");
+    }
+    for (const [symbol, address] of Object.entries(config.assetAddresses)) {
+      if (symbol.trim().length === 0) {
+        throw new Error("assetAddresses symbols must be non-empty");
+      }
+      if (typeof address !== "string" || !StrKey.isValidContract(address)) {
+        throw new Error(
+          `assetAddresses.${symbol} must be a valid Stellar contract address`,
+        );
+      }
+    }
+  }
+
+  if (config.redisUrl) {
+    let redisUrl: URL;
+    try {
+      redisUrl = new URL(config.redisUrl);
+    } catch {
+      throw new Error("redisUrl must be a valid Redis URL");
+    }
+    if (redisUrl.protocol !== "redis:" && redisUrl.protocol !== "rediss:") {
+      throw new Error("redisUrl must use the redis:// or rediss:// protocol");
+    }
+  }
+
+  if (
+    config.recoveryPolicy?.statePersistence === "redis" &&
+    !config.redisUrl?.trim()
+  ) {
+    throw new Error(
+      "redisUrl is required when recoveryPolicy.statePersistence is 'redis'",
+    );
+  }
 }
 
 /**
@@ -145,6 +204,7 @@ export class OracleService {
   private readonly configuredProviders: ProviderConfig[];
   private readonly aggregator: PriceAggregator;
   private readonly contractUpdater: IContractUpdater;
+  private readonly cache: PriceCacheLike;
   private readonly adminServer?: AdminServer;
   private intervalId?: ReturnType<typeof setInterval>;
   private isRunning: boolean = false;
@@ -162,7 +222,22 @@ export class OracleService {
     dependencies: OracleServiceDependencies = {},
   ) {
     validateOracleConfig(config);
-    this.config = config;
+
+    // Normalize asset address keys and enforce strict startup checks.
+    const assetAddresses: Record<string, string> = {};
+    for (const [symbol, address] of Object.entries(config.assetAddresses ?? {})) {
+      assetAddresses[symbol.trim().toUpperCase()] = address;
+    }
+    this.config = { ...config, assetAddresses };
+    if (config.requireAssetAddresses) {
+      const missing = DEFAULT_ASSETS.filter((asset) => !assetAddresses[asset]);
+      if (missing.length > 0) {
+        throw new Error(
+          `Missing asset contract address for enabled assets: ${missing.join(", ")}. ` +
+            "Configure ASSET_ADDRESSES or ASSET_ADDRESS_<SYMBOL>.",
+        );
+      }
+    }
 
     // Normalize configured providers (if single provider, normalize its weight to 1.0)
     this.configuredProviders = (config.providers || []).map((p) => ({ ...p }));
@@ -201,7 +276,12 @@ export class OracleService {
       );
 
     // Instantiate cache
-    const cache = dependencies.cache ?? createPriceCache(safeCacheTtl);
+    const cache = dependencies.cache ?? createPriceCache(
+      safeCacheTtl,
+      undefined,
+      { redisUrl: config.redisUrl },
+    );
+    this.cache = cache;
 
     // Instantiate providers from configuration
     const providers: BasePriceProvider[] = (config.providers || [])
@@ -234,8 +314,9 @@ export class OracleService {
         rpcUrl: config.stellarRpcUrl,
         contractId: config.contractId,
         adminSecretKey: config.adminSecretKey,
-        maxRetries: 3,
-        retryDelayMs: 1000,
+        maxRetries: config.maxRetries ?? 3,
+        retryDelayMs: config.retryDelayMs ?? 1000,
+        assetAddresses,
       });
 
     // Instantiate optional admin server
@@ -268,7 +349,20 @@ export class OracleService {
     }
 
     this.isRunning = true;
+
+    const missingAddresses = assets.filter((asset) => {
+      const key = typeof asset === "string" ? asset.trim().toUpperCase() : "";
+      return key.length > 0 && !this.config.assetAddresses?.[key];
+    });
+    if (missingAddresses.length > 0) {
+      logger.warn("Enabled assets are missing contract address mappings", {
+        assets: missingAddresses,
+      });
+    }
+
     logger.info("Starting oracle service", { assets });
+
+    await this.cache.connect();
 
     // Run immediately on start (catching failure to ensure startup determinism)
     try {
@@ -319,25 +413,31 @@ export class OracleService {
   async stop(): Promise<void> {
     if (!this.isRunning) {
       logger.warn("Oracle service is not running");
-      return;
-    }
+    } else {
+      if (this.intervalId) {
+        clearInterval(this.intervalId);
+        this.intervalId = undefined;
+      }
 
-    if (this.intervalId) {
-      clearInterval(this.intervalId);
-      this.intervalId = undefined;
-    }
-
-    if (this.adminServer) {
-      try {
-        await this.adminServer.stop();
-      } catch (error) {
-        logger.error("Error stopping admin server", {
-          error: error instanceof Error ? error.message : String(error),
-        });
+      if (this.adminServer) {
+        try {
+          await this.adminServer.stop();
+        } catch (error) {
+          logger.error("Error stopping admin server", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
     }
 
     this.isRunning = false;
+    try {
+      await this.cache.close();
+    } catch (error) {
+      logger.error("Error closing price cache", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
     logger.info("Oracle service stopped");
   }
 
@@ -469,6 +569,7 @@ export class OracleService {
         typeof this.aggregator.getStats === "function"
           ? this.aggregator.getStats()
           : undefined,
+      cacheStatus: this.cache.getStatus(),
       lastUpdateTimestamp: this.lastUpdateTimestamp,
       lastUpdateDurationMs: this.lastUpdateDurationMs,
       lastUpdateResults: this.lastUpdateResults,

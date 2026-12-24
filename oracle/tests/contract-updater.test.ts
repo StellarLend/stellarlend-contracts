@@ -262,10 +262,17 @@ describe('ContractUpdater failure paths and boundaries', () => {
       adminSecretKey: admin.secret(),
       txPollTimeoutMs: 5_000,
       pollIntervalMs: 1,
+      assetAddresses: {
+        XLM: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM',
+      },
       server,
     });
 
     expect(updater.adapter).toBeInstanceOf(SorobanAdapter);
+    expect(
+      (updater.adapter as unknown as { assetAddresses: Record<string, string> })
+        .assetAddresses.XLM,
+    ).toBe('CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM');
 
     const result = await updater.updatePrice(aggregatedPrice('XLM', 1_500_000n));
     expect(result).toMatchObject({
@@ -275,5 +282,123 @@ describe('ContractUpdater failure paths and boundaries', () => {
     });
     expect(server.sendTransaction).toHaveBeenCalledTimes(1);
     expect(server.getTransaction).toHaveBeenCalledWith('tx-soroban-1');
+  });
+});
+
+describe('ContractUpdater retry option handling', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const request = () => ({
+    asset: 'XLM',
+    price: 100,
+    source: 'test',
+    observedAt: Date.now(),
+    idempotencyKey: 'retry-update',
+  });
+
+  it('maxRetries: 0 makes a single attempt on failure', async () => {
+    const adapter = {
+      getLatestUpdate: vi.fn().mockResolvedValue(null),
+      submit: vi.fn().mockRejectedValue(new Error('temporary outage')),
+    };
+    const updater = new ContractUpdater(adapter, { maxRetries: 0 });
+
+    await expect(updater.submitPriceUpdate(request())).rejects.toThrow(
+      'temporary outage',
+    );
+    expect(adapter.submit).toHaveBeenCalledTimes(1);
+    expect(updater.subs.get('retry-update')).toMatchObject({
+      status: 'FAILED',
+      attempts: 1,
+    });
+  });
+
+  it('maxRetries: 2 makes three attempts on failure', async () => {
+    vi.useFakeTimers();
+    const adapter = {
+      getLatestUpdate: vi.fn().mockResolvedValue(null),
+      submit: vi.fn().mockRejectedValue(new Error('temporary outage')),
+    };
+    const updater = new ContractUpdater(adapter, {
+      maxRetries: 2,
+      retryDelayMs: 1,
+    });
+
+    const assertion = expect(
+      updater.submitPriceUpdate(request()),
+    ).rejects.toThrow('temporary outage');
+    await vi.runAllTimersAsync();
+    await assertion;
+    expect(adapter.submit).toHaveBeenCalledTimes(3);
+    expect(adapter.getLatestUpdate).toHaveBeenCalledTimes(3);
+  });
+
+  it('rejects invalid retry options at construction', () => {
+    const adapter = {
+      getLatestUpdate: vi.fn().mockResolvedValue(null),
+      submit: vi.fn(),
+    };
+
+    for (const maxRetries of [-1, 11, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(
+        () => new ContractUpdater(adapter, { maxRetries }),
+      ).toThrow(/maxRetries/);
+    }
+    for (const retryDelayMs of [0, -1, 1.5, Number.NaN]) {
+      expect(
+        () => new ContractUpdater(adapter, { retryDelayMs }),
+      ).toThrow(/retryDelayMs/);
+    }
+    expect(
+      () => new ContractUpdater(adapter, { retryDelayMs: 100, retryCapMs: 99 }),
+    ).toThrow(/retryCapMs/);
+    expect(
+      () => new ContractUpdater(adapter, { retryDelayMs: 100, retryCapMs: 100.5 }),
+    ).toThrow(/retryCapMs/);
+
+    expect(
+      () =>
+        createContractUpdater({
+          network: 'testnet',
+          rpcUrl: 'https://soroban-testnet.stellar.org',
+          contractId: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+          adminSecretKey: Keypair.random().secret(),
+          maxRetries: 11,
+        }),
+    ).toThrow(/maxRetries/);
+  });
+
+  it('uses configured base and cap for jitter delay', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const adapter = {
+      getLatestUpdate: vi.fn().mockResolvedValue(null),
+      submit: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('temporary outage'))
+        .mockResolvedValueOnce({ txHash: 'tx-retry' }),
+    };
+    const updater = new ContractUpdater(adapter, {
+      maxRetries: 1,
+      retryDelayMs: 100,
+      retryCapMs: 150,
+    });
+
+    const update = updater.submitPriceUpdate(request());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(adapter.submit).toHaveBeenCalledTimes(1);
+
+    // floor(0.5 * min(150, 100 * 2^0)) = 50ms.
+    await vi.advanceTimersByTimeAsync(49);
+    expect(adapter.submit).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(update).resolves.toMatchObject({
+      status: 'CONFIRMED',
+      attempts: 2,
+      txHash: 'tx-retry',
+    });
   });
 });

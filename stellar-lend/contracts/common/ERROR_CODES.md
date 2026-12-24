@@ -57,6 +57,15 @@ Error codes are organized by category:
 | `2011` | `InvalidLiquidationParams` | Liquidation parameters are invalid |
 | `2012` | `IsolationCeilingBelowDebt` | Isolation-mode ceiling would be exceeded by the current operation or ceiling value is below existing debt |
 | `2013` | `IsolationDebtInvariant` | Isolation-mode debt tracking invariant violation detected |
+| `2014` | `InsufficientLiquidity` | Flash loan cannot proceed: insufficient token liquidity available |
+| `2015` | `FlashLoanUtilizationExceeded` | Flash loan amount exceeds the utilization cap (max_flash_bps) |
+| `2016` | `InsufficientRepayment` | Flash loan repayment (amount + fee) was not received in full |
+| `2017` | `FlashLoanReentrancy` | A flash loan is already active; reentrant calls are forbidden |
+| `2018` | `SupplyCapExceeded` | Asset supply cap would be exceeded |
+| `2019` | `LtvExceeded` | Borrow would exceed the user's maximum loan-to-value (LTV) capacity |
+| `2020` | `LiquidationGracePeriodActive` | Position is within the liquidation grace period and cannot be liquidated yet |
+| `2021` | `OperationDisabledDuringShutdown` | All operations are disabled while the protocol is in Shutdown state |
+| `2022` | `ActionBlockedInRecovery` | The requested action is not permitted in Recovery state; only repay, withdraw, and liquidate are allowed |
 
 ---
 
@@ -167,5 +176,5 @@ cargo test -p stellar-lend-common error_codes
 
 ---
 
-**Last Updated:** 2026-10-18  
-**Total Error Codes:** 62
+**Last Updated:** 2026-10-19  
+**Total Error Codes:** 71
