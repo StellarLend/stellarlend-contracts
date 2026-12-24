@@ -1,6 +1,6 @@
 extern crate std;
 
-use super::math::{checked_mul_div_floor, MathError};
+use super::math::{compute_max_borrow, MathError};
 use proptest::prelude::*;
 use proptest::test_runner::{Config as ProptestConfig, RngSeed};
 
@@ -16,20 +16,6 @@ fn seeded_config() -> ProptestConfig {
         rng_seed: RngSeed::Fixed(MAX_BORROW_PROPTEST_SEED),
         ..ProptestConfig::default()
     }
-}
-
-/// Pure helper: mirrors the on-contract formula
-///   max_borrow = floor(collateral_value * ltv_bps / 10_000)
-/// returning Err on invalid inputs (negative collateral, ltv_bps > 10_000,
-/// or intermediate overflow).
-fn compute_max_borrow(collateral_value: i128, ltv_bps: i128) -> Result<i128, MathError> {
-    if collateral_value < 0 {
-        return Err(MathError::OutOfRange);
-    }
-    if ltv_bps < 0 || ltv_bps > 10_000 {
-        return Err(MathError::OutOfRange);
-    }
-    checked_mul_div_floor(collateral_value, ltv_bps, 10_000)
 }
 
 proptest! {

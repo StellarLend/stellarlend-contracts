@@ -55,3 +55,10 @@ export class InternalServerError extends ApiError {
     Object.setPrototypeOf(this, InternalServerError.prototype);
   }
 }
+
+export class ServiceUnavailableError extends ApiError {
+  constructor(message = 'Service temporarily unavailable') {
+    super(503, message);
+    Object.setPrototypeOf(this, ServiceUnavailableError.prototype);
+  }
+}

@@ -45,6 +45,7 @@ This ordering ensures users cannot avoid interest by timing their repayments. If
 - Multiple borrows and repays with time gaps
 - Adversarial timing attempts
 - Timestamp boundary conditions
+- Overpay rejection (`RepayAmountTooHigh`) and state-unchanged invariant
 
 **Example**:
 ```rust
@@ -98,6 +99,14 @@ pub fn borrow(
 | `Overflow`               | Arithmetic overflow occurred during calculation       |
 
 Borrow also panics when the protocol or borrow operation is paused, or when emergency state blocks borrows.
+
+## Repay Overpay Policy
+
+The borrow-system `repay` entrypoint **rejects** any repayment amount that exceeds the current outstanding debt (principal + accrued interest). It returns `LendingError::RepayAmountTooHigh` (error 1012) and leaves the debt position unchanged.
+
+This is a **hard rejection, not a silent clamp**. Callers must query the exact current balance via `compute_debt_view()` before repaying in full, or repay a known partial amount.
+
+> Note: Cross-asset `repay_asset` uses a different policy (silent clamp to outstanding balance). These two entrypoints are intentionally asymmetric — see `docs/release_checklist.md` § Repay semantics.
 
 ## Security Assumptions
 
