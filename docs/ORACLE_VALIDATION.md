@@ -1,6 +1,83 @@
-**Oracle Freshness & Fallback — Design and Validation Boundary**
+**Oracle Freshness, Fallback & Batch Updates — Design and Validation Boundary**
 
-Refs #1917
+Refs #1917, #2572
+
+## Batch Price Updates (`set_prices`)
+
+### Overview
+
+`set_prices(caller, updates: Vec<PriceUpdate>)` accepts up to `MAX_PRICE_BATCH` (10)
+signed price updates in a single Soroban invocation. This reduces per-asset
+transaction overhead and eliminates cross-ledger pricing inconsistencies that
+could occur when five separate `set_price` calls land in different ledgers.
+
+### `PriceUpdate` struct
+
+```rust
+pub struct PriceUpdate {
+    pub asset:     Address,    // asset whose price is being updated
+    pub price:     i128,       // 7-decimal fixed-point, must be > 0
+    pub timestamp: u64,        // seconds since Unix epoch
+    pub signature: BytesN<64>, // ed25519 over oracle_payload(asset, price, timestamp)
+}
+```
+
+### Validation rules
+
+Every element in the batch is validated with **exactly the same checks** as
+`set_price` (via the shared `apply_price_update` internal function):
+
+1. `price > 0` — rejects `InvalidAmount`.
+2. Optional per-asset bounds (`PriceMin` / `PriceMax`) — rejects `PriceOutOfBounds`.
+3. Freshness: `timestamp ≤ now` and `now ≤ timestamp + max_age` — rejects `StaleOracleTimestamp`.
+4. Replay protection — rejects `OracleReplay` for older or conflicting same-timestamp records.
+   An exact repeat of `(price, timestamp)` is an idempotent no-op (not an error).
+5. Per-update move cap (`MaxMoveBps`) — rejects `MaxMoveBpsExceeded`.
+6. Windowed deviation guard (`MoveWindowSecs` + `OracleAnchor`) — rejects `MaxMoveBpsExceeded`.
+7. Ed25519 signature over the canonical `oracle_payload` — traps on invalid signature.
+
+### Batch-level constraints
+
+| Check | Error |
+|---|---|
+| Empty batch (`len == 0`) | `BatchEmpty` (5006) |
+| Batch exceeds `MAX_PRICE_BATCH` | `BatchTooLarge` (5007) |
+| Duplicate asset address in batch | `DuplicateAssetInBatch` (5008) |
+
+### Maximum batch size
+
+`MAX_PRICE_BATCH = 10`. Chosen to cover the five `DEFAULT_ASSETS` with 2×
+headroom while keeping total Soroban CPU-instruction cost well under the
+per-transaction budget. Proved by `set_prices_at_max_batch_within_budget`
+in `src/set_prices_test.rs`.
+
+### Atomicity
+
+`set_prices` is **all-or-nothing**. If any element fails (bad signature,
+stale timestamp, duplicate, etc.) the error is returned immediately and
+Soroban rolls back all storage mutations made during the call. No partial
+batch is ever committed.
+
+### Authorization
+
+Same `require_price_relayer_or_admin` gate as `set_price`: the `caller`
+argument must match either the configured price relayer (`set_price_relayer`)
+or the protocol admin, and must `require_auth()`.
+
+### Events
+
+A `PriceUpdatedEvent` (topic `"PriceUpdated"`) is emitted for each
+successfully applied update, identical to the event emitted by `set_price`.
+`set_price` also emits this event from the same `apply_price_update` function.
+
+### Shared implementation
+
+`set_price` and `set_prices` both delegate to the private
+`apply_price_update(env, asset, price, timestamp, signature) -> Result<(), LendingError>`
+method. Validation logic lives in exactly one place, so changes to one
+entrypoint automatically apply to both.
+
+---
 
 Purpose
 - Define explicit invariants, validation boundary, failure semantics, and tests for oracle price reads and fallbacks. Keep changes limited to `stellar-lend/contracts/oracle` and `stellar-lend/contracts/lending/src`.
