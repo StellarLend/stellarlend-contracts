@@ -1751,6 +1751,7 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "soroban-sdk",
+ "soroban-token-sdk",
  "stellar-lend-common",
 ]
 
@@ -1790,6 +1791,7 @@ dependencies = [
  "proptest",
  "soroban-sdk",
  "stellar-lend-common",
+ "stellarlend-lending",
 ]
 
 [[package]]

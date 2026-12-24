@@ -7,8 +7,9 @@
  */
 
 import { StrKey } from "@stellar/stellar-sdk";
-import { loadConfig, type OracleServiceConfig } from "./config.js";
+import { ASSET_MAPPINGS, loadConfig, type OracleServiceConfig } from "./config.js";
 import { configureLogger, logger } from "./utils/logger.js";
+import { OracleMetrics } from "./utils/metrics.js";
 import {
   createCoinGeckoProvider,
   createBinanceProvider,
@@ -25,6 +26,7 @@ import {
   type PriceCacheStatus,
 } from "./services/index.js";
 import { AdminServer } from "./services/admin-server.js";
+export { sanitizeLogConfig } from "./utils/sanitize.js";
 import type {
   ProviderConfig,
   ContractUpdateResult,
@@ -67,23 +69,6 @@ export interface OracleServiceDependencies {
   adminServer?: AdminServer;
   validator?: PriceValidator;
   cache?: PriceCacheLike;
-}
-
-/**
- * Sanitizes sensitive fields to ensure logs never expose secrets.
- */
-export function sanitizeLogConfig(
-  config: Partial<OracleServiceConfig>,
-): Record<string, unknown> {
-  const sanitized: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(config)) {
-    if (/secret|key|password|token|hmac/i.test(key)) {
-      sanitized[key] = "[REDACTED]";
-    } else {
-      sanitized[key] = value;
-    }
-  }
-  return sanitized;
 }
 
 /**
@@ -264,6 +249,20 @@ export class OracleService {
         ? config.cacheTtlSeconds
         : 30;
 
+    // Metrics are only collected when the admin server can serve them.
+    const metrics =
+      config.metricsEnabled !== false && config.adminApiPort
+        ? new OracleMetrics({
+            assets: [
+              ...ASSET_MAPPINGS.map((mapping) => mapping.symbol),
+              ...Object.keys(assetAddresses),
+            ],
+            providers: this.configuredProviders
+              .filter((p) => p.enabled)
+              .map((p) => p.name),
+          })
+        : undefined;
+
     // Instantiate validator
     const validator =
       dependencies.validator ??
@@ -273,6 +272,9 @@ export class OracleService {
           maxStalenessSeconds: safeStaleness,
         },
         config.priceBounds,
+        undefined,
+        undefined,
+        metrics,
       );
 
     // Instantiate cache
@@ -304,7 +306,8 @@ export class OracleService {
 
     // Instantiate aggregator
     this.aggregator =
-      dependencies.aggregator ?? createAggregator(providers, validator, cache);
+      dependencies.aggregator ??
+      createAggregator(providers, validator, cache, undefined, metrics);
 
     // Instantiate contract updater
     this.contractUpdater =
@@ -317,6 +320,7 @@ export class OracleService {
         maxRetries: config.maxRetries ?? 3,
         retryDelayMs: config.retryDelayMs ?? 1000,
         assetAddresses,
+        metrics,
       });
 
     // Instantiate optional admin server
@@ -328,6 +332,8 @@ export class OracleService {
         host: config.adminHost,
         hmacSecret: config.adminHmacSecret!,
         validator,
+        statusProvider: () => this.getStatus(),
+        metrics,
       });
     }
 

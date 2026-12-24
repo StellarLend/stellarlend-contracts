@@ -1685,7 +1685,10 @@ describe('validateOracleServiceConfig', () => {
 
         const sendReload = async (payload: unknown) => {
             const body = Buffer.from(JSON.stringify(payload));
-            const signature = crypto.createHmac('sha256', secret).update(body).digest('hex');
+            const timestamp = Date.now();
+            const signature = crypto.createHmac('sha256', secret)
+                .update(`${timestamp}.${body.toString('utf8')}`)
+                .digest('hex');
             return new Promise<{ status: number; body: any }>((resolve, reject) => {
                 const req = http.request(
                     {
@@ -1695,6 +1698,7 @@ describe('validateOracleServiceConfig', () => {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
+                            'x-timestamp': String(timestamp),
                             'x-signature': signature,
                             'Content-Length': body.length,
                         },
