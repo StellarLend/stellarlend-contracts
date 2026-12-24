@@ -1,7 +1,7 @@
 #![no_std]
 use soroban_sdk::{
-    contract, contracterror, contractimpl, contracttype, symbol_short, xdr::ToXdr, Address, Bytes,
-    BytesN, Env, Map, Vec,
+    contract, contracterror, contractevent, contractimpl, contracttype, symbol_short, xdr::ToXdr,
+    Address, Bytes, BytesN, Env, Map, Vec,
 };
 use stellar_lend_common::ttl;
 
@@ -84,6 +84,42 @@ pub enum BridgeError {
     AlreadyInitialized = 34,
     /// An admin has already been configured.
     AdminAlreadySet = 35,
+    /// No admin handover is pending.
+    NoPendingAdmin = 36,
+    /// The pending handover deadline has been reached.
+    AdminProposalExpired = 37,
+    /// Proposed address is invalid or its deadline cannot be represented.
+    InvalidAdminProposal = 38,
+    /// Only the proposed address may accept the handover.
+    NotPendingAdmin = 39,
+}
+
+/// Fixed acceptance window for admin proposals (seven days, in seconds).
+pub const ADMIN_PROPOSAL_TTL_SECS: u64 = 7 * 24 * 60 * 60;
+
+#[contractevent(topics = ["admin_proposed"])]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdminProposedEvent {
+    #[topic]
+    pub current_admin: Address,
+    pub pending_admin: Address,
+    pub expires_at: u64,
+}
+
+#[contractevent(topics = ["admin_accepted"])]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdminAcceptedEvent {
+    #[topic]
+    pub old_admin: Address,
+    pub new_admin: Address,
+}
+
+#[contractevent(topics = ["admin_cancelled"])]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdminProposalCancelledEvent {
+    #[topic]
+    pub admin: Address,
+    pub pending_admin: Address,
 }
 
 /// Identifies the origin of an inbound bridge message.
@@ -157,6 +193,8 @@ pub enum BridgeDataKey {
     Escrowed(Address),
     /// Monotonic nonce for guardian actions.
     GuardianNonce,
+    /// Pending admin address and exclusive expiry timestamp (seconds).
+    PendingAdmin,
 }
 
 #[contracttype]
@@ -856,6 +894,89 @@ impl Bridge {
     /// Return the current admin address, if set.
     pub fn get_admin(env: Env) -> Option<Address> {
         Self::load_admin(&env)
+    }
+
+    /// Propose (or replace) a handover, authorized by the current `caller` admin.
+    /// The proposed address has seven days to accept. Returns `NotAdmin` for
+    /// a non-admin and `InvalidAdminProposal` for self/current-admin proposals
+    /// or timestamp overflow. The current admin retains authority until acceptance.
+    pub fn propose_admin(env: Env, caller: Address, new_admin: Address) -> Result<(), BridgeError> {
+        Self::require_admin(&env, &caller)?;
+        if new_admin == caller || new_admin == env.current_contract_address() {
+            return Err(BridgeError::InvalidAdminProposal);
+        }
+        let expires_at = env
+            .ledger()
+            .timestamp()
+            .checked_add(ADMIN_PROPOSAL_TTL_SECS)
+            .ok_or(BridgeError::InvalidAdminProposal)?;
+        ttl::set_persistent(
+            &env,
+            &BridgeDataKey::PendingAdmin,
+            &(new_admin.clone(), expires_at),
+        );
+        AdminProposedEvent {
+            current_admin: caller,
+            pending_admin: new_admin,
+            expires_at,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Accept using the pending address's authorization. Returns `NoPendingAdmin`,
+    /// `NotPendingAdmin`, or `AdminProposalExpired` without changing authority.
+    /// Acceptance is rejected at and after expiry; success consumes the proposal.
+    pub fn accept_admin(env: Env, new_admin: Address) -> Result<(), BridgeError> {
+        new_admin.require_auth();
+        let (pending_admin, expires_at): (Address, u64) = env
+            .storage()
+            .persistent()
+            .get(&BridgeDataKey::PendingAdmin)
+            .ok_or(BridgeError::NoPendingAdmin)?;
+        if new_admin != pending_admin {
+            return Err(BridgeError::NotPendingAdmin);
+        }
+        if env.ledger().timestamp() >= expires_at {
+            return Err(BridgeError::AdminProposalExpired);
+        }
+        let old_admin = Self::load_admin(&env).ok_or(BridgeError::NotAdmin)?;
+        Self::save_admin(&env, &new_admin);
+        env.storage()
+            .persistent()
+            .remove(&BridgeDataKey::PendingAdmin);
+        AdminAcceptedEvent {
+            old_admin,
+            new_admin,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Current-admin-only cancellation, including expired proposals.
+    /// Returns `NotAdmin` or `NoPendingAdmin`; successful cancellation clears the slot.
+    pub fn cancel_admin_proposal(env: Env, caller: Address) -> Result<(), BridgeError> {
+        Self::require_admin(&env, &caller)?;
+        let (pending_admin, _): (Address, u64) = env
+            .storage()
+            .persistent()
+            .get(&BridgeDataKey::PendingAdmin)
+            .ok_or(BridgeError::NoPendingAdmin)?;
+        env.storage()
+            .persistent()
+            .remove(&BridgeDataKey::PendingAdmin);
+        AdminProposalCancelledEvent {
+            admin: caller,
+            pending_admin,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Read the pending address and exclusive expiry timestamp, including expired
+    /// proposals. Returns `None` after acceptance/cancellation or before any proposal.
+    pub fn get_pending_admin(env: Env) -> Option<(Address, u64)> {
+        env.storage().persistent().get(&BridgeDataKey::PendingAdmin)
     }
 
     // -----------------------------------------------------------------------
@@ -2266,3 +2387,6 @@ mod replay_protection_test {
         );
     }
 }
+
+#[cfg(test)]
+mod admin_rotation_test;
