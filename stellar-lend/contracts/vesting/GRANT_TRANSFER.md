@@ -44,6 +44,7 @@ pub fn transfer_grant(
 - `AlreadyRevoked`: Source grant has already been revoked.
 - `InvalidGrant`: `from` and `to` are the same address.
 - `DestinationAlreadyHasGrant`: Destination already has a grant entry.
+- `TooManyGrants` (error code `24`): The destination would exceed the per-grantee grant cap.
 
 ## Behavior
 
