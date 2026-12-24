@@ -491,7 +491,16 @@ impl VestingContract {
                 .ok_or(VestingError::Overflow)?,
         );
 
-        Self::emit_event(&env, "grant_created", &grantee);
+        GrantCreated {
+            grantee,
+            schema_version: VESTING_EVENT_SCHEMA_VERSION,
+            total_amount,
+            start_ts,
+            cliff_secs,
+            duration_secs,
+            schedule_kind: ScheduleKind::Linear,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -580,7 +589,16 @@ impl VestingContract {
                 .ok_or(VestingError::Overflow)?,
         );
 
-        Self::emit_event(&env, "grant_created", &grantee);
+        GrantCreated {
+            grantee,
+            schema_version: VESTING_EVENT_SCHEMA_VERSION,
+            total_amount,
+            start_ts: 0,
+            cliff_secs: 0,
+            duration_secs: u64::MAX,
+            schedule_kind: ScheduleKind::Milestone,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -692,8 +710,10 @@ impl VestingContract {
         // Compute total claimable. Revoked grants are included: their vested-but-
         // unclaimed balance stays claimable, matching `claim`.
         let mut total_claimable: i128 = 0;
+        let mut claimed_before: i128 = 0;
         for (g, snapshot) in grants.iter().zip(snapshots.iter()) {
             let effective_now = Self::effective_now_for(&env, now, snapshot);
+            claimed_before = claimed_before.saturating_add(g.claimed_amount);
             total_claimable = total_claimable
                 .saturating_add(g.vested_at(effective_now).saturating_sub(g.claimed_amount));
         }
@@ -744,7 +764,13 @@ impl VestingContract {
             &locked.checked_sub(amount).ok_or(VestingError::Overflow)?,
         );
 
-        Self::emit_event(&env, "claimed_partial", &grantee);
+        ClaimedPartial {
+            grantee,
+            schema_version: VESTING_EVENT_SCHEMA_VERSION,
+            amount,
+            claimed_total: claimed_before.saturating_add(amount),
+        }
+        .publish(&env);
         Ok(amount)
     }
 
@@ -801,7 +827,13 @@ impl VestingContract {
             Self::settle_revoke(&env, total_clawback)?;
         }
 
-        Self::emit_event(&env, "revoked", &grantee);
+        Revoked {
+            grantee,
+            schema_version: VESTING_EVENT_SCHEMA_VERSION,
+            vested_kept: total_vested_kept,
+            returned_to_treasury: total_clawback,
+        }
+        .publish(&env);
         Ok(total_clawback)
     }
 
@@ -905,9 +937,13 @@ impl VestingContract {
         // Acceleration only makes the remaining tokens claimable now; they stay
         // in the vault (and in TotalLocked) until the grantee actually claims
         // them, otherwise every later claim would double-decrement TotalLocked.
-        let _ = locked_delta;
         if any_changed {
-            Self::emit_event(&env, "grant_accelerated", &grantee);
+            GrantAccelerated {
+                grantee,
+                schema_version: VESTING_EVENT_SCHEMA_VERSION,
+                accelerated_amount: locked_delta,
+            }
+            .publish(&env);
         }
 
         Ok(())
@@ -962,12 +998,15 @@ impl VestingContract {
         let mut new_grants: Vec<Grant> = Vec::new(&env);
         let from_snapshots = Self::grant_pause_snapshots(&env, &from, from_grants.len());
         let mut new_snapshots: Vec<u64> = Vec::new(&env);
+        let mut total_amount: i128 = 0;
         for (mut g, snapshot) in from_grants.iter().zip(from_snapshots.iter()) {
+            total_amount = total_amount.saturating_add(g.total_amount);
             g.grantee = to.clone();
             new_grants.push_back(g);
             new_snapshots.push_back(snapshot);
         }
 
+        let grant_count = new_grants.len();
         env.storage().persistent().remove(&from_key);
         env.storage()
             .persistent()
@@ -979,7 +1018,14 @@ impl VestingContract {
             &new_snapshots,
         );
 
-        Self::emit_event(&env, "grant_transferred", &from);
+        GrantTransferred {
+            from,
+            schema_version: VESTING_EVENT_SCHEMA_VERSION,
+            to,
+            grant_count,
+            total_amount,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -998,7 +1044,12 @@ impl VestingContract {
         let now = env.ledger().timestamp();
         ttl::set_persistent(&env, &VestingKey::Paused, &true);
         ttl::set_persistent(&env, &VestingKey::PausedAt, &now);
-        Self::emit_event(&env, "paused", &caller);
+        Paused {
+            caller,
+            schema_version: VESTING_EVENT_SCHEMA_VERSION,
+            paused_at: now,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1029,7 +1080,14 @@ impl VestingContract {
         ttl::set_persistent(&env, &VestingKey::TotalPausedSecs, &new_total);
         ttl::set_persistent(&env, &VestingKey::Paused, &false);
         ttl::set_persistent(&env, &VestingKey::PausedAt, &0u64);
-        Self::emit_event(&env, "resumed", &caller);
+        Resumed {
+            caller,
+            schema_version: VESTING_EVENT_SCHEMA_VERSION,
+            resumed_at: now,
+            paused_duration_secs: interval,
+            total_paused_secs: new_total,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1522,6 +1580,8 @@ mod accelerate_test;
 mod claimable_consistency_test;
 #[cfg(test)]
 mod cliff_bound_test;
+#[cfg(test)]
+mod events_test;
 #[cfg(test)]
 mod grant_transfer_test;
 #[cfg(test)]
