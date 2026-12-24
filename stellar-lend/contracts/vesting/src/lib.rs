@@ -216,6 +216,102 @@ pub struct TreasuryChangedEvent {
     pub new_treasury: Address,
 }
 
+/// Schema version embedded in all typed vesting lifecycle events.
+pub const VESTING_EVENT_SCHEMA_VERSION: u32 = 1;
+
+/// Discriminant for the vesting schedule type included in [`GrantCreated`] events.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScheduleKind {
+    Linear,
+    Milestone,
+}
+
+// ── Lifecycle events ─────────────────────────────────────────────────────────
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GrantCreated {
+    #[topic]
+    pub grantee: Address,
+    pub schema_version: u32,
+    pub total_amount: i128,
+    pub start_ts: u64,
+    pub cliff_secs: u64,
+    pub duration_secs: u64,
+    pub schedule_kind: ScheduleKind,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Claimed {
+    #[topic]
+    pub grantee: Address,
+    pub schema_version: u32,
+    pub amount: i128,
+    pub claimed_total: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClaimedPartial {
+    #[topic]
+    pub grantee: Address,
+    pub schema_version: u32,
+    pub amount: i128,
+    pub claimed_total: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Revoked {
+    #[topic]
+    pub grantee: Address,
+    pub schema_version: u32,
+    pub vested_kept: i128,
+    pub returned_to_treasury: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GrantAccelerated {
+    #[topic]
+    pub grantee: Address,
+    pub schema_version: u32,
+    pub accelerated_amount: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GrantTransferred {
+    #[topic]
+    pub from: Address,
+    pub schema_version: u32,
+    pub to: Address,
+    pub grant_count: u32,
+    pub total_amount: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Paused {
+    #[topic]
+    pub caller: Address,
+    pub schema_version: u32,
+    pub paused_at: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Resumed {
+    #[topic]
+    pub caller: Address,
+    pub schema_version: u32,
+    pub resumed_at: u64,
+    pub paused_duration_secs: u64,
+    pub total_paused_secs: u64,
+}
+
 // ── Upgrade event ────────────────────────────────────────────────────────────
 
 /// Emitted by [`VestingContract::upgrade`] under the `upgraded` topic.
@@ -629,11 +725,15 @@ impl VestingContract {
         let now = env.ledger().timestamp();
         let snapshots = Self::grant_pause_snapshots(&env, &grantee, grants.len());
         let mut total_claimable: i128 = 0;
+        let mut claimed_total: i128 = 0;
 
         for i in 0..grants.len() {
             let effective_now =
                 Self::effective_now_for(&env, now, snapshots.get(i).unwrap_or(0));
             let claimable = Self::claim_one(&mut grants, i, effective_now)?;
+            if let Some(g) = grants.get(i) {
+                claimed_total = claimed_total.saturating_add(g.claimed_amount);
+            }
             total_claimable = total_claimable
                 .checked_add(claimable)
                 .ok_or(VestingError::Overflow)?;
@@ -643,7 +743,13 @@ impl VestingContract {
 
         if total_claimable > 0 {
             Self::settle_claim(&env, &grantee, total_claimable)?;
-            Self::emit_event(&env, "claimed", &grantee);
+            Claimed {
+                grantee,
+                schema_version: VESTING_EVENT_SCHEMA_VERSION,
+                amount: total_claimable,
+                claimed_total,
+            }
+            .publish(&env);
         }
 
         Ok(total_claimable)
@@ -808,6 +914,7 @@ impl VestingContract {
         let now = env.ledger().timestamp();
         let snapshots = Self::grant_pause_snapshots(&env, &grantee, grants.len());
         let mut total_clawback: i128 = 0;
+        let mut total_vested_kept: i128 = 0;
 
         for i in 0..grants.len() {
             let Some(g) = grants.get(i) else { continue };
@@ -816,6 +923,10 @@ impl VestingContract {
             }
             let effective_now = Self::effective_now_for(&env, now, snapshots.get(i).unwrap_or(0));
             let clawback = Self::revoke_one(&mut grants, i, effective_now)?;
+            // `revoke_one` trims the grant to its vested amount.
+            if let Some(g) = grants.get(i) {
+                total_vested_kept = total_vested_kept.saturating_add(g.total_amount);
+            }
             total_clawback = total_clawback
                 .checked_add(clawback)
                 .ok_or(VestingError::Overflow)?;
@@ -1538,13 +1649,6 @@ impl VestingContract {
             return false;
         }
         grants.iter().all(|g| g.revoked)
-    }
-
-    fn emit_event(env: &Env, event: &str, actor: &Address) {
-        let topics = (Symbol::new(env, event), actor.clone());
-        let mut data: Vec<Val> = Vec::new(env);
-        data.push_back(actor.clone().into_val(env));
-        env.events().publish(topics, data);
     }
 
     fn emit_grant_event(
