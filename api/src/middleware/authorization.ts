@@ -3,7 +3,7 @@ import jwt from 'jsonwebtoken';
 import { Keypair, Networks, Transaction, TransactionBuilder } from '@stellar/stellar-sdk';
 import { config } from '../config';
 import { UnauthorizedError, ValidationError, ForbiddenError } from '../utils/errors';
-import { assertHookHmac } from '../utils/hookHmac';
+import { assertHookHmac, DEFAULT_HOOK_AUTH_MESSAGES } from '../utils/hookHmac';
 
 export interface AuthRequest extends Request {
   user?: {
@@ -196,10 +196,7 @@ export const verifyHookHmac = (
     headers: req.headers,
     rawBody: req.rawBody,
     secret: config.auth.hookSecret,
-    messages: {
-      timestampOutsideWindow: 'Hook timestamp outside allowable window (replay attack detected)',
-      invalidSignature: 'Invalid hook signature (tampering detected)',
-    },
+    messages: DEFAULT_HOOK_AUTH_MESSAGES,
   });
   next();
 };

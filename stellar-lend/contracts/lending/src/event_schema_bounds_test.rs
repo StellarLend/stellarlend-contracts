@@ -6,7 +6,7 @@
 //   ✔ Explicit bound constants are well-formed and within safe ranges
 //   ✔ Audit-log page-size cap is respected (success, boundary, over-limit)
 //   ✔ Accrual-split log is evicted at MAX_ACCRUAL_LOG_SIZE (ring-buffer bound)
-//   ✔ Schema version constant is stable at 1
+//   ✔ Schema version constant is stable at 2
 
 #[cfg(test)]
 mod event_schema_bounds_tests {
@@ -74,11 +74,10 @@ mod event_schema_bounds_tests {
     }
 
     #[test]
-    #[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
-    fn event_schema_version_is_one() {
+    fn event_schema_version_is_two() {
         assert_eq!(
-            EVENT_SCHEMA_VERSION, 1,
-            "EVENT_SCHEMA_VERSION must be 1; bump docs/EVENT_SCHEMA_VERSIONING.md when changing"
+            EVENT_SCHEMA_VERSION, 2,
+            "EVENT_SCHEMA_VERSION must be 2; bump docs/EVENT_SCHEMA_VERSIONING.md when changing"
         );
     }
 

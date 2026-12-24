@@ -42,7 +42,7 @@ export const errorHandler = (
     stack: errorObject.stack,
     path: req.path,
     method: req.method,
-    requestId: (req as Request & { id?: string }).id,
+    requestId: req.id,
   };
 
   // Invariant 5: delegate to Express if response already started.
@@ -57,6 +57,7 @@ export const errorHandler = (
   if (errorType === 'entity.too.large') {
     return res.status(413).json({
       error: 'Payload too large',
+      requestId: req.id,
     });
   }
 
@@ -65,6 +66,7 @@ export const errorHandler = (
     return res.status(400).json({
       success: false,
       error: 'Malformed request body',
+      requestId: req.id,
     });
   }
 
@@ -84,6 +86,7 @@ export const errorHandler = (
     return res.status(statusCode).json({
       success: false,
       error: message,
+      requestId: req.id,
     });
   }
 
@@ -91,6 +94,7 @@ export const errorHandler = (
   return res.status(500).json({
     success: false,
     error: 'Internal server error',
+    requestId: req.id,
   });
 };
 

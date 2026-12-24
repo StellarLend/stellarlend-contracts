@@ -3,7 +3,8 @@
 This crate implements a minimal, auditable validator-set rotation primitive for a cross-chain bridge.
 
 Key features
-- `Bridge` struct with an `epoch` counter and validator set
+- `Bridge` struct with an `epoch` counter, authenticated `admin`, and validator set
+- `initialize(admin, validators, bridge_id)` is one-shot (`AlreadyInitialized`) and requires `admin.require_auth()`, atomically binding the admin and initial validator set on deployment (there is no separate `set_admin` entrypoint)
 - `rotate_validators(new_set, epoch, proofs)` requires a quorum proof from the *current* validator set and advances the epoch atomically
 - `validate_inbound_epoch(signed_epoch)` rejects messages signed by retired epochs (signed_epoch < current epoch)
 - `set_inbound_cap(caller: Address, max_per_window: i128, window_size: u64)` / `consume_inbound_message(source: SourceDomain, nonce: u64, amount: i128)` enforce a configurable, rolling-ledger-time cap on cumulative inbound value via internal admission (`admit_inbound_internal` using `env.ledger().timestamp()`). The setter requires the admin and starts the window at the current ledger timestamp. **Fail-closed by default**: a fresh `Bridge` admits no inbound value until a cap is explicitly configured. Remaining capacity can be queried via `get_inbound_window_remaining()`.
@@ -67,5 +68,5 @@ Floor division means the protocol always rounds in its own favour. A dust
 amount (e.g. `amount = 1, fee_bps = 9_999`) rounds the fee down to 0, so the
 user is never overcharged relative to exact arithmetic.
 
-See `stellar-lend/contracts/hello-world/src/bridge_fee_test.rs` for the full
+See `stellar-lend/contracts/lending/src/bridge_fee_test.rs` for the full
 property-based and deterministic test suite.
