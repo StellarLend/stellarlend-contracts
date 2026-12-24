@@ -136,3 +136,18 @@ new treasury. The vesting contract's own address is rejected
 Acceptance is signed by the pending admin, so a mistyped or compromised
 proposal cannot take effect unless that address also signs. Keep the pending
 admin's key offline until the handover window.
+
+## Lifecycle Events
+
+All vesting lifecycle operations emit typed `#[contractevent]` structs carrying `schema_version: u32` (set to `VESTING_EVENT_SCHEMA_VERSION = 1`), an indexed `#[topic]` actor/grantee address, and the economically relevant amounts computed during the call so off-chain indexers can reconstruct balances without extra RPC reads.
+
+| Event Struct | Topic Symbol | Indexed Topic (`#[topic]`) | Data Fields |
+| --- | --- | --- | --- |
+| `GrantCreated` | `grant_created` | `grantee: Address` | `schema_version: u32`, `total_amount: i128`, `start_ts: u64`, `cliff_secs: u64`, `duration_secs: u64`, `schedule_kind: ScheduleKind` (`Linear` \| `Milestone`) |
+| `Claimed` | `claimed` | `grantee: Address` | `schema_version: u32`, `amount: i128`, `claimed_total: i128` |
+| `ClaimedPartial` | `claimed_partial` | `grantee: Address` | `schema_version: u32`, `amount: i128`, `claimed_total: i128` |
+| `Revoked` | `revoked` | `grantee: Address` | `schema_version: u32`, `vested_kept: i128`, `returned_to_treasury: i128` |
+| `GrantAccelerated` | `grant_accelerated` | `grantee: Address` | `schema_version: u32`, `accelerated_amount: i128` |
+| `GrantTransferred` | `grant_transferred` | `from: Address` | `schema_version: u32`, `to: Address`, `grant_count: u32`, `total_amount: i128` |
+| `Paused` | `paused` | `caller: Address` | `schema_version: u32`, `paused_at: u64` |
+| `Resumed` | `resumed` | `caller: Address` | `schema_version: u32`, `resumed_at: u64`, `paused_duration_secs: u64`, `total_paused_secs: u64` |
