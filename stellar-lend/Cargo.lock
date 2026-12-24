@@ -1791,6 +1791,7 @@ dependencies = [
  "proptest",
  "soroban-sdk",
  "stellar-lend-common",
+ "stellarlend-lending",
 ]
 
 [[package]]
