@@ -63,6 +63,8 @@ mod flash_swap_protocol_doctest;
 #[cfg(test)]
 mod flash_swap_test;
 #[cfg(test)]
+mod flash_swap_reverse_test;
+#[cfg(test)]
 mod init_once_test;
 #[cfg(test)]
 mod inverse_swap_doc_example_test;
@@ -229,6 +231,12 @@ const KEY_FLASH_INITIATOR: (&str, &str) = ("pool", "flash_initiator");
 /// in-flight imbalance (which only exists between the two flash operations)
 /// can never leak into the cumulative price.
 const KEY_FLASH_PRE_RESERVES: (&str, &str) = ("pool", "flash_pre_reserves");
+/// Direction flag for the current flash swap: `true` = A→B (token B was
+/// debited), `false` = B→A (token A was debited).  Stored alongside
+/// `KEY_FLASH_ACTIVE` and cleared by `repay_flash_swap`.  Prevents a caller
+/// from repaying the wrong side — i.e. repaying asset A when the flash
+/// borrowed asset A.
+const KEY_FLASH_DIR: (&str, &str) = ("pool", "flash_dir");
 
 // Per-side swap fee accumulators.
 //
@@ -1549,6 +1557,59 @@ impl AmmContract {
         amount_out: i128,
         params: Bytes,
     ) -> Result<i128, AmmPoolError> {
+        Self::flash_swap_internal(env, caller, amount_out, params, true)
+    }
+
+    /// Flash-swap entrypoint — borrow asset A, repay in asset B.
+    ///
+    /// Mirror of [`flash_swap_a_for_b`](AmmContract::flash_swap_a_for_b) with
+    /// the token roles reversed: `amount_out` units of **asset A** are
+    /// optimistically debited from `reserve_a` and the matching
+    /// `repay_flash_swap` must credit `reserve_b` with enough asset B to
+    /// keep the k-invariant non-decreasing.
+    ///
+    /// All safety machinery — `KEY_FLASH_ACTIVE` reentrancy guard,
+    /// `KEY_FLASH_INITIATOR` caller binding, `KEY_K_BEFORE` snapshot, and
+    /// `KEY_FLASH_PRE_RESERVES` TWAP protection — is identical to the A→B
+    /// direction.  `KEY_FLASH_DIR` is additionally stored as `false` so that
+    /// `repay_flash_swap` knows which reserve to credit and which formula to
+    /// apply.
+    ///
+    /// # Arguments
+    /// * `caller`     — the flash-swap initiator; must authorize via `require_auth()`.
+    /// * `amount_out` — units of asset A to optimistically debit.  Must satisfy
+    ///                  `0 < amount_out < reserve_a`.
+    /// * `params`     — opaque user payload (reserved for a future callback variant).
+    ///
+    /// # Returns
+    /// * `Ok(amount_out)` — the number of asset-A units debited from the pool.
+    ///
+    /// # Errors
+    /// * [`AmmPoolError::ReentrantFlashSwap`] — a flash swap is already in flight.
+    /// * [`AmmPoolError::NonPositiveAmount`] — `amount_out ≤ 0`.
+    /// * [`AmmPoolError::AmountBelowMinSwapIn`] — `amount_out < min_swap_in`.
+    /// * [`AmmPoolError::EmptyPool`] — either reserve is zero.
+    /// * [`AmmPoolError::InsufficientReserves`] — `amount_out ≥ reserve_a`.
+    pub fn flash_swap_b_for_a(
+        env: Env,
+        caller: Address,
+        amount_out: i128,
+        params: Bytes,
+    ) -> Result<i128, AmmPoolError> {
+        Self::flash_swap_internal(env, caller, amount_out, params, false)
+    }
+
+    /// Shared implementation for both flash-swap directions.
+    ///
+    /// `a_for_b = true`  → borrow asset B (debit `reserve_b`), repay in asset A.
+    /// `a_for_b = false` → borrow asset A (debit `reserve_a`), repay in asset B.
+    fn flash_swap_internal(
+        env: Env,
+        caller: Address,
+        amount_out: i128,
+        params: Bytes,
+        a_for_b: bool,
+    ) -> Result<i128, AmmPoolError> {
         // `params` is reserved for a future callback variant.  Bound to
         // a local so the parameter is used (no dead-binding lint).
         let _ = params;
@@ -1576,33 +1637,46 @@ impl AmmContract {
         if ra <= 0 || rb <= 0 {
             return Err(AmmPoolError::EmptyPool);
         }
-        if amount_out >= rb {
-            return Err(AmmPoolError::InsufficientReserves);
+
+        // Debit the outgoing reserve; ensure amount_out < that reserve.
+        let k_before: i128 = ra.checked_mul(rb).ok_or(AmmPoolError::Overflow)?;
+        if a_for_b {
+            // A→B direction: borrow asset B, reserve_b is the outgoing side.
+            if amount_out >= rb {
+                return Err(AmmPoolError::InsufficientReserves);
+            }
+            let new_rb: i128 = rb - amount_out;
+            // Advance TWAP with pre-flash reserves.
+            Self::update_oracle(&env, ra, rb)?;
+            env.storage()
+                .persistent()
+                .set(&KEY_FLASH_PRE_RESERVES, &(ra, rb));
+            ttl::set_persistent(&env, &KEY_K_BEFORE, &k_before);
+            ttl::set_persistent(&env, &KEY_RES_B, &new_rb);
+        } else {
+            // B→A direction: borrow asset A, reserve_a is the outgoing side.
+            if amount_out >= ra {
+                return Err(AmmPoolError::InsufficientReserves);
+            }
+            let new_ra: i128 = ra - amount_out;
+            // Advance TWAP with pre-flash reserves.
+            Self::update_oracle(&env, ra, rb)?;
+            env.storage()
+                .persistent()
+                .set(&KEY_FLASH_PRE_RESERVES, &(ra, rb));
+            ttl::set_persistent(&env, &KEY_K_BEFORE, &k_before);
+            ttl::set_persistent(&env, &KEY_RES_A, &new_ra);
         }
 
-        // ---- Optimistic transfer: debit reserve_b up front. ----
-        // Already validated `amount_out < rb` above, so a plain subtraction
-        // is safe (no underflow possible).
-        let k_before: i128 = ra.checked_mul(rb).ok_or(AmmPoolError::Overflow)?;
-        let new_rb: i128 = rb - amount_out;
-
-        // Advance the TWAP accumulator with the pre-flash reserves.  Those
-        // same reserves are persisted so the matching `repay_flash_swap` can
-        // extend the interval without ever pricing the in-flight imbalance.
-        Self::update_oracle(&env, ra, rb)?;
-        env.storage()
-            .persistent()
-            .set(&KEY_FLASH_PRE_RESERVES, &(ra, rb));
-
-        // Snapshot the invariant before applying the debit so the matching
-        // `repay_flash_swap` can compare against the post-debit state.
-        ttl::set_persistent(&env, &KEY_K_BEFORE, &k_before);
-        ttl::set_persistent(&env, &KEY_RES_B, &new_rb);
         env.storage().instance().set(&KEY_FLASH_ACTIVE, &true);
         // Record the initiator so only this address may repay.
         env.storage().instance().set(&KEY_FLASH_INITIATOR, &caller);
+        // Record direction so repay_flash_swap credits the correct reserve.
+        env.storage().instance().set(&KEY_FLASH_DIR, &a_for_b);
 
-        if let Some(asset_out) = env.storage().persistent().get::<_, Address>(&KEY_TOKEN_B) {
+        // Emit event for the appropriate asset.
+        let asset_out_key = if a_for_b { KEY_TOKEN_B } else { KEY_TOKEN_A };
+        if let Some(asset_out) = env.storage().persistent().get::<_, Address>(&asset_out_key) {
             events::emit_flash_swap(
                 &env,
                 caller,
@@ -1677,9 +1751,7 @@ impl AmmContract {
             return Err(AmmPoolError::InvariantViolation);
         }
 
-        // Enforce that only the original initiator may repay.  This
-        // prevents a third party from observing an in-flight flash swap
-        // and calling `repay_flash_swap` to interfere.
+        // Enforce that only the original initiator may repay.
         let initiator: Address = env
             .storage()
             .instance()
@@ -1688,8 +1760,16 @@ impl AmmContract {
         if caller != initiator {
             return Err(AmmPoolError::UnauthorizedCaller);
         }
-        // Require explicit authorization from the caller (== initiator).
         caller.require_auth();
+
+        // Read the direction flag stored by flash_swap_internal.
+        // `true`  = A→B: borrowed B, repay in A → credit reserve_a.
+        // `false` = B→A: borrowed A, repay in B → credit reserve_b.
+        let a_for_b: bool = env
+            .storage()
+            .instance()
+            .get(&KEY_FLASH_DIR)
+            .ok_or(AmmPoolError::InvariantViolation)?;
 
         let ra: i128 = env.storage().persistent().get(&KEY_RES_A).unwrap_or(0);
         let rb: i128 = env.storage().persistent().get(&KEY_RES_B).unwrap_or(0);
@@ -1699,34 +1779,54 @@ impl AmmContract {
             .get(&KEY_K_BEFORE)
             .ok_or(AmmPoolError::InvariantViolation)?;
 
-        let new_ra: i128 = ra.checked_add(amount_in).ok_or(AmmPoolError::Overflow)?;
-
-        // ---- Verify-k: k must not have decreased. ----
-        // After the optimistic debit, reserve_b holds `rb` (already
-        // reduced by amount_out).  After this credit, reserve_a =
-        // `new_ra`.  The product must be ≥ k_before.
-        let k_after: i128 = new_ra.checked_mul(rb).ok_or(AmmPoolError::Overflow)?;
-        if k_after < k_before {
-            return Err(AmmPoolError::InvariantViolation);
+        // ---- Verify-k: credit the correct reserve and check k ≥ k_before. ----
+        //
+        // A→B direction: reserve_b was debited (now `rb`).  Repay credits
+        //   reserve_a: new_ra = ra + amount_in.
+        //   k_after = new_ra * rb  ≥  k_before.
+        //
+        // B→A direction: reserve_a was debited (now `ra`).  Repay credits
+        //   reserve_b: new_rb = rb + amount_in.
+        //   k_after = ra * new_rb  ≥  k_before.
+        let k_after: i128;
+        if a_for_b {
+            let new_ra: i128 = ra.checked_add(amount_in).ok_or(AmmPoolError::Overflow)?;
+            k_after = new_ra.checked_mul(rb).ok_or(AmmPoolError::Overflow)?;
+            if k_after < k_before {
+                return Err(AmmPoolError::InvariantViolation);
+            }
+            // Extend TWAP with pre-flash reserves.
+            let (pre_flash_a, pre_flash_b): (i128, i128) = env
+                .storage()
+                .persistent()
+                .get(&KEY_FLASH_PRE_RESERVES)
+                .ok_or(AmmPoolError::InvariantViolation)?;
+            Self::update_oracle(&env, pre_flash_a, pre_flash_b)?;
+            ttl::set_persistent(&env, &KEY_RES_A, &new_ra);
+        } else {
+            let new_rb: i128 = rb.checked_add(amount_in).ok_or(AmmPoolError::Overflow)?;
+            k_after = ra.checked_mul(new_rb).ok_or(AmmPoolError::Overflow)?;
+            if k_after < k_before {
+                return Err(AmmPoolError::InvariantViolation);
+            }
+            // Extend TWAP with pre-flash reserves.
+            let (pre_flash_a, pre_flash_b): (i128, i128) = env
+                .storage()
+                .persistent()
+                .get(&KEY_FLASH_PRE_RESERVES)
+                .ok_or(AmmPoolError::InvariantViolation)?;
+            Self::update_oracle(&env, pre_flash_a, pre_flash_b)?;
+            ttl::set_persistent(&env, &KEY_RES_B, &new_rb);
         }
 
-        // Extend the TWAP interval using the reserves that were in force
-        // before the flash began.  The pool is still holding the optimistic
-        // debit here, and pricing that imbalance would let a caller who
-        // straddles the flash across ledgers skew the oracle.
-        let (pre_flash_a, pre_flash_b): (i128, i128) = env
-            .storage()
-            .persistent()
-            .get(&KEY_FLASH_PRE_RESERVES)
-            .ok_or(AmmPoolError::InvariantViolation)?;
-        Self::update_oracle(&env, pre_flash_a, pre_flash_b)?;
-
-        ttl::set_persistent(&env, &KEY_RES_A, &new_ra);
         env.storage().persistent().remove(&KEY_FLASH_PRE_RESERVES);
         env.storage().instance().set(&KEY_FLASH_ACTIVE, &false);
         env.storage().instance().remove(&KEY_FLASH_INITIATOR);
+        env.storage().instance().remove(&KEY_FLASH_DIR);
 
-        if let Some(asset_in) = env.storage().persistent().get::<_, Address>(&KEY_TOKEN_A) {
+        // Emit repay event for the asset that was credited back.
+        let asset_in_key = if a_for_b { KEY_TOKEN_A } else { KEY_TOKEN_B };
+        if let Some(asset_in) = env.storage().persistent().get::<_, Address>(&asset_in_key) {
             events::emit_flash_swap_repay(
                 &env,
                 caller,
@@ -2252,6 +2352,30 @@ pub(crate) fn inverse_swap_in(
     // ceil(numerator / rb_minus_out) — round up so we never under-pay.
     let sum = numerator.checked_add(rb_minus_out)?.checked_sub(1)?;
     sum.checked_div(rb_minus_out)
+}
+
+/// Minimum amount of asset B that must be repaid for a B→A flash swap that
+/// borrowed `amount_out` units of asset A.
+///
+/// The pool state before the flash: `(ra, rb)`.  After the optimistic debit:
+/// `ra' = ra − amount_out`, `rb' = rb`.  For the invariant to hold after repay:
+///
+/// ```text
+/// ra' × (rb + amount_in_b) ≥ ra × rb
+/// ⟹  amount_in_b ≥ rb × amount_out / (ra − amount_out)   [ceiling]
+/// ```
+///
+/// This is `inverse_swap_in(rb, ra, amount_out, fee_bps)` — same formula with
+/// reserve roles swapped.
+#[cfg(test)]
+pub(crate) fn inverse_swap_in_b_for_a(
+    ra: i128,
+    rb: i128,
+    amount_out: i128,
+    fee_bps: i128,
+) -> Option<i128> {
+    // Swap the reserve arguments so the symmetric formula applies.
+    inverse_swap_in(rb, ra, amount_out, fee_bps)
 }
 
 // ---------------------------------------------------------------------------
