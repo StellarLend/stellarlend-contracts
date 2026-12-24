@@ -9,16 +9,17 @@
  *   - I-4: Transaction confirmation polling is strictly bounded by txPollTimeoutMs.
  */
 
+import { createHash } from 'node:crypto';
 import {
   Address,
   BASE_FEE,
   Contract,
   Keypair,
   Networks,
-  SorobanRpc,
   StrKey,
   TransactionBuilder,
   nativeToScVal,
+  rpc,
   scValToNative,
   xdr,
 } from '@stellar/stellar-sdk';
@@ -28,7 +29,6 @@ import type { ContractUpdaterAdapter, LatestUpdate, UpdateSubmission } from './c
 
 export const DEFAULT_TX_POLL_TIMEOUT_MS = 60_000;
 export const DEFAULT_POLL_INTERVAL_MS = 1_000;
-const MAX_ASSET_SYMBOL_BYTES = 12;
 const STELLAR_SECRET_REGEX = /S[A-Z2-7]{55}/g;
 const ORACLE_PAYLOAD_PREFIX = Buffer.from('StellarLendOracle:v2', 'utf8');
 
@@ -88,6 +88,59 @@ export interface SorobanAdapterConfig {
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * Build the canonical v2 signing payload expected by
+ * `LendingContract::oracle_payload` in `stellar-lend/contracts/lending`.
+ *
+ * Layout (all big-endian):
+ *   "StellarLendOracle:v2"        (20 bytes)
+ *   network_id                    (32 bytes, sha256(network passphrase))
+ *   u32_be(len(contract_xdr))
+ *   contract_xdr                  (ScVal XDR of the contract Address)
+ *   u32_be(len(asset_xdr))
+ *   asset_xdr                     (ScVal XDR of the asset Address)
+ *   price_i128_be                 (16 bytes)
+ *   timestamp_u64_be              (8 bytes)
+ */
+export function buildPricePayload(
+  networkPassphrase: string,
+  contractId: string,
+  assetScVal: xdr.ScVal,
+  price: bigint,
+  timestamp: bigint,
+): Buffer {
+  const networkId = createHash('sha256').update(networkPassphrase).digest();
+  const contractXdr = new Address(contractId).toScVal().toXDR();
+  const assetXdr = assetScVal.toXDR();
+
+  const u32 = (value: number): Buffer => {
+    const buf = Buffer.alloc(4);
+    buf.writeUInt32BE(value, 0);
+    return buf;
+  };
+
+  const priceBuf = Buffer.alloc(16);
+  let remaining = price < 0n ? (1n << 128n) + price : price;
+  for (let i = 15; i >= 0; i--) {
+    priceBuf[i] = Number(remaining & 0xffn);
+    remaining >>= 8n;
+  }
+
+  const tsBuf = Buffer.alloc(8);
+  tsBuf.writeBigUInt64BE(timestamp, 0);
+
+  return Buffer.concat([
+    ORACLE_PAYLOAD_PREFIX,
+    networkId,
+    u32(contractXdr.length),
+    contractXdr,
+    u32(assetXdr.length),
+    assetXdr,
+    priceBuf,
+    tsBuf,
+  ]);
+}
+
 export function redactSecret(message: string, secret?: string): string {
   let sanitized = message;
   if (secret && secret.length > 0) {
@@ -137,7 +190,7 @@ export class SorobanAdapter implements ContractUpdaterAdapter {
 
     this.server =
       config.server ??
-      (new SorobanRpc.Server(config.rpcUrl) as unknown as SorobanRpcServerLike);
+      (new rpc.Server(config.rpcUrl) as unknown as SorobanRpcServerLike);
   }
 
   getAdminPublicKey(): string {
@@ -154,38 +207,35 @@ export class SorobanAdapter implements ContractUpdaterAdapter {
       throw new SorobanAdapterError('INVALID_ASSET', 'Asset must be a non-empty string');
     }
 
-    const mapped = this.assetAddresses[asset] ?? asset;
-    if (StrKey.isValidContract(mapped) || StrKey.isValidEd25519PublicKey(mapped)) {
-      return new Address(mapped).toScVal();
+    if (StrKey.isValidContract(asset) || StrKey.isValidEd25519PublicKey(asset)) {
+      return new Address(asset).toScVal();
     }
 
-    if (new TextEncoder().encode(mapped).length > MAX_ASSET_SYMBOL_BYTES) {
+    const mapped = this.assetAddresses[asset];
+    if (mapped === undefined) {
       throw new SorobanAdapterError(
         'INVALID_ASSET',
-        `Invalid asset identifier: exceeds ${MAX_ASSET_SYMBOL_BYTES} bytes and is not a valid Stellar address`,
+        `Unmapped asset symbol '${asset}': configure ASSET_ADDRESSES or ASSET_ADDRESS_${asset}`,
+      );
+    }
+    if (!StrKey.isValidContract(mapped) && !StrKey.isValidEd25519PublicKey(mapped)) {
+      throw new SorobanAdapterError(
+        'INVALID_ASSET',
+        `Invalid contract address configured for asset '${asset}'`,
       );
     }
 
-    return xdr.ScVal.scvSymbol(mapped);
+    return new Address(mapped).toScVal();
   }
 
   private signPricePayload(assetScVal: xdr.ScVal, price: bigint, timestamp: bigint): Buffer {
-    const priceBuf = Buffer.alloc(16);
-    let remaining = price < 0n ? (1n << 128n) + price : price;
-    for (let i = 15; i >= 0; i--) {
-      priceBuf[i] = Number(remaining & 0xffn);
-      remaining >>= 8n;
-    }
-
-    const tsBuf = Buffer.alloc(8);
-    tsBuf.writeBigUInt64BE(timestamp, 0);
-
-    const payload = Buffer.concat([
-      ORACLE_PAYLOAD_PREFIX,
-      assetScVal.toXDR(),
-      priceBuf,
-      tsBuf,
-    ]);
+    const payload = buildPricePayload(
+      this.networkPassphrase,
+      this.contractId,
+      assetScVal,
+      price,
+      timestamp,
+    );
     return this.adminKeypair.sign(payload);
   }
 
@@ -256,10 +306,10 @@ export class SorobanAdapter implements ContractUpdaterAdapter {
 
     while (true) {
       const result = await this.server.getTransaction(txHash);
-      if (result.status === SorobanRpc.Api.GetTransactionStatus.SUCCESS || result.status === 'SUCCESS') {
+      if (result.status === rpc.Api.GetTransactionStatus.SUCCESS || result.status === 'SUCCESS') {
         return { txHash };
       }
-      if (result.status === SorobanRpc.Api.GetTransactionStatus.FAILED || result.status === 'FAILED') {
+      if (result.status === rpc.Api.GetTransactionStatus.FAILED || result.status === 'FAILED') {
         throw new SorobanAdapterError(
           'TX_FAILED',
           `Soroban transaction ${txHash} failed on-chain`,

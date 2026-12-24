@@ -15,11 +15,22 @@ The versioning strategy is minimal by design:
   an on-chain anchor for the version active at deployment for that contract.
 
 This document covers the event schema versioning policy for each contract
-separately. `contracts/lending` and `contracts/hello-world` maintain independent
+separately. `contracts/lending` and `contracts/lending` maintain independent
 schema versioning, so indexers should track each contract's schema version
 based on the contract address being indexed.
 
 ---
+
+## Current Lending Schema
+
+The lending contract currently sets `EVENT_SCHEMA_VERSION` to **2** in
+`stellar-lend/contracts/lending/src/events.rs`. This version is specific to
+the lending contract; other contracts use their own schema versions.
+
+| Version | Lending schema change |
+|---|---|
+| 1 | Initial lending event schema. |
+| 2 | Removed payload timestamps from core deposit, withdraw, borrow, repay, and flash-loan events; promoted key addresses to indexed topics; added versioned cross-asset operation events. |
 
 ## Versioned Events
 
@@ -190,9 +201,9 @@ The parser (`indexing_system/src/parser.rs`) automatically extracts
 - `contracts/lending/src/events.rs` – `EVENT_SCHEMA_VERSION` constant, all event structs, and emit functions.
 - `contracts/lending/src/lib.rs` – Event emission in `initialize`, `deposit`, `withdraw`, `borrow`, `repay`, and `liquidate`.
 - `contracts/lending/src/events_test.rs` – Comprehensive event emission tests for all core operations.
-- `contracts/hello-world/src/events.rs` – `EVENT_SCHEMA_VERSION` constant,
+- `contracts/lending/src/events.rs` – `EVENT_SCHEMA_VERSION` constant,
   `SchemaVersionEvent`, `emit_schema_version`.
-- `contracts/hello-world/src/tests/events_test.rs` –
+- `contracts/lending/src/tests/events_test.rs` –
   `test_schema_version_event_emitted`,
   `test_versioned_events_carry_current_schema_version`.
 - `indexing_system/src/models.rs` – `CreateEvent.schema_version`,

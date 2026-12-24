@@ -16,6 +16,7 @@ minting, and flash swaps.
 | [SWAP_BOUND_INVARIANTS.md](./SWAP_BOUND_INVARIANTS.md) | Output-bound and k-monotonicity invariants proven by property tests |
 | [SWAP_SYMMETRY.md](./SWAP_SYMMETRY.md) | Forward/backward swap symmetry proofs |
 | [FEE_ACCOUNTING.md](./FEE_ACCOUNTING.md) | Per-side fee accumulator model |
+| [FEE_TIERS_DECISION.md](./FEE_TIERS_DECISION.md) | Design decision on deferred dynamic fee tiers (not implemented) |
 | [MINT_INVARIANTS.md](./MINT_INVARIANTS.md) | LP share minting edge cases and invariants |
 | [SQRT_PRECISION.md](./SQRT_PRECISION.md) | Integer square root precision guarantees |
 | [TWAP.md](./TWAP.md) | On-chain TWAP oracle: ring buffer, `consult`, overflow and manipulation properties |
@@ -86,6 +87,26 @@ rounded down), so off-ratio excess stays with the caller. Violating any
 so only `(100_000, 200_000)` is transferred. If a front-run swap skews the pool to
 roughly `(3_000_000, 2_670_000)` first, `b_optimal` drops to about `89_000`; with
 `amount_b_min = 198_000` the deposit reverts instead of donating value to existing LPs.
+
+---
+
+## Event Schema (`AmmEventV1`)
+
+All state-mutating pool operations emit versioned Soroban `#[contractevent]` events
+with `AMM_EVENT_SCHEMA_VERSION = 1` (`src/events.rs`), only after state is committed
+and all token transfers succeed (failed calls emit no events).
+
+Every event uses the 4-element topic tuple `("amm", "v1", <kind>, <user>)` where
+`user` is indexed via `#[topic]`, and a `snake_case` payload map matching
+`api/src/types/index.ts`:
+
+| Kind | Entrypoint(s) | Payload Fields (in addition to `schema_version: u32 = 1`, `event: Symbol`, `pool: Address`, `timestamp: u64`) |
+|---|---|---|
+| `swap` | `swap_a_for_b`, `swap_b_for_a` | `asset_in: Address`, `amount_in: i128`, `asset_out: Address`, `amount_out: i128` |
+| `add_liquidity` | `add_liquidity` | `asset_a: Address`, `amount_a: i128`, `asset_b: Address`, `amount_b: i128`, `shares_minted: i128` |
+| `remove_liquidity` | `remove_liquidity` | `asset_a: Address`, `amount_a: i128`, `asset_b: Address`, `amount_b: i128`, `shares_burned: i128` |
+| `flash_swap` | `flash_swap_a_for_b` | `asset_out: Address`, `amount_out: i128` |
+| `flash_swap_repay` | `repay_flash_swap` | `asset_in: Address`, `amount_in: i128` |
 
 ---
 
