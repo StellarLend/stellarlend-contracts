@@ -38,6 +38,7 @@
 
 pub mod events;
 pub mod liquidity_math;
+mod lp_token;
 pub mod math;
 
 pub use events::AMM_EVENT_SCHEMA_VERSION;
@@ -68,6 +69,8 @@ mod init_once_test;
 mod inverse_swap_doc_example_test;
 #[cfg(test)]
 mod liquidity_bounds_test;
+#[cfg(test)]
+mod lp_token_test;
 #[cfg(test)]
 mod mint_shares_proptest;
 #[cfg(test)]
@@ -299,6 +302,8 @@ const KEY_MIN_LIQUIDITY: (&str, &str) = ("pool", "min_liquidity");
 pub enum LpBalanceKey {
     User(Address),
     Locked,
+    /// SEP-41 allowance granted by the first address to the second.
+    Allowance(Address, Address),
 }
 
 /// Maximum fee the admin may configure (50 % = 5 000 bps).
@@ -576,8 +581,9 @@ impl AmmContract {
             ttl::set_persistent(&env, &KEY_RES_B, &b);
             ttl::set_persistent(&env, &KEY_LP_TOTAL_SUPPLY, &total_supply);
 
-            let lp_key = LpBalanceKey::User(admin);
+            let lp_key = LpBalanceKey::User(admin.clone());
             ttl::set_persistent(&env, &lp_key, &shares);
+            lp_token::emit_mint(&env, &admin, shares);
 
             let current_locked: i128 = env
                 .storage()
@@ -1048,6 +1054,7 @@ impl AmmContract {
             .checked_add(shares)
             .ok_or(AmmPoolError::Overflow)?;
         ttl::set_persistent(&env, &lp_key, &new_user_balance);
+        lp_token::emit_mint(&env, &caller, shares);
 
         // Record locked liquidity to ensure sum(balances) + locked == total_supply holds.
         if locked > 0 {
@@ -1180,6 +1187,7 @@ impl AmmContract {
             .checked_sub(shares)
             .ok_or(AmmPoolError::Overflow)?;
         ttl::set_persistent(&env, &lp_key, &new_user_balance);
+        lp_token::emit_burn(&env, &caller, shares);
 
         // Transfer tokens from this contract back to the caller.
         let token_a: Address = env
