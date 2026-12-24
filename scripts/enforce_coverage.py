@@ -32,6 +32,7 @@ import xml.etree.ElementTree as ET
 DEFAULT_FLAT_THRESHOLD = 95.0
 
 
+
 class CoverageError(ValueError):
     """Raised when a coverage input is invalid or inconsistent."""
 
