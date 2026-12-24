@@ -18,7 +18,13 @@ import { Server as SorobanServer, Api } from '@stellar/stellar-sdk/rpc';
 import axios from 'axios';
 import { config } from '../config';
 import logger from '../utils/logger';
-import { ApiError, ForbiddenError, InternalServerError, ValidationError } from '../utils/errors';
+import {
+  ApiError,
+  ForbiddenError,
+  InternalServerError,
+  ServiceUnavailableError,
+  ValidationError,
+} from '../utils/errors';
 import {
   PreparedTransactionResponse,
   PositionResponse,
@@ -142,7 +148,7 @@ export class StellarService {
    * The lending `/submit` endpoint no longer uses this path; Soroban contract
    * invocations go through `sendSorobanTransaction` / `waitForTransaction`.
    */
-  async simulateView(method: string, params: Array<bigint | boolean> = []): Promise<unknown> {
+  async simulateAmmView(method: string, params: Array<bigint | boolean> = []): Promise<unknown> {
     const contractId = config.stellar.ammContractId;
     if (!contractId) throw new Error('AMM_CONTRACT_ID is not configured');
 
@@ -169,9 +175,9 @@ export class StellarService {
   }
 
   async getAmmQuote(amountIn: string, direction: 'a_for_b' | 'b_for_a') {
-    const fee = await this.simulateView('get_fee_bps');
+    const fee = await this.simulateAmmView('get_fee_bps');
     const feeBps = typeof fee === 'bigint' ? fee : BigInt(String(fee));
-    let quote: any = await this.simulateView(
+    let quote: any = await this.simulateAmmView(
       'get_swap_quote',
       [BigInt(amountIn), feeBps, direction === 'a_for_b']
     );
@@ -191,8 +197,8 @@ export class StellarService {
     const contractId = config.stellar.ammContractId;
     if (!contractId) throw new Error('AMM_CONTRACT_ID is not configured');
     const [reserves, fee] = await Promise.all([
-      this.simulateView('get_reserves'),
-      this.simulateView('get_fee_bps'),
+      this.simulateAmmView('get_reserves'),
+      this.simulateAmmView('get_fee_bps'),
     ]);
     const reserveValues = reserves as unknown[];
     const tokenKey = (name: 'token_a' | 'token_b') =>
@@ -1222,4 +1228,3 @@ export class StellarService {
     return status;
   }
 }
-
