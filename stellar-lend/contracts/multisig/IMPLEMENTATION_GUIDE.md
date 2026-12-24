@@ -124,7 +124,7 @@ pub fn batch_execute(
 }
 ```
 
-**Test**: Add test for batch size boundary in `boundary_conditions_test.rs`.
+**Test**: `batch_execute_test.rs::test_batch_execute_size_exceeded_rejected`.
 
 ---
 
@@ -185,7 +185,7 @@ pub fn initialize(
 }
 ```
 
-**Test**: Verify in `signer_set_safety_test.rs` and `boundary_conditions_test.rs`.
+**Test**: Verify signer count boundaries in `bounds.rs` and contract initialization in `signer_shrink_guard_test.rs`.
 
 ---
 
@@ -232,7 +232,7 @@ ProposalAction::RotateSigners(ref new_signers) => {
 }
 ```
 
-**Test**: Add `test_signer_shrink_guard_boundary` to `boundary_conditions_test.rs`.
+**Test**: Cover signer-shrink boundaries in `signer_shrink_guard_test.rs`.
 
 ---
 
@@ -429,7 +429,7 @@ cargo test --lib -- --nocapture
 **Gaps to cover**:
 
 1. **Cross-contract error handling** - Use `cross_contract_error_test.rs`
-2. **Boundary conditions** - Use `boundary_conditions_test.rs`
+2. **Boundary conditions** - Extend `bounds.rs` unit tests and the related contract integration tests
 3. **Large signer sets** - Add test with 100 signers
 4. **Concurrent rotations** - Add test scenario
 5. **Nonce overflow** - Add edge case test (theoretical, but document)
@@ -437,7 +437,6 @@ cargo test --lib -- --nocapture
 
 **Action**: Integrate test files into project structure:
 ```bash
-cp boundary_conditions_test.rs stellar-lend/contracts/multisig/src/
 cp cross_contract_error_test.rs stellar-lend/contracts/multisig/src/
 ```
 
@@ -590,7 +589,7 @@ fn test_signer_rotation_under_load() {
 
 ### Testing (Task 4)
 - [ ] Add `bounds_test.rs` to verify bounds module
-- [ ] Add `boundary_conditions_test.rs` for edge cases
+- [ ] Add focused edge-case tests to the relevant existing test modules
 - [ ] Add `cross_contract_error_test.rs` for error handling
 - [ ] Run full test suite: `cargo test --lib`
 - [ ] Verify coverage >90%: `cargo tarpaulin`
@@ -658,7 +657,7 @@ After implementing bounded performance:
 - [BOUNDS.md](BOUNDS.md) - Resource bounds and limits
 - [OBSERVABILITY.md](OBSERVABILITY.md) - Telemetry and diagnostics
 - [bounds.rs](src/bounds.rs) - Bounds validation module
-- [boundary_conditions_test.rs](src/boundary_conditions_test.rs) - Edge case tests
+- [bounds.rs](src/bounds.rs) and the related contract test modules - Boundary cases
 - [cross_contract_error_test.rs](src/cross_contract_error_test.rs) - Error handling tests
 
 ---
@@ -685,7 +684,7 @@ A: No. Bounds are fundamental to system safety and predictability. If a bound is
 - [ ] **✓ Bounds explicit**: BOUNDS.md defines all 16 bounds with enforcement code
 - [ ] **✓ No redundant operations**: Optimized state access, caching where beneficial
 - [ ] **✓ Actionable diagnostics**: OBSERVABILITY.md provides structured telemetry patterns
-- [ ] **✓ Comprehensive tests**: boundary_conditions_test.rs, cross_contract_error_test.rs, integration tests
+- [ ] **✓ Comprehensive tests**: bounds unit tests, contract boundary tests, cross-contract error tests, and integration tests
 - [ ] **✓ Automated verification**: All tests verify invariants across success, failure, boundary, retry, permission scenarios
 
 ---

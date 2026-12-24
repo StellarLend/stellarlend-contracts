@@ -45,17 +45,19 @@ These modules are now declared in `lib.rs` but may need minor API updates:
   - Mock contract behavior setup not implemented
 - Fix: Implement real test helpers using patterns from `execution_router_test.rs`
 
-## ❌ Not Wired (Out of Scope or Deprecated)
+## Boundary Coverage Kept
 
-### `boundary_conditions_test.rs` - **Placeholder Code**
-- Contains comment: "In real tests, you would deploy the contract here"
-- Uses `Address::random()` instead of actual contract deployment
-- Recommendation: Delete or completely rewrite with real deployments
+Placeholder and obsolete suites were removed. The useful boundary cases are
+covered by real unit and contract tests:
 
-### `action_allowlist_test.rs` - **Tests Removed Functionality**
-- Tests `add_allowed_action()` and `remove_allowed_action()` methods
-- These methods don't exist in current contract API
-- Recommendation: Delete (functionality was removed)
+- Batch size `MAX_BATCH_SIZE + 1` is rejected with `BatchSizeExceeded` in
+  `batch_execute_test.rs::test_batch_execute_size_exceeded_rejected`; helper
+  validation boundaries remain covered in `bounds.rs`.
+- TTL at `MAX_TTL_LEDGERS` succeeds and `MAX_TTL_LEDGERS + 1` is rejected with
+  `InvalidTtl` in `timelock_test.rs`.
+- Initializing with `MAX_SIGNERS + 1` is rejected with `InvalidSigners` in
+  `signer_shrink_guard_test.rs`; helper validation boundaries remain covered in
+  `bounds.rs`.
 
 ### `revoke_approval_test.rs` - **Old API**
 - Tests `revoke_approval()` functionality
@@ -79,8 +81,7 @@ These modules are now declared in `lib.rs` but may need minor API updates:
    - Create mock target contracts for error testing
 
 3. **Cleanup** (Priority: Low)
-   - Delete `boundary_conditions_test.rs` (placeholder)
-   - Delete `action_allowlist_test.rs` (tests removed functionality)
+   - Revisit deferred modules only when their APIs are brought up to date
    - Delete `revoke_approval_test.rs` (old API, feature not implemented)
 
 ## API Migration Guide

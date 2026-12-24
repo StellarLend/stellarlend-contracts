@@ -1370,9 +1370,7 @@ mod replay_protection_test;
 // updated to match the current contract interface:
 // quorum_edge_test, upgrade_e2e_test, cross_contract_error_test,
 // invoke_contract_with_args_test.
-// Note: boundary_conditions_test.rs contains placeholder code and is not yet wired.
-// Note: action_allowlist_test.rs tests removed functionality and is not wired.
-// Note: bounds.rs is not a test file (enforcing its limits tracked separately).
+// bounds.rs contains unit tests for its validation helpers.
 
 #[cfg(test)]
 mod revoke_approval_test;
