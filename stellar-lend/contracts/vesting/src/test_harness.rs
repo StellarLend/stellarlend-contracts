@@ -38,6 +38,7 @@ pub enum VestingError {
     InvalidMilestoneOrder,
     MilestoneTotalMismatch,
     TooManyMilestones,
+    TooManyGrants,
 }
 
 // ── Grant ────────────────────────────────────────────────────────────────────
@@ -232,6 +233,7 @@ impl VestingContract {
             crate::VestingError::InvalidMilestoneOrder => VestingError::InvalidMilestoneOrder,
             crate::VestingError::MilestoneTotalMismatch => VestingError::MilestoneTotalMismatch,
             crate::VestingError::TooManyMilestones => VestingError::TooManyMilestones,
+            crate::VestingError::TooManyGrants => VestingError::TooManyGrants,
         }
     }
 

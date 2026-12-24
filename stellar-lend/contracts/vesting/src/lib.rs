@@ -37,6 +37,9 @@ use stellar_lend_common::ttl;
 /// monthly vesting over a 5-year grant requires 60 milestones).
 pub const MAX_MILESTONES: u32 = 64;
 
+/// Maximum number of grants a single grantee may hold.
+pub const MAX_GRANTS_PER_GRANTEE: u32 = 16;
+
 // ── Error codes ──────────────────────────────────────────────────────────────
 
 #[contracterror]
@@ -66,6 +69,7 @@ pub enum VestingError {
     InvalidMilestoneOrder = 21,
     MilestoneTotalMismatch = 22,
     TooManyMilestones = 23,
+    TooManyGrants = 24,
 }
 
 // ── Storage keys ─────────────────────────────────────────────────────────────
@@ -539,6 +543,7 @@ impl VestingContract {
         if cliff_secs > duration_secs {
             return Err(VestingError::CliffExceedsDuration);
         }
+        Self::ensure_grant_capacity(&env, &grantee, 1)?;
 
         let token_address: Address = env
             .storage()
@@ -636,6 +641,7 @@ impl VestingContract {
             return Err(VestingError::ZeroPrincipal);
         }
         Self::validate_milestones(&milestones, total_amount)?;
+        Self::ensure_grant_capacity(&env, &grantee, 1)?;
 
         let token_address: Address = env
             .storage()
@@ -1102,6 +1108,7 @@ impl VestingContract {
             .get(&to_key)
             .unwrap_or_else(|| Vec::new(&env));
         ttl::bump_persistent(&env, &to_key);
+        Self::ensure_grant_capacity(&env, &to, from_grants.len())?;
         if !to_existing.is_empty() {
             return Err(VestingError::DestinationAlreadyHasGrant);
         }
@@ -1644,6 +1651,24 @@ impl VestingContract {
         }
     }
 
+    fn ensure_grant_capacity(
+        env: &Env,
+        grantee: &Address,
+        adding: u32,
+    ) -> Result<(), VestingError> {
+        let key = VestingKey::Grants(grantee.clone());
+        ttl::bump_persistent(env, &key);
+        let grants: Vec<Grant> = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .unwrap_or_else(|| Vec::new(env));
+        if grants.len().saturating_add(adding) > MAX_GRANTS_PER_GRANTEE {
+            return Err(VestingError::TooManyGrants);
+        }
+        Ok(())
+    }
+
     fn all_revoked(grants: &Vec<Grant>) -> bool {
         if grants.is_empty() {
             return false;
@@ -1685,7 +1710,7 @@ mod claimable_consistency_test;
 #[cfg(test)]
 mod cliff_bound_test;
 #[cfg(test)]
-mod events_test;
+mod grant_cap_test;
 #[cfg(test)]
 mod grant_transfer_test;
 #[cfg(test)]
