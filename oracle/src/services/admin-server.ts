@@ -8,7 +8,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { z } from 'zod';
 import type { PriceValidator, ValidatorConfig } from './price-validator.js';
 import { logger } from '../utils/logger.js';
+import { sanitizeLogConfig } from '../utils/sanitize.js';
 import { isSupportedAsset } from '../config.js';
+import type { OracleServiceStatus } from '../index.js';
 import { METRICS_CONTENT_TYPE } from '../utils/metrics.js';
 
 export interface AdminServerOptions {
@@ -16,6 +18,7 @@ export interface AdminServerOptions {
     host?: string;
     hmacSecret: string;
     validator: PriceValidator;
+    statusProvider?: () => OracleServiceStatus;
     /** Source for `GET /metrics`; the route returns 404 when omitted. */
     metrics?: { expose(): string };
 }
@@ -78,6 +81,11 @@ const reloadPayloadSchema = z
 const MAX_BODY_BYTES = 64 * 1024;
 const REQUEST_TIMEOUT_MS = 10_000;
 const HEADERS_TIMEOUT_MS = 10_000;
+const routes: Record<string, 'health' | 'status' | 'reload-config'> = {
+    'GET /health': 'health',
+    'GET /status': 'status',
+    'POST /reload-config': 'reload-config',
+};
 
 /** Acceptable clock skew in milliseconds (±5 minutes). */
 const TIMESTAMP_WINDOW_MS = 5 * 60 * 1_000;
@@ -125,6 +133,7 @@ export class AdminServer {
     private readonly host: string;
     private readonly hmacSecret: string;
     private readonly validator: PriceValidator;
+    private readonly statusProvider?: () => OracleServiceStatus;
     private readonly metrics?: { expose(): string };
 
     /**
@@ -139,6 +148,7 @@ export class AdminServer {
         this.host = options.host ?? '127.0.0.1';
         this.hmacSecret = options.hmacSecret;
         this.validator = options.validator;
+        this.statusProvider = options.statusProvider;
         this.metrics = options.metrics;
     }
 
@@ -196,16 +206,35 @@ export class AdminServer {
                 return;
             }
 
-            if (url !== '/reload-config' || method !== 'POST') {
+            const route = routes[`${method} ${url}`];
+
+            if (!route) {
                 res.writeHead(404, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ error: 'Not found' }));
                 return;
             }
 
-            const contentType = headers['content-type'];
-            if (typeof contentType === 'string' && !contentType.toLowerCase().startsWith('application/json')) {
-                this.sendResponse(res, 415, { error: 'Content-Type must be application/json' });
+            if (route === 'health') {
+                const status = this.statusProvider?.();
+                const age = status?.lastUpdateTimestamp === undefined
+                    ? undefined
+                    : Date.now() - status.lastUpdateTimestamp;
+                const updateIntervalMs = status?.updateIntervalMs;
+                const fresh = age !== undefined
+                    && age >= 0
+                    && updateIntervalMs !== undefined
+                    && age <= 2 * updateIntervalMs;
+                res.writeHead(fresh ? 200 : 503);
+                res.end();
                 return;
+            }
+
+            if (route === 'reload-config') {
+                const contentType = headers['content-type'];
+                if (typeof contentType === 'string' && !contentType.toLowerCase().startsWith('application/json')) {
+                    this.sendResponse(res, 415, { error: 'Content-Type must be application/json' });
+                    return;
+                }
             }
 
             // --- Timestamp check (must come before signature) ---
@@ -220,7 +249,7 @@ export class AdminServer {
             }
 
             const rawBody = await this.readBody(req);
-            if (!rawBody.length) {
+            if (route === 'reload-config' && !rawBody.length) {
                 this.sendResponse(res, 400, { error: 'Empty request body' });
                 return;
             }
@@ -239,6 +268,15 @@ export class AdminServer {
             // Record the signature; expire it when its timestamp window closes.
             const expiresAt = timestampMs + TIMESTAMP_WINDOW_MS;
             this.replayCache.set(signature, expiresAt);
+
+            if (route === 'status') {
+                if (!this.statusProvider) {
+                    this.sendResponse(res, 503, { error: 'Status unavailable' });
+                    return;
+                }
+                this.sendResponse(res, 200, sanitizeLogConfig(this.statusProvider()));
+                return;
+            }
 
             // --- Parse and apply payload ---
             let payload: unknown;
@@ -378,7 +416,7 @@ export class AdminServer {
                 if (receivedBytes > MAX_BODY_BYTES) {
                     cleanup();
                     const error = new AdminBodyError('Request body too large', 413);
-                    req.destroy();
+                    req.resume();
                     reject(error);
                     return;
                 }
@@ -415,7 +453,7 @@ export class AdminServer {
 
             const expectedBuffer = crypto
                 .createHmac('sha256', this.hmacSecret)
-                .update(body)
+                .update(`${timestampMs}.${body.toString('utf8')}`)
                 .digest();
             const signatureBuffer = Buffer.from(signature, 'hex');
 

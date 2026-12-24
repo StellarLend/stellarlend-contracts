@@ -26,7 +26,6 @@ changed between the quote and the swap.
 pub fn get_swap_quote(
     env: Env,
     amount_in: i128,
-    fee_bps: i128,
     a_for_b: bool,
 ) -> Result<SwapQuote, AmmPoolError>
 ```
@@ -34,8 +33,9 @@ pub fn get_swap_quote(
 | Parameter   | Type    | Description                                                    |
 |-------------|---------|----------------------------------------------------------------|
 | `amount_in` | `i128`  | Positive token amount being offered.                           |
-| `fee_bps`   | `i128`  | Fee in basis points (e.g. 30 = 0.30 %). Use `get_fee_bps()` to pass the current admin-configured value. |
 | `a_for_b`   | `bool`  | `true` → quote a A→B swap; `false` → quote a B→A swap.        |
+
+> **Note (ABI change):** `get_swap_quote` no longer accepts a `fee_bps` parameter; it reads the protocol-owned fee directly from `KEY_FEE_BPS` and evaluates the same guard checks as `swap_internal` via the shared `quote_swap` helper.
 
 ### Return value — `SwapQuote`
 
@@ -98,7 +98,11 @@ and leaves reserves `(1 050 000, 1 905 034)` — identical to the quote.
 | Error                     | Condition                                             |
 |---------------------------|-------------------------------------------------------|
 | `AmmPoolError::NonPositiveAmount` | `amount_in <= 0`                            |
+| `AmmPoolError::AmountBelowMinSwapIn` | `amount_in < min_swap_in` (when `min_swap_in > 0`). |
 | `AmmPoolError::EmptyPool`         | Either reserve is zero at query time. Returns a typed error instead of panicking (unlike the live swap path). |
+| `AmmPoolError::ZeroOutput`        | `amount_out == 0` (dust-swap guard).        |
+| `AmmPoolError::BelowMinLiquidity` | Outgoing reserve would drop below `min_liquidity`. |
+| `AmmPoolError::PriceImpactExceeded` | Price impact exceeds `max_impact_bps`.    |
 | `AmmPoolError::Overflow`          | An intermediate `checked_mul` / `checked_add` would overflow `i128`. |
 
 ---

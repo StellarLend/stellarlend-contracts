@@ -26,6 +26,7 @@ import {
   type PriceCacheStatus,
 } from "./services/index.js";
 import { AdminServer } from "./services/admin-server.js";
+export { sanitizeLogConfig } from "./utils/sanitize.js";
 import type {
   ProviderConfig,
   ContractUpdateResult,
@@ -68,23 +69,6 @@ export interface OracleServiceDependencies {
   adminServer?: AdminServer;
   validator?: PriceValidator;
   cache?: PriceCacheLike;
-}
-
-/**
- * Sanitizes sensitive fields to ensure logs never expose secrets.
- */
-export function sanitizeLogConfig(
-  config: Partial<OracleServiceConfig>,
-): Record<string, unknown> {
-  const sanitized: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(config)) {
-    if (/secret|key|password|token|hmac/i.test(key)) {
-      sanitized[key] = "[REDACTED]";
-    } else {
-      sanitized[key] = value;
-    }
-  }
-  return sanitized;
 }
 
 /**
@@ -348,6 +332,7 @@ export class OracleService {
         host: config.adminHost,
         hmacSecret: config.adminHmacSecret!,
         validator,
+        statusProvider: () => this.getStatus(),
         metrics,
       });
     }
