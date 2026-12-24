@@ -1,10 +1,12 @@
+TARGET ?= wasm32v1-none
+
 default: build
 
 test:
 	cargo test
 
 build:
-	cargo build --target wasm32-unknown-unknown --release
+	cargo build --target $(TARGET) --release
 
 clean:
 	cargo clean

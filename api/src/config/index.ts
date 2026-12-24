@@ -1,4 +1,5 @@
 import dotenv from 'dotenv';
+import { StrKey } from '@stellar/stellar-sdk';
 
 dotenv.config();
 
@@ -45,6 +46,40 @@ function stringEnv(name: string, defaultValue: string): string {
   return raw !== undefined && raw.trim() !== '' ? raw.trim() : defaultValue;
 }
 
+function contractIdEnv(): string {
+  const contractId = stringEnv('CONTRACT_ID', '');
+  const legacy = stringEnv('LENDING_CONTRACT_ID', '');
+  if (legacy === '') return contractId;
+
+  console.warn(
+    '[DEPRECATION WARNING] LENDING_CONTRACT_ID is deprecated; set CONTRACT_ID instead.'
+  );
+  return contractId !== '' ? contractId : legacy;
+}
+
+function corsOriginsEnv(): string[] {
+  const defaultOrigins = process.env.NODE_ENV === 'production' ? '' : '*';
+  return stringEnv('CORS_ALLOWED_ORIGINS', defaultOrigins)
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+}
+
+function parseTrustProxyEnv(name: string, defaultValue: boolean | number = false): boolean | number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === '') return defaultValue;
+
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'true') return true;
+  if (normalized === 'false') return false;
+
+  if (!/^\d+$/.test(normalized)) {
+    throw new Error(`Config: environment variable ${name} must be a boolean or a non-negative integer, got "${raw}"`);
+  }
+
+  return parseInt(normalized, 10);
+}
+
 // ---------------------------------------------------------------------------
 // Known-insecure sentinel values
 // ---------------------------------------------------------------------------
@@ -87,6 +122,16 @@ function validateConfig(cfg: typeof config): void {
     );
   }
 
+  if (
+    cfg.server.trustProxy !== undefined &&
+    typeof cfg.server.trustProxy !== 'boolean' &&
+    (!Number.isInteger(cfg.server.trustProxy) || cfg.server.trustProxy < 0)
+  ) {
+    throw new Error(
+      `Config: TRUST_PROXY must be a boolean or a non-negative integer, got "${String(cfg.server.trustProxy)}"`
+    );
+  }
+
   if (!VALID_NODE_ENVS.includes(cfg.server.env as (typeof VALID_NODE_ENVS)[number])) {
     throw new Error(
       `Config: NODE_ENV must be one of [${VALID_NODE_ENVS.join(', ')}], got "${cfg.server.env}"`
@@ -112,8 +157,30 @@ function validateConfig(cfg: typeof config): void {
     );
   }
 
+  if (cfg.stellar.contractId !== '' && !StrKey.isValidContract(cfg.stellar.contractId)) {
+    throw new Error(
+      `Config: CONTRACT_ID must be a valid Stellar contract ID, got "${cfg.stellar.contractId}"`
+    );
+  }
+
   if (!cfg.stellar.networkPassphrase || cfg.stellar.networkPassphrase.trim() === '') {
     throw new Error('Config: NETWORK_PASSPHRASE must not be empty');
+  }
+
+  if (cfg.stellar.transactionTimeoutMs < 1) {
+    throw new Error(
+      `Config: SOROBAN_TX_TIMEOUT_MS must be a positive number, got ${cfg.stellar.transactionTimeoutMs}`
+    );
+  }
+
+  if (cfg.stellar.transactionPollIntervalMs < 1) {
+    throw new Error(
+      `Config: SOROBAN_TX_POLL_INTERVAL_MS must be a positive number, got ${cfg.stellar.transactionPollIntervalMs}`
+    );
+  }
+
+  if (cfg.stellar.ammContractId && !StrKey.isValidContract(cfg.stellar.ammContractId)) {
+    throw new Error(`Config: AMM_CONTRACT_ID must be a valid contract address, got "${cfg.stellar.ammContractId}"`);
   }
 
   // --- auth ---
@@ -200,6 +267,13 @@ function validateConfig(cfg: typeof config): void {
       `Config: CB_HALF_OPEN_TRIAL must be at least 1, got ${cfg.circuitBreaker.halfOpenMaxTrial}`
     );
   }
+
+  // --- cache ---
+  if (cfg.cache?.positionTtlMs !== undefined && cfg.cache.positionTtlMs < 0) {
+    throw new Error(
+      `Config: POSITION_CACHE_TTL_MS must be >= 0, got ${cfg.cache.positionTtlMs}`
+    );
+  }
 }
 
 /**
@@ -246,13 +320,18 @@ export const config = {
   server: {
     port: parseIntEnv('PORT', 3000),
     env: stringEnv('NODE_ENV', 'development'),
+    bodyLimit: stringEnv('BODY_LIMIT', '100kb'),
+    trustProxy: parseTrustProxyEnv('TRUST_PROXY', false),
   },
   stellar: {
     network: stringEnv('STELLAR_NETWORK', 'testnet'),
     horizonUrl: stringEnv('HORIZON_URL', 'https://horizon-testnet.stellar.org'),
     sorobanRpcUrl: stringEnv('SOROBAN_RPC_URL', 'https://soroban-testnet.stellar.org'),
     networkPassphrase: stringEnv('NETWORK_PASSPHRASE', 'Test SDF Network ; September 2015'),
-    contractId: stringEnv('CONTRACT_ID', ''),
+    contractId: contractIdEnv(),
+    transactionTimeoutMs: parseIntEnv('SOROBAN_TX_TIMEOUT_MS', 30000),
+    transactionPollIntervalMs: parseIntEnv('SOROBAN_TX_POLL_INTERVAL_MS', 1000),
+    ammContractId: stringEnv('AMM_CONTRACT_ID', ''),
   },
   auth: {
     jwtSecret: stringEnv('JWT_SECRET', 'default-secret-change-me'),
@@ -265,6 +344,9 @@ export const config = {
   },
   logging: {
     level: stringEnv('LOG_LEVEL', 'info'),
+  },
+  cors: {
+    origins: corsOriginsEnv(),
   },
   request: {
     timeout: parseIntEnv('REQUEST_TIMEOUT', 30000),
@@ -279,6 +361,9 @@ export const config = {
     openMs: parseIntEnv('CB_OPEN_MS', 30000),
     halfOpenMaxTrial: parseIntEnv('CB_HALF_OPEN_TRIAL', 2),
   },
+  cache: {
+    positionTtlMs: parseIntEnv('POSITION_CACHE_TTL_MS', 5000),
+  },
 };
 
 // Run validation at module load time so misconfiguration is caught immediately.
@@ -289,5 +374,5 @@ auditSecurityDefaults(config);
 // Exported helpers for testability
 // ---------------------------------------------------------------------------
 
-export { validateConfig, auditSecurityDefaults, parseIntEnv, parseFloatEnv, stringEnv };
+export { validateConfig, auditSecurityDefaults, parseIntEnv, parseFloatEnv, stringEnv, parseTrustProxyEnv };
 export type { StellarNetwork, LogLevel };

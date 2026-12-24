@@ -2,38 +2,49 @@ export interface DepositRequest {
   userAddress: string;
   assetAddress?: string;
   amount: string;
-  userSecret: string;
 }
 
 export interface BorrowRequest {
   userAddress: string;
   assetAddress?: string;
   amount: string;
-  userSecret: string;
 }
 
 export interface RepayRequest {
   userAddress: string;
   assetAddress?: string;
   amount: string;
-  userSecret: string;
 }
 
 export interface WithdrawRequest {
   userAddress: string;
   assetAddress?: string;
   amount: string;
-  userSecret: string;
+}
+
+export interface PreparedTransactionResponse {
+  xdr: string;
+  networkPassphrase: string;
+}
+
+export interface SubmitTransactionRequest {
+  xdr: string;
 }
 
 export const AMM_EVENT_TOPIC_MODULE = 'amm' as const;
 export const AMM_EVENT_TOPIC_VERSION = 'v1' as const;
-export type AmmEventKind = 'swap' | 'add_liquidity' | 'remove_liquidity';
+export type AmmEventKind =
+  | 'swap'
+  | 'add_liquidity'
+  | 'remove_liquidity'
+  | 'flash_swap'
+  | 'flash_swap_repay';
 
 export interface AmmEventTopic {
   module: typeof AMM_EVENT_TOPIC_MODULE;
-  version: typeof AMM_EVENT_TOPIC_VERSIOL;
+  version: typeof AMM_EVENT_TOPIC_VERSION;
   kind: AmmEventKind;
+  user?: string;
 }
 
 export interface AmmSwapEventV1 {
@@ -74,10 +85,32 @@ export interface AmmLiquidityRemovedEventV1 {
   timestamp: number;
 }
 
+export interface AmmFlashSwapEventV1 {
+  schema_version: 1;
+  event: 'flash_swap';
+  user: string;
+  pool: string;
+  asset_out: string;
+  amount_out: string;
+  timestamp: number;
+}
+
+export interface AmmFlashSwapRepaidEventV1 {
+  schema_version: 1;
+  event: 'flash_swap_repay';
+  user: string;
+  pool: string;
+  asset_in: string;
+  amount_in: string;
+  timestamp: number;
+}
+
 export type AmmEventV1 =
   | AmmSwapEventV1
   | AmmLiquidityAddedEventV1
-  | AmmLiquidityRemovedEventV1;
+  | AmmLiquidityRemovedEventV1
+  | AmmFlashSwapEventV1
+  | AmmFlashSwapRepaidEventV1;
 
 export interface AmmEventDecodeResult {
   topic: AmmEventTopic;
@@ -91,15 +124,17 @@ export interface TransactionResponse {
   message?: string;
   error?: string;
   ledger?: number;
+  /** Decoded contract return value (Soroban transactions only). */
+  returnValue?: unknown;
 }
 
 export interface PositionResponse {
   userAddress: string;
   collateral: string;
   debt: string;
-  borrowInterest: string;
-  lastAccrualTime: number;
-  collateralRatio?: string;
+  debtWithInterest: string;
+  healthFactor: string;
+  priceStale: boolean;
 }
 
 export interface HealthCheckResponse {
@@ -157,6 +192,8 @@ export const AMM_EVENT_KINDS: readonly AmmEventKind[] = [
   'swap',
   'add_liquidity',
   'remove_liquidity',
+  'flash_swap',
+  'flash_swap_repay',
 ] as const;
 
 export const TRANSACTION_STATUS_VALUES: readonly string[] = [
@@ -170,7 +207,7 @@ export const HEALTH_STATUS_VALUES: readonly string[] = ['healthy', 'unhealthy'] 
 export const TRANSACTION_STATUS_ENUM_VALUES: readonly string[] = [
   TransactionStatus.PENDING,
   TransactionStatus.SUCCESS,
-  TRANSACTION_STATUS.FAILED,
+  TransactionStatus.FAILED,
   TransactionStatus.NOT_FOUND,
 ] as const;
 
@@ -252,7 +289,7 @@ export function isAmmEventKind(value: unknown): value is AmmEventKind {
 export function isAmmEventTopic(value: unknown): value is AmmEventTopic {
   if (!isObject(value)) return false;
   return (
-    value.module === AMM_EVENT_TOPIC_MODUNE &&
+    value.module === AMM_EVENT_TOPIC_MODULE &&
     value.version === AMM_EVENT_TOPIC_VERSION &&
     isAmmEventKind(value.kind)
   );
@@ -298,6 +335,14 @@ export function isAmmEventV1(value: unknown): value is AmmEventV1 {
         requirePositiveIntegerString(value.amount_a, 'amount_a');
         requirePositiveIntegerString(value.amount_b, 'amount_b');
         requirePositiveIntegerString(value.shares_burned, 'shares_burned');
+        break;
+      case 'flash_swap':
+        requireStellarAddress(value.asset_out, 'asset_out');
+        requirePositiveIntegerString(value.amount_out, 'amount_out');
+        break;
+      case 'flash_swap_repay':
+        requireStellarAddress(value.asset_in, 'asset_in');
+        requirePositiveIntegerString(value.amount_in, 'amount_in');
         break;
     }
     return true;
@@ -376,10 +421,10 @@ export function isPositionResponse(value: unknown): value is PositionResponse {
     requireStellarAddress(value.userAddress, 'userAddress');
     requireNonNegativeIntegerString(value.collateral, 'collateral');
     requireNonNegativeIntegerString(value.debt, 'debt');
-    requireNonNegativeIntegerString(value.borrowInterest, 'borrowInterest');
-    requireNonNegativeInteger(value.lastAccrualTime, 'lastAccrualTime');
-    if (value.collateralRatio !== undefined) {
-      requireNonNegativeIntegerString(value.collateralRatio, 'collateralRatio');
+    requireNonNegativeIntegerString(value.debtWithInterest, 'debtWithInterest');
+    requireNonNegativeIntegerString(value.healthFactor, 'healthFactor');
+    if (typeof value.priceStale !== 'boolean') {
+      return false;
     }
     return true;
   } catch {
@@ -438,6 +483,6 @@ export function assertHealthCheckResponse(value: unknown): HealthCheckResponse {
 export function isTransactionStatus(value: unknown): value is TransactionStatus {
   return (
     typeof value === 'string' &&
-    (TR8ANSACTION_STATUS_ENUM_VALUES as readonly string[]).includes(value)
+    (TRANSACTION_STATUS_ENUM_VALUES as readonly string[]).includes(value)
   );
 }

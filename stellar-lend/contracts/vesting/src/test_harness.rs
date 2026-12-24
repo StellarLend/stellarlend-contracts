@@ -121,7 +121,7 @@ pub struct VestingContract {
     pub token_client: soroban_sdk::token::Client<'static>,
     pub token_admin: Address,
     pub token_asset: soroban_sdk::token::StellarAssetClient<'static>,
-    
+
     pub admin: String,
     pub treasury: String,
     pub address_map: std::cell::RefCell<std::collections::HashMap<String, Address>>,
@@ -242,27 +242,20 @@ impl VestingContract {
             if raw_event.type_ != ContractEventType::Contract {
                 continue;
             }
-            let body = match &raw_event.body {
-                ContractEventBody::V0(v0) => v0,
-            };
+            let ContractEventBody::V0(body) = &raw_event.body;
             if body.topics.len() < 2 {
                 continue;
             }
             if let Ok(topic_sym) = Symbol::try_from_val(&self.env, &body.topics[0]) {
                 if topic_sym == Symbol::new(&self.env, "grant_accelerated") {
-                    let grantee_addr =
-                        Address::try_from_val(&self.env, &body.topics[1]).unwrap();
+                    let grantee_addr = Address::try_from_val(&self.env, &body.topics[1]).unwrap();
                     let grantee_tag = self.get_tag(&grantee_addr);
 
                     if let ScVal::Vec(Some(vec)) = &body.data {
                         if vec.len() >= 2 {
                             let amount = match &vec.get(1).unwrap() {
-                                ScVal::I128(p) => {
-                                    (p.hi as i128) << 64 | p.lo as i128
-                                }
-                                ScVal::U128(p) => {
-                                    ((p.hi as u128) << 64 | p.lo as u128) as i128
-                                }
+                                ScVal::I128(p) => (p.hi as i128) << 64 | p.lo as i128,
+                                ScVal::U128(p) => ((p.hi as u128) << 64 | p.lo as u128) as i128,
                                 _ => 0,
                             };
                             let timestamp = self.env.ledger().timestamp();
@@ -295,10 +288,14 @@ impl VestingContract {
         // Mint tokens to caller so add_grant can transfer them into contract escrow
         self.token_asset.mint(&caller_addr, &(total as i128));
 
-        match self
-            .client
-            .try_add_grant(&caller_addr, &grantee_addr, &(total as i128), &start, &cliff, &duration)
-        {
+        match self.client.try_add_grant(
+            &caller_addr,
+            &grantee_addr,
+            &(total as i128),
+            &start,
+            &cliff,
+            &duration,
+        ) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(_)) => Err(VestingError::Unauthorized),
             Err(Ok(err)) => Err(self.map_error(err)),
@@ -411,6 +408,16 @@ impl VestingContract {
         result
     }
 
+    pub fn get_grant_count(&self, grantee: &str) -> u32 {
+        let grantee_addr = self.get_address(grantee);
+        self.client.get_grant_count(&grantee_addr)
+    }
+
+    pub fn get_grant_at(&self, grantee: &str, index: u32) -> Option<Grant> {
+        let grantee_addr = self.get_address(grantee);
+        self.client.get_grant_at(&grantee_addr, &index).map(|g| self.map_grant(g))
+    }
+
     pub fn balance_of(&self, account: &str) -> u128 {
         let account_addr = self.get_address(account);
         self.token_client.balance(&account_addr) as u128
@@ -430,9 +437,17 @@ impl VestingContract {
         self.client.total_paused_secs()
     }
 
+    pub fn get_vault_health(&self) -> (i128, i128) {
+        self.client.get_vault_health()
+    }
+
     fn map_grant(&self, g: crate::Grant) -> Grant {
         let grantee_str = self.get_tag(&g.grantee);
-        let effective_now = self.env.ledger().timestamp().saturating_sub(self.total_paused_secs());
+        let effective_now = self
+            .env
+            .ledger()
+            .timestamp()
+            .saturating_sub(self.total_paused_secs());
         Grant {
             grantee: grantee_str,
             total: g.total_amount as u128,

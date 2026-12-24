@@ -99,10 +99,7 @@ fn reserve_and_insurance_cuts_do_not_exceed_gross_interest() {
     let reserves = client.get_protocol_reserves();
     assert!(reserves + insurance <= gross_interest);
     assert_eq!(reserves, gross_interest * 1_000 / 10_000);
-    assert_eq!(
-        insurance,
-        (gross_interest - reserves) * 5_000 / 10_000
-    );
+    assert_eq!(insurance, (gross_interest - reserves) * 5_000 / 10_000);
 }
 
 #[test]
@@ -140,14 +137,16 @@ fn reserve_accrual_does_not_change_utilization_or_borrow_rate() {
 
     env.ledger().set_timestamp(START + YEAR);
     env.as_contract(&contract_id, || {
-        settle_and_accrue_insurance(&env, &position(50_000), START + YEAR, DEFAULT_APR_BPS)
-            .unwrap()
+        settle_and_accrue_insurance(&env, &position(50_000), START + YEAR, DEFAULT_APR_BPS).unwrap()
     });
 
     let metrics_after = client.get_protocol_metrics();
     let rate_after = client.get_rate_model_diagnostics();
     assert_eq!(metrics_after.total_supply, metrics_before.total_supply);
-    assert_eq!(metrics_after.utilization_bps, metrics_before.utilization_bps);
+    assert_eq!(
+        metrics_after.utilization_bps,
+        metrics_before.utilization_bps
+    );
     assert_eq!(rate_after.target_rate_bps, rate_before.target_rate_bps);
     assert_eq!(rate_after.applied_rate_bps, rate_before.applied_rate_bps);
 }
@@ -164,12 +163,10 @@ fn changing_factor_checkpoints_interest_with_previous_factor() {
         env.storage()
             .persistent()
             .set(&DataKey::TotalDebt, &100_000i128);
-        env.storage()
-            .instance()
-            .set(
-                &DataKey::BorrowerList,
-                &soroban_sdk::vec![&env, borrower.clone()],
-            );
+        env.storage().instance().set(
+            &DataKey::BorrowerList,
+            &soroban_sdk::vec![&env, borrower.clone()],
+        );
     });
 
     env.ledger().set_timestamp(START + YEAR);

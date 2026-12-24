@@ -1,9 +1,11 @@
-/// Bounds and resource limits validation module for multisig governance.
-///
-/// This module enforces explicit bounds defined in BOUNDS.md to prevent
-/// resource exhaustion and ensure bounded performance.
+//! Bounds and resource limits validation module for multisig governance.
+//!
+//! This module enforces explicit bounds defined in BOUNDS.md to prevent
+//! resource exhaustion and ensure bounded performance.
 
 use soroban_sdk::{Address, Vec};
+
+use crate::MultisigError;
 
 // =========================================================================
 // Storage Bounds (B1-B4)
@@ -42,7 +44,7 @@ pub const APPROVAL_COUNT_THRESHOLD: u32 = 100;
 /// Maximum proposal time-to-live in ledgers.
 /// Approximately 12 years worth of ledgers (5 second/ledger assumption).
 /// Prevents indefinitely stale proposals.
-pub const MAX_TTL_LEDGERS: u32 = 3_110_400;
+pub const MAX_TTL_LEDGERS: u64 = 3_110_400;
 
 /// Maximum execution delay in ledgers.
 /// Approximately 180 days: 3,110,400 ledgers × 5 sec/ledger ≈ 180 days.
@@ -77,7 +79,7 @@ pub const MIN_THRESHOLD: u32 = 1;
 /// Maximum cross-contract invocation argument size.
 /// Limited by Soroban frame/memory limits (~1 MB per invocation).
 /// Note: Not explicitly enforced in contract; deferred to Soroban runtime.
-pub const MAX_CONTRACT_ARGUMENT_SIZE_BYTES: u32 = 1_048_576;  // 1 MB
+pub const MAX_CONTRACT_ARGUMENT_SIZE_BYTES: u32 = 1_048_576; // 1 MB
 
 // =========================================================================
 // Bounds Validation Functions
@@ -90,10 +92,10 @@ pub const MAX_CONTRACT_ARGUMENT_SIZE_BYTES: u32 = 1_048_576;  // 1 MB
 ///
 /// # Returns
 /// * `Ok(())` if valid
-/// * `Err(())` if batch_size > MAX_BATCH_SIZE
-pub fn validate_batch_size(batch_size: usize) -> Result<(), ()> {
+/// * `Err(MultisigError::BatchSizeExceeded)` if batch_size > MAX_BATCH_SIZE
+pub fn validate_batch_size(batch_size: usize) -> Result<(), MultisigError> {
     if batch_size > MAX_BATCH_SIZE as usize {
-        return Err(());
+        return Err(MultisigError::BatchSizeExceeded);
     }
     Ok(())
 }
@@ -105,10 +107,10 @@ pub fn validate_batch_size(batch_size: usize) -> Result<(), ()> {
 ///
 /// # Returns
 /// * `Ok(())` if valid (0 < signer_count <= MAX_SIGNERS)
-/// * `Err(())` if signer_count == 0 or signer_count > MAX_SIGNERS
-pub fn validate_signer_count(signer_count: usize) -> Result<(), ()> {
+/// * `Err(MultisigError::InvalidSigners)` if signer_count == 0 or signer_count > MAX_SIGNERS
+pub fn validate_signer_count(signer_count: usize) -> Result<(), MultisigError> {
     if signer_count == 0 || signer_count > MAX_SIGNERS as usize {
-        return Err(());
+        return Err(MultisigError::InvalidSigners);
     }
     Ok(())
 }
@@ -121,10 +123,10 @@ pub fn validate_signer_count(signer_count: usize) -> Result<(), ()> {
 ///
 /// # Returns
 /// * `Ok(())` if threshold is reachable (0 < threshold <= signer_count)
-/// * `Err(())` if threshold == 0 or threshold > signer_count
-pub fn validate_threshold(threshold: u32, signer_count: usize) -> Result<(), ()> {
+/// * `Err(MultisigError::InvalidThreshold)` if threshold == 0 or threshold > signer_count
+pub fn validate_threshold(threshold: u32, signer_count: usize) -> Result<(), MultisigError> {
     if threshold == 0 || threshold as usize > signer_count {
-        return Err(());
+        return Err(MultisigError::InvalidThreshold);
     }
     Ok(())
 }
@@ -142,8 +144,8 @@ pub fn validate_threshold(threshold: u32, signer_count: usize) -> Result<(), ()>
 ///
 /// # Returns
 /// * `Ok(())` if valid
-/// * `Err(())` if bounds violated, duplicates exist, or threshold unreachable
-pub fn validate_signer_set(signers: &Vec<Address>, threshold: u32) -> Result<(), ()> {
+/// * `Err(MultisigError)` if bounds violated, duplicates exist, or threshold unreachable
+pub fn validate_signer_set(signers: &Vec<Address>, threshold: u32) -> Result<(), MultisigError> {
     let len = signers.len() as usize;
     validate_signer_count(len)?;
     validate_threshold(threshold, len)?;
@@ -154,7 +156,7 @@ pub fn validate_signer_set(signers: &Vec<Address>, threshold: u32) -> Result<(),
         for j in (i + 1)..signers.len() {
             let s_j = signers.get(j).unwrap();
             if s_i == s_j {
-                return Err(());
+                return Err(MultisigError::InvalidSigners);
             }
         }
     }
@@ -169,10 +171,10 @@ pub fn validate_signer_set(signers: &Vec<Address>, threshold: u32) -> Result<(),
 ///
 /// # Returns
 /// * `Ok(())` if valid (ttl_ledgers <= MAX_TTL_LEDGERS)
-/// * `Err(())` if ttl_ledgers > MAX_TTL_LEDGERS
-pub fn validate_ttl(ttl_ledgers: u32) -> Result<(), ()> {
+/// * `Err(MultisigError::InvalidTtl)` if ttl_ledgers > MAX_TTL_LEDGERS
+pub fn validate_ttl(ttl_ledgers: u64) -> Result<(), MultisigError> {
     if ttl_ledgers == 0 || ttl_ledgers > MAX_TTL_LEDGERS {
-        return Err(());
+        return Err(MultisigError::InvalidTtl);
     }
     Ok(())
 }
@@ -184,10 +186,10 @@ pub fn validate_ttl(ttl_ledgers: u32) -> Result<(), ()> {
 ///
 /// # Returns
 /// * `Ok(())` if valid (delay <= MAX_EXECUTION_DELAY_LEDGERS)
-/// * `Err(())` if delay > MAX_EXECUTION_DELAY_LEDGERS
-pub fn validate_execution_delay(delay: u32) -> Result<(), ()> {
+/// * `Err(MultisigError::InvalidDelay)` if delay > MAX_EXECUTION_DELAY_LEDGERS
+pub fn validate_execution_delay(delay: u32) -> Result<(), MultisigError> {
     if delay > MAX_EXECUTION_DELAY_LEDGERS {
-        return Err(());
+        return Err(MultisigError::InvalidDelay);
     }
     Ok(())
 }
@@ -199,10 +201,10 @@ pub fn validate_execution_delay(delay: u32) -> Result<(), ()> {
 ///
 /// # Returns
 /// * `Ok(())` if valid (approver_count <= MAX_UPGRADE_APPROVERS)
-/// * `Err(())` if approver_count > MAX_UPGRADE_APPROVERS
-pub fn validate_upgrade_approver_count(approver_count: usize) -> Result<(), ()> {
+/// * `Err(MultisigError::InvalidSigners)` if approver_count > MAX_UPGRADE_APPROVERS
+pub fn validate_upgrade_approver_count(approver_count: usize) -> Result<(), MultisigError> {
     if approver_count > MAX_UPGRADE_APPROVERS as usize {
-        return Err(());
+        return Err(MultisigError::InvalidSigners);
     }
     Ok(())
 }
@@ -215,13 +217,13 @@ pub fn validate_upgrade_approver_count(approver_count: usize) -> Result<(), ()> 
 ///
 /// # Returns
 /// * `Ok(())` if new signer count >= current threshold (can always reach quorum)
-/// * `Err(())` if new signer count < current threshold (would brick multisig)
+/// * `Err(MultisigError::InvalidSigners)` if new signer count < current threshold (would brick multisig)
 pub fn validate_signer_shrink_guard(
     current_threshold: u32,
     new_signer_count: usize,
-) -> Result<(), ()> {
+) -> Result<(), MultisigError> {
     if new_signer_count < current_threshold as usize {
-        return Err(());
+        return Err(MultisigError::InvalidSigners);
     }
     Ok(())
 }
@@ -234,7 +236,7 @@ pub fn validate_signer_shrink_guard(
 /// # Returns
 /// `true` if signer count is approaching MAX_SIGNERS (within 80%)
 pub fn is_signer_count_high(signer_count: usize) -> bool {
-    signer_count >= (MAX_SIGNERS as usize * 4 / 5)  // 80% threshold
+    signer_count >= (MAX_SIGNERS as usize * 4 / 5) // 80% threshold
 }
 
 /// Check if approval count is approaching practical limits.
@@ -245,7 +247,7 @@ pub fn is_signer_count_high(signer_count: usize) -> bool {
 /// # Returns
 /// `true` if approval count is high (within 50% of threshold)
 pub fn is_approval_count_high(approval_count: u32, threshold: u32) -> bool {
-    approval_count >= (threshold / 2)  // Within 50% of quorum
+    approval_count >= (threshold / 2) // Within 50% of quorum
 }
 
 /// Estimate time remaining until proposal expiry.
@@ -257,11 +259,7 @@ pub fn is_approval_count_high(approval_count: u32, threshold: u32) -> bool {
 /// # Returns
 /// Time remaining in ledgers, or 0 if already expired
 pub fn time_until_expiry(current_ledger: u64, expires_at_ledger: u64) -> u64 {
-    if current_ledger >= expires_at_ledger {
-        0
-    } else {
-        expires_at_ledger - current_ledger
-    }
+    expires_at_ledger.saturating_sub(current_ledger)
 }
 
 /// Estimate time until upgrade can be executed (ETA).
@@ -273,11 +271,7 @@ pub fn time_until_expiry(current_ledger: u64, expires_at_ledger: u64) -> u64 {
 /// # Returns
 /// Time remaining until ETA in ledgers, or 0 if ETA has passed
 pub fn time_until_upgrade_ready(current_ledger: u64, eta_ledger: u64) -> u64 {
-    if current_ledger >= eta_ledger {
-        0
-    } else {
-        eta_ledger - current_ledger
-    }
+    eta_ledger.saturating_sub(current_ledger)
 }
 
 #[cfg(test)]

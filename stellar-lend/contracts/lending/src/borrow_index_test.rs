@@ -284,12 +284,11 @@ mod borrow_index_tests {
     // ----------------------------------------------------------------
 
     #[test]
-    #[should_panic(expected = "BorrowIndex: overflow guard triggered")]
-    fn test_index_overflow_guard_panics() {
+    fn test_index_overflow_guard_returns_unchanged() {
         // Feed an index that already exceeds i128::MAX / INDEX_SCALE.
         let max_safe = i128::MAX / INDEX_SCALE;
-        // max_safe + 1 should trigger the guard.
-        let _ = accrue_index(max_safe + 1, 1, 500);
+        // max_safe + 1 should trigger the guard and return current_index unchanged.
+        assert_eq!(accrue_index(max_safe + 1, 1, 500), max_safe + 1);
     }
 
     // ----------------------------------------------------------------

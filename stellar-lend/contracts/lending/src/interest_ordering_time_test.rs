@@ -17,7 +17,7 @@
 mod interest_ordering_time_tests {
     use crate::debt::{borrow_amount, repay_amount, DebtPosition, DEFAULT_APR_BPS};
     use crate::rounding_strategy::SECONDS_PER_YEAR;
-    use crate::{LendingContract, LendingContractClient};
+    use crate::{LendingContract, LendingContractClient, LendingError};
     use soroban_sdk::testutils::{Address as _, Ledger, LedgerInfo};
     use soroban_sdk::{Address, Env};
 
@@ -181,13 +181,48 @@ mod interest_ordering_time_tests {
         assert_eq!(remaining, 10_000 + interest - 3_000);
     }
 
-    /// Repaying more than owed clamps remaining debt to zero.
+    /// Repaying more than the outstanding debt is rejected with
+    /// `LendingError::RepayAmountTooHigh` (#1012).  The debt and collateral
+    /// positions are unchanged after the rejected call.
+    ///
+    /// Also verifies the inclusive boundary: repaying *exactly* the accrued
+    /// debt (principal + interest from `compute_debt_view`) succeeds and
+    /// zeroes the position.
     #[test]
-    fn test_repay_more_than_owed_panics() {
-        let (_env, client, user) = setup_with_collateral(5_000);
+    fn test_repay_more_than_owed_is_rejected() {
+        let (env, client, user) = setup_with_collateral(5_000);
         client.borrow(&user, &1_000);
-        let remaining = client.repay(&user, &2_000);
-        assert_eq!(remaining, 0);
+
+        // Capture position before the failed attempt.
+        let pos_before = client.get_debt_position(&user);
+
+        // Attempt to repay 2× the outstanding principal — must be rejected.
+        let result = client.try_repay(&user, &2_000);
+        assert!(
+            matches!(result, Err(Ok(LendingError::RepayAmountTooHigh))),
+            "Overpay must return RepayAmountTooHigh, got: {:?}",
+            result
+        );
+
+        // Position must be unchanged after the rejected call.
+        let pos_after = client.get_debt_position(&user);
+        assert_eq!(
+            pos_before.principal, pos_after.principal,
+            "Principal must be unchanged after a rejected overpay"
+        );
+
+        // Boundary: repaying exactly the current accrued debt must succeed.
+        let exact_debt = client.compute_debt_view(&user);
+        let remaining = client.repay(&user, &exact_debt);
+        assert_eq!(
+            remaining, 0,
+            "Repaying exactly the accrued debt must zero the position"
+        );
+
+        // Also verify the stored position is zeroed.
+        let _ = env; // keep env alive
+        let pos_zero = client.get_debt_position(&user);
+        assert_eq!(pos_zero.principal, 0, "Stored principal must be 0 after exact repay");
     }
 
     /// Sequential repays with time gaps — each repay operates on the
@@ -289,8 +324,8 @@ mod interest_ordering_time_tests {
             last_update: 1_000,
         };
 
-        let after_borrow = borrow_amount(initial, 1_000, 5_000, DEFAULT_APR_BPS)
-            .expect("borrow should succeed");
+        let after_borrow =
+            borrow_amount(initial, 1_000, 5_000, DEFAULT_APR_BPS).expect("borrow should succeed");
         assert_eq!(after_borrow.principal, 5_000);
 
         let six_months = SECONDS_PER_YEAR / 2;
@@ -329,12 +364,34 @@ mod interest_ordering_time_tests {
         }
     }
 
-    /// Repaying with no prior debt returns zero remaining debt.
+    /// Repaying when no debt exists is rejected with
+    /// `LendingError::RepayAmountTooHigh` (#1012) — the zero-debt position
+    /// means any positive repay amount exceeds the outstanding balance.
+    ///
+    /// Also verifies the state is unchanged: principal stays at zero after
+    /// the rejected call.
     #[test]
-    fn test_repay_with_no_debt_panics() {
+    fn test_repay_with_no_debt_is_rejected() {
         let (_env, client, user) = setup_with_collateral(1_000);
-        let remaining = client.repay(&user, &1_000);
-        assert_eq!(remaining, 0);
+
+        // No borrow has been made — principal is zero.
+        let pos_before = client.get_debt_position(&user);
+        assert_eq!(pos_before.principal, 0, "No debt should exist before the test");
+
+        // Attempting any positive repay with zero debt must be rejected.
+        let result = client.try_repay(&user, &1_000);
+        assert!(
+            matches!(result, Err(Ok(LendingError::RepayAmountTooHigh))),
+            "Repaying with no debt must return RepayAmountTooHigh, got: {:?}",
+            result
+        );
+
+        // Position must remain at zero after the rejected call.
+        let pos_after = client.get_debt_position(&user);
+        assert_eq!(
+            pos_after.principal, 0,
+            "Principal must remain zero after a rejected repay-with-no-debt"
+        );
     }
 
     /// Negative repay amount must be rejected.

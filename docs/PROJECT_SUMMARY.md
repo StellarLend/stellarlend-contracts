@@ -218,12 +218,11 @@ stellarlend-contracts/
 └── stellar-lend/
     ├── Cargo.toml
     ├── contracts/
-    │   ├── hello-world/               # Example/initialization contract
+    │   ├── retired prototype/               # Example/initialization contract
     │   └── lending/                   # PRIMARY LENDING CONTRACT
     │       ├── Cargo.toml
     │       ├── README.md              # Lending contract README
     │       ├── Makefile
-    │       ├── TODO.md                # Current work tracker
     │       ├── *.md                   # Component docs (borrow.md, pause.md, etc.)
     │       └── src/
     │           ├── lib.rs             # Contract entry point

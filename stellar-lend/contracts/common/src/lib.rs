@@ -13,94 +13,94 @@ use soroban_sdk::contracterror;
 /// Denominator for basis-point arithmetic (`10_000` = 100 %).
 pub const BPS_DENOM: i128 = 10_000;
 
-/// Protocol-wide error codes.
-///
-/// All variants carry a stable `u32` discriminant so that on-chain wire codes
-/// remain backward-compatible when new variants are added.
+// Protocol-wide error codes.
+//
+// All variants carry a stable `u32` discriminant so that on-chain wire codes
+// remain backward-compatible when new variants are added.
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
 pub enum LendingError {
-    /// Amount must be positive and non-zero.
+    // Amount must be positive and non-zero.
     InvalidAmount = 1001,
-    /// Resulting value would exceed `i128::MAX`.
+    // Resulting value would exceed `i128::MAX`.
     Overflow = 1002,
-    /// Caller is not authorised for this operation.
+    // Caller is not authorised for this operation.
     Unauthorized = 1003,
-    /// Pending admin address is not set.
+    // Pending admin address is not set.
     PendingAdminNotSet = 1004,
-    /// Requested borrow is below the protocol minimum.
+    // Requested borrow is below the protocol minimum.
     BelowMinimumBorrow = 1008,
-    /// Contract has not been initialised yet.
+    // Contract has not been initialised yet.
     NotInitialized = 1009,
-    /// `initialize` was called a second time.
+    // `initialize` was called a second time.
     AlreadyInitialized = 1010,
-    /// Position is adequately collateralised; liquidation not allowed.
+    // Position is adequately collateralised; liquidation not allowed.
     PositionHealthy = 1011,
-    /// Repayment amount exceeds the outstanding debt (including accrued interest).
+    // Repayment amount exceeds the outstanding debt (including accrued interest).
     RepayAmountTooHigh = 1012,
-    /// Protocol-level debt ceiling would be exceeded.
+    // Protocol-level debt ceiling would be exceeded.
     DebtCeilingExceeded = 2001,
-    /// Asset deposit cap would be exceeded.
+    // Asset deposit cap would be exceeded.
     DepositCapExceeded = 2002,
-    /// A borrow would push total outstanding debt for the asset beyond the
-    /// configured per-asset `borrow_cap`.
+    // A borrow would push total outstanding debt for the asset beyond the
+    // configured per-asset `borrow_cap`.
     BorrowCapExceeded = 2003,
-    /// Flash-loan fee is outside the permitted range.
+    // Flash-loan fee is outside the permitted range.
     InvalidFeeBps = 2005,
-    /// Flash-loan utilisation fee is outside the permitted range.
+    // Flash-loan utilisation fee is outside the permitted range.
     InvalidFlashUtilizationBps = 2006,
-    /// Collateral balance is insufficient for the requested withdrawal.
+    // Collateral balance is insufficient for the requested withdrawal.
     InsufficientCollateral = 2007,
-    /// Liquidator cannot self-liquidate.
+    // Liquidator cannot self-liquidate.
     SelfLiquidation = 2008,
-    /// Isolation-mode debt ceiling would be exceeded.
+    // Isolation-mode debt ceiling would be exceeded.
     IsolationCeilingExceeded = 2009,
-    /// Isolation-mode ceiling value is invalid.
+    // Isolation-mode ceiling value is invalid.
     InvalidIsolationCeiling = 2010,
-    /// Liquidation parameters are invalid.
+    // Liquidation parameters are invalid.
     InvalidLiquidationParams = 2011,
-    /// The asset has not been configured via set_asset_params.
+    // The asset has not been configured via set_asset_params.
     AssetNotConfigured = 3001,
-    /// Oracle price record is missing for the requested asset.
+    // Oracle price record is missing for the requested asset.
     PriceFeedNotFound = 3002,
-    /// Operation would result in an unsafe health factor.
+    // Operation would result in an unsafe health factor.
     HealthFactorTooLow = 3003,
-    /// Oracle price is outside the configured bounds.
+    // Oracle price is outside the configured bounds.
     PriceOutOfBounds = 3004,
-    /// Price is temporarily unavailable.
+    // Price is temporarily unavailable.
     PriceUnavailable = 3005,
-    /// Upgrade has not been initialised.
+    // Upgrade has not been initialised.
     UpgradeNotInitialized = 4001,
-    /// Upgrade proposal not found.
+    // Upgrade proposal not found.
     ProposalNotFound = 4002,
-    /// Upgrade proposal is not yet ready for execution.
+    // Upgrade proposal is not yet ready for execution.
     ProposalNotReady = 4003,
-    /// Upgrade proposal has expired.
+    // Upgrade proposal has expired.
     ProposalExpired = 4004,
-    /// Upgrade proposal has already been executed.
+    // Upgrade proposal has already been executed.
     ProposalAlreadyExecuted = 4005,
-    /// Caller has already approved this proposal.
+    // Caller has already approved this proposal.
     AlreadyApproved = 4006,
-    /// Insufficient approvals to execute the upgrade.
+    // Insufficient approvals to execute the upgrade.
     InsufficientUpgradeApprovals = 4007,
-    /// Upgrade version string is invalid.
+    // Upgrade version string is invalid.
     InvalidUpgradeVersion = 4008,
-    /// Approver not found.
+    // Approver not found.
     ApproverNotFound = 4009,
-    /// Maximum number of approvers reached.
+    // Maximum number of approvers reached.
     MaxApproversReached = 4010,
-    /// Upgrade configuration is invalid.
+    // Upgrade configuration is invalid.
     InvalidUpgradeConfig = 4011,
-    /// Oracle signature is invalid.
+    // Oracle signature is invalid.
     InvalidOracleSignature = 5001,
-    /// Oracle timestamp is stale.
+    // Oracle timestamp is stale.
     StaleOracleTimestamp = 5002,
-    /// Oracle public key has not been set.
+    // Oracle public key has not been set.
     OraclePubkeyNotSet = 5003,
-    /// Oracle price max-move bound exceeded.
+    // Oracle price max-move bound exceeded.
     MaxMoveBpsExceeded = 5004,
-    /// Oracle price replay detected.
+    // Oracle price replay detected.
     OracleReplay = 5005,
     /// `set_prices` was called with an empty batch.
     BatchEmpty = 5006,
@@ -110,70 +110,75 @@ pub enum LendingError {
     DuplicateAssetInBatch = 5008,
     /// No bad debt to write off.
     NoBadDebt = 6001,
-    /// Write-off amount exceeds recorded bad debt.
+    // Write-off amount exceeds recorded bad debt.
     WriteOffExceedsBadDebt = 6002,
-    /// Liquidation threshold is outside the valid range.
+    // Liquidation threshold is outside the valid range.
     InvalidLiquidationThresholdBps = 7000,
-    /// Close factor is outside the valid range.
+    // Close factor is outside the valid range.
     InvalidCloseFactorBps = 7001,
-    /// Liquidation incentive is outside the valid range.
+    // Liquidation incentive is outside the valid range.
     InvalidLiquidationIncentiveBps = 7002,
-    /// Deposit cap value is invalid.
+    // Deposit cap value is invalid.
     InvalidDepositCap = 7005,
-    /// Rate parameters are internally inconsistent.
+    // Rate parameters are internally inconsistent.
     InvalidRateParams = 7006,
-    /// Liquidation grace period exceeds the protocol maximum.
+    // Liquidation grace period exceeds the protocol maximum.
     InvalidLiquidationGracePeriod = 7007,
-    /// Single-asset max LTV is outside the valid range or not below the
-    /// liquidation threshold.
+    // Single-asset max LTV is outside the valid range or not below the
+    // liquidation threshold.
     InvalidMaxLtvBps = 7008,
-    /// Config backup not found.
+    // Config backup not found.
     BackupNotFound = 8001,
-    /// `receive` called with a payload version other than `1`.
+    // `receive` called with a payload version other than `1`.
     InvalidPayloadVersion = 1013,
-    /// `receive` called with a payload that is too short, too long, or
-    /// contains values that cannot be decoded into the expected types.
+    // `receive` called with a payload that is too short, too long, or
+    // contains values that cannot be decoded into the expected types.
     MalformedPayload = 1014,
-    /// `receive` called with an action `Symbol` that is not `"deposit"`
-    /// or `"repay"`.
+    // `receive` called with an action `Symbol` that is not `"deposit"`
+    // or `"repay"`.
     AssetNotSupported = 1015,
-    /// `receive` called with `from` equal to the token asset or the lending
-    /// contract itself (prevents self-call / reentrancy attacks).
+    // `receive` called with `from` equal to the token asset or the lending
+    // contract itself (prevents self-call / reentrancy attacks).
     UnauthorizedSender = 1016,
-    /// Isolation-mode ceiling would be exceeded by the current operation
-    /// or ceiling value is below existing debt.
+    // Isolation-mode ceiling would be exceeded by the current operation
+    // or ceiling value is below existing debt.
     IsolationCeilingBelowDebt = 2012,
-    /// Isolation-mode debt tracking invariant violation detected.
+    // Isolation-mode debt tracking invariant violation detected.
     IsolationDebtInvariant = 2013,
-    /// Asset supply cap would be exceeded.
+    // Asset supply cap would be exceeded.
     SupplyCapExceeded = 2018,
-    /// Borrow would exceed the user's maximum loan-to-value (LTV) capacity.
+    // Borrow would exceed the user's maximum loan-to-value (LTV) capacity.
     LtvExceeded = 2019,
-    /// Position is within the liquidation grace period and cannot be liquidated yet.
+    // Position is within the liquidation grace period and cannot be liquidated yet.
     LiquidationGracePeriodActive = 2020,
-    /// The upgrade proposal has been cancelled and cannot be acted on.
+    // The upgrade proposal has been cancelled and cannot be acted on.
     UpgradeProposalCancelled = 4012,
-    /// The upgrade proposal is not in a cancellable (pending) state.
+    // The upgrade proposal is not in a cancellable (pending) state.
     UpgradeProposalNotCancellable = 4013,
-    /// The upgrade approver set changed after the proposal was created, so
-    /// in-flight approvals are no longer authorized to execute.
+    // The upgrade approver set changed after the proposal was created, so
+    // in-flight approvals are no longer authorized to execute.
     ApproverSetChanged = 4014,
-    /// A stale/duplicate upgrade submission would create contradictory state
-    /// and is rejected rather than silently re-applied.
+    // A stale/duplicate upgrade submission would create contradictory state
+    // and is rejected rather than silently re-applied.
     UpgradeSubmissionConflict = 4015,
-    /// The recorded approval binding does not match the expected nonce-bound
-    /// domain-separated authorization for this proposal/approver pair.
+    // The recorded approval binding does not match the expected nonce-bound
+    // domain-separated authorization for this proposal/approver pair.
     ApprovalBindingMismatch = 4016,
-    /// A prepared operation expired before commit.
+    // A prepared operation expired before commit.
     OperationExpired = 4017,
-    /// Flash loan cannot proceed: insufficient token liquidity available.
+    // Flash loan cannot proceed: insufficient token liquidity available.
     InsufficientLiquidity = 2014,
-    /// Flash loan amount exceeds the utilization cap (max_flash_bps).
+    // Flash loan amount exceeds the utilization cap (max_flash_bps).
     FlashLoanUtilizationExceeded = 2015,
-    /// Flash loan repayment (amount + fee) was not received in full.
+    // Flash loan repayment (amount + fee) was not received in full.
     InsufficientRepayment = 2016,
-    /// A flash loan is already active; reentrant calls are forbidden.
+    // A flash loan is already active; reentrant calls are forbidden.
     FlashLoanReentrancy = 2017,
+    /// All operations are disabled while the protocol is in Shutdown state.
+    OperationDisabledDuringShutdown = 2021,
+    /// The requested action is not permitted while the protocol is in Recovery state;
+    /// only repay, withdraw, and liquidate are allowed.
+    ActionBlockedInRecovery = 2022,
 }
 
 /// Multiply `value` by `rate_bps` and divide by [`BPS_DENOM`].
@@ -331,6 +336,9 @@ mod ttl_test;
 #[cfg(test)]
 mod bps_inverse_proptest;
 
+#[cfg(test)]
+mod normalize_price_test;
+
 #[cfg(any(test, feature = "testutils"))]
 pub mod error_codes_test;
 
@@ -471,6 +479,8 @@ mod tests {
         assert_eq!(LendingError::SupplyCapExceeded as u32, 2018);
         assert_eq!(LendingError::LtvExceeded as u32, 2019);
         assert_eq!(LendingError::LiquidationGracePeriodActive as u32, 2020);
+        assert_eq!(LendingError::OperationDisabledDuringShutdown as u32, 2021);
+        assert_eq!(LendingError::ActionBlockedInRecovery as u32, 2022);
         assert_eq!(LendingError::AssetNotConfigured as u32, 3001);
         assert_eq!(LendingError::PriceFeedNotFound as u32, 3002);
         assert_eq!(LendingError::HealthFactorTooLow as u32, 3003);

@@ -1,22 +1,26 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { Keypair, StrKey } from "@stellar/stellar-sdk";
 import {
   OracleService,
   createOracleService,
   validateOracleConfig,
   sanitizeLogConfig,
+  loadConfig,
   DEFAULT_ASSETS,
 } from "../src/index.js";
+import { logger } from "../src/utils/logger.js";
+import { SorobanAdapter } from "../src/services/soroban-adapter.js";
 import type {
   OracleServiceConfig,
   ProviderConfig,
   AggregatedPrice,
-  ContractUpdateResult,
+  IContractUpdater,
 } from "../src/types/index.js";
 
 describe("Oracle Service (oracle/src/index.ts) Boundary & Failure Path Coverage", () => {
   let mockConfig: OracleServiceConfig;
   let mockAggregator: any;
-  let mockUpdater: any;
+  let mockUpdater: IContractUpdater & { updatePrices: ReturnType<typeof vi.fn> };
   let mockAdminServer: any;
 
   beforeEach(() => {
@@ -463,14 +467,24 @@ describe("Oracle Service (oracle/src/index.ts) Boundary & Failure Path Coverage"
       ]);
     });
 
-    it("should support contractUpdater with submitPriceUpdate interface", async () => {
+    it("should call the typed updatePrices method and retain per-asset failures", async () => {
       const alternativeUpdater = {
-        submitPriceUpdate: vi.fn().mockImplementation(async (priceData) => {
-          if (priceData.asset === "FAIL") {
-            throw new Error("On-chain submission rejected");
-          }
-          return { txHash: "tx-123" };
-        }),
+        updatePrices: vi.fn().mockResolvedValue([
+          {
+            success: true,
+            asset: "XLM",
+            price: 150000n,
+            timestamp: 1700000000,
+            transactionHash: "tx-123",
+          },
+          {
+            success: false,
+            asset: "FAIL",
+            price: 100n,
+            timestamp: 1700000000,
+            error: "On-chain submission rejected",
+          },
+        ]),
       };
 
       mockAggregator.getPrices.mockResolvedValueOnce(
@@ -500,11 +514,15 @@ describe("Oracle Service (oracle/src/index.ts) Boundary & Failure Path Coverage"
 
       const service = new OracleService(mockConfig, {
         aggregator: mockAggregator,
-        contractUpdater: alternativeUpdater as any,
+        contractUpdater: alternativeUpdater,
       });
 
       const results = await service.updatePrices(["XLM", "FAIL"]);
 
+      expect(alternativeUpdater.updatePrices).toHaveBeenCalledWith([
+        expect.objectContaining({ asset: "XLM" }),
+        expect.objectContaining({ asset: "FAIL" }),
+      ]);
       expect(results).toHaveLength(2);
       expect(results[0].success).toBe(true);
       expect(results[0].asset).toBe("XLM");
@@ -558,5 +576,194 @@ describe("Oracle Service (oracle/src/index.ts) Boundary & Failure Path Coverage"
       expect(mockAggregator.getPrice).toHaveBeenCalledWith("XLM");
       expect(price?.asset).toBe("XLM");
     });
+  });
+});
+
+describe("Oracle asset address and retry configuration", () => {
+  const VALID_CONTRACT_ID = StrKey.encodeContract(Buffer.alloc(32, 7));
+  const VALID_ASSET_ADDRESS = StrKey.encodeContract(Buffer.alloc(32, 9));
+  const OTHER_ASSET_ADDRESS = StrKey.encodeContract(Buffer.alloc(32, 11));
+  const validAdminSecret = Keypair.random().secret();
+  const baseEnv = {
+    STELLAR_NETWORK: "testnet",
+    STELLAR_RPC_URL: "https://soroban-testnet.stellar.org",
+    CONTRACT_ID: VALID_CONTRACT_ID,
+    ADMIN_SECRET_KEY: validAdminSecret,
+  } as NodeJS.ProcessEnv;
+
+  const baseConfig = (): OracleServiceConfig => ({
+    stellarNetwork: "testnet",
+    stellarRpcUrl: "https://soroban-testnet.stellar.org",
+    contractId: VALID_CONTRACT_ID,
+    adminSecretKey: validAdminSecret,
+    updateIntervalMs: 1000,
+    maxPriceDeviationPercent: 10,
+    madZScoreThreshold: 3.5,
+    priceStaleThresholdSeconds: 300,
+    cacheTtlSeconds: 30,
+    logLevel: "error",
+    providers: [
+      {
+        name: "coingecko",
+        enabled: true,
+        priority: 1,
+        weight: 1,
+        baseUrl: "https://api.coingecko.com/api/v3",
+        rateLimit: { maxRequests: 10, windowMs: 60000 },
+      },
+    ],
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("parses ASSET_ADDRESSES JSON and per-symbol env overrides", () => {
+    const config = loadConfig({
+      ...baseEnv,
+      ASSET_ADDRESSES: JSON.stringify({ xlm: VALID_ASSET_ADDRESS }),
+      ASSET_ADDRESS_USDC: OTHER_ASSET_ADDRESS,
+    });
+
+    expect(config.assetAddresses).toEqual({
+      XLM: VALID_ASSET_ADDRESS,
+      USDC: OTHER_ASSET_ADDRESS,
+    });
+
+    const overridden = loadConfig({
+      ...baseEnv,
+      ASSET_ADDRESSES: JSON.stringify({ XLM: VALID_ASSET_ADDRESS }),
+      ASSET_ADDRESS_XLM: OTHER_ASSET_ADDRESS,
+    });
+    expect(overridden.assetAddresses?.XLM).toBe(OTHER_ASSET_ADDRESS);
+  });
+
+  it("rejects invalid contract addresses in env with a clear issue", () => {
+    for (const env of [
+      { ...baseEnv, ASSET_ADDRESSES: JSON.stringify({ XLM: "not-a-contract" }) },
+      { ...baseEnv, ASSET_ADDRESS_XLM: "not-a-contract" },
+    ]) {
+      try {
+        loadConfig(env);
+        throw new Error("expected loadConfig to throw");
+      } catch (error) {
+        const details = error as Error & { issues?: string[] };
+        expect(details.message).toBe("Invalid environment configuration");
+        expect(details.issues?.join(" ")).toContain("XLM");
+        expect(details.issues?.join(" ")).toContain("StrKey.isValidContract");
+      }
+    }
+
+    expect(() =>
+      loadConfig({ ...baseEnv, ASSET_ADDRESSES: "{not-json" }),
+    ).toThrow("Invalid environment configuration");
+  });
+
+  it("parses retry env defaults and overrides with bounds", () => {
+    const defaults = loadConfig(baseEnv);
+    expect(defaults.maxRetries).toBe(3);
+    expect(defaults.retryDelayMs).toBe(1000);
+
+    const configured = loadConfig({
+      ...baseEnv,
+      ORACLE_MAX_RETRIES: "0",
+      ORACLE_RETRY_BASE_MS: "250",
+    });
+    expect(configured.maxRetries).toBe(0);
+    expect(configured.retryDelayMs).toBe(250);
+
+    for (const [key, value] of [
+      ["ORACLE_MAX_RETRIES", "11"],
+      ["ORACLE_MAX_RETRIES", "-1"],
+      ["ORACLE_MAX_RETRIES", "1.5"],
+      ["ORACLE_RETRY_BASE_MS", "0"],
+      ["ORACLE_RETRY_BASE_MS", "1.5"],
+      ["ORACLE_RETRY_BASE_MS", "abc"],
+    ]) {
+      expect(() =>
+        loadConfig({ ...baseEnv, [key]: value }),
+      ).toThrow("Invalid environment configuration");
+    }
+  });
+
+  it("fails startup when strict mode is configured and an asset is unmapped", () => {
+    expect(() =>
+      loadConfig({
+        ...baseEnv,
+        ORACLE_REQUIRE_ASSET_ADDRESSES: "true",
+        ASSET_ADDRESSES: JSON.stringify({ XLM: VALID_ASSET_ADDRESS }),
+      }),
+    ).toThrow("Invalid environment configuration");
+
+    expect(() =>
+      new OracleService({
+        ...baseConfig(),
+        requireAssetAddresses: true,
+        assetAddresses: { XLM: VALID_ASSET_ADDRESS },
+      }),
+    ).toThrow(/Missing asset contract address/);
+  });
+
+  it("rejects invalid asset addresses passed through config", () => {
+    expect(() =>
+      new OracleService({
+        ...baseConfig(),
+        assetAddresses: { XLM: "not-a-contract" },
+      }),
+    ).toThrow(/assetAddresses\.XLM/);
+
+    expect(() =>
+      validateOracleConfig({
+        ...baseConfig(),
+        maxRetries: 11,
+      }),
+    ).toThrow(/maxRetries/);
+  });
+
+  it("warns at startup for enabled assets without address mappings", async () => {
+    const service = new OracleService(
+      { ...baseConfig(), assetAddresses: { XLM: VALID_ASSET_ADDRESS } },
+      {
+        aggregator: {
+          getPrices: vi.fn().mockResolvedValue(new Map()),
+          getPrice: vi.fn().mockResolvedValue(null),
+          getProviders: vi.fn().mockReturnValue([]),
+          getStats: vi.fn().mockReturnValue({}),
+        } as any,
+        contractUpdater: {
+          updatePrices: vi.fn().mockResolvedValue([]),
+        },
+      },
+    );
+    const warnSpy = vi.spyOn(logger, "warn");
+
+    await service.start(["XLM", "BTC"]);
+    expect(warnSpy).toHaveBeenCalledWith(
+      "Enabled assets are missing contract address mappings",
+      { assets: ["BTC"] },
+    );
+    await service.stop();
+  });
+
+  it("passes retry options and asset addresses to the updater", () => {
+    const service = new OracleService({
+      ...baseConfig(),
+      maxRetries: 2,
+      retryDelayMs: 50,
+      assetAddresses: { XLM: VALID_ASSET_ADDRESS },
+    });
+
+    const updater = (service as unknown as {
+      contractUpdater: {
+        maxRetries: number;
+        retryDelayMs: number;
+        adapter: SorobanAdapter & { assetAddresses: Record<string, string> };
+      };
+    }).contractUpdater;
+
+    expect(updater.maxRetries).toBe(2);
+    expect(updater.retryDelayMs).toBe(50);
+    expect(updater.adapter).toBeInstanceOf(SorobanAdapter);
+    expect(updater.adapter.assetAddresses).toEqual({ XLM: VALID_ASSET_ADDRESS });
   });
 });

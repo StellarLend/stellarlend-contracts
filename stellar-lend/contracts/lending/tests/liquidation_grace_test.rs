@@ -21,8 +21,7 @@ use soroban_sdk::{
     Address, Env,
 };
 use stellarlend_lending::{
-    debt::DebtPosition,
-    DataKey, LendingContract, LendingContractClient, LendingError, PriceRecord,
+    debt::DebtPosition, DataKey, LendingContract, LendingContractClient, LendingError, PriceRecord,
 };
 
 const PRICE_DIVISOR: i128 = 10_000_000;
@@ -44,13 +43,7 @@ fn set_price(env: &Env, contract_id: &Address, asset: &Address, price: i128) {
     });
 }
 
-fn seed_position(
-    env: &Env,
-    contract_id: &Address,
-    user: &Address,
-    col_amt: i128,
-    debt_amt: i128,
-) {
+fn seed_position(env: &Env, contract_id: &Address, user: &Address, col_amt: i128, debt_amt: i128) {
     env.as_contract(contract_id, || {
         env.storage()
             .persistent()
@@ -104,7 +97,9 @@ fn setup() -> (
     col_client.mint(&id, &100_000);
     dbt_client.mint(&liquidator, &100_000);
 
-    (env, client, id, admin, borrower, liquidator, asset_col, asset_dbt)
+    (
+        env, client, id, admin, borrower, liquidator, asset_col, asset_dbt,
+    )
 }
 
 #[test]
@@ -124,11 +119,17 @@ fn grace_blocks_early_liquidation() {
 
     // Mark unhealthy at base_ts
     client.mark_unhealthy(&borrower);
-    assert_eq!(client.get_first_unhealthy_timestamp(&borrower), Some(base_ts));
+    assert_eq!(
+        client.get_first_unhealthy_timestamp(&borrower),
+        Some(base_ts)
+    );
 
     // Calling liquidate immediately (at base_ts) fails with LiquidationGracePeriodActive
     let res = client.try_liquidate(&liquidator, &borrower, &asset_dbt, &asset_col, &300i128);
-    assert!(matches!(res, Err(Ok(LendingError::LiquidationGracePeriodActive))));
+    assert!(matches!(
+        res,
+        Err(Ok(LendingError::LiquidationGracePeriodActive))
+    ));
 
     // Advance time by 1800s (halfway through grace window)
     env.ledger().with_mut(|info| {
@@ -138,7 +139,10 @@ fn grace_blocks_early_liquidation() {
     set_price(&env, &id, &asset_dbt, PRICE_DIVISOR);
 
     let res = client.try_liquidate(&liquidator, &borrower, &asset_dbt, &asset_col, &300i128);
-    assert!(matches!(res, Err(Ok(LendingError::LiquidationGracePeriodActive))));
+    assert!(matches!(
+        res,
+        Err(Ok(LendingError::LiquidationGracePeriodActive))
+    ));
 }
 
 #[test]
@@ -155,7 +159,10 @@ fn grace_expires_allows_liquidation() {
 
     seed_position(&env, &id, &borrower, 500, 1000);
     client.mark_unhealthy(&borrower);
-    assert_eq!(client.get_first_unhealthy_timestamp(&borrower), Some(base_ts));
+    assert_eq!(
+        client.get_first_unhealthy_timestamp(&borrower),
+        Some(base_ts)
+    );
 
     // Advance time past grace period: base_ts + 3600
     env.ledger().with_mut(|info| {
@@ -165,7 +172,10 @@ fn grace_expires_allows_liquidation() {
     set_price(&env, &id, &asset_dbt, PRICE_DIVISOR);
 
     let res = client.try_liquidate(&liquidator, &borrower, &asset_dbt, &asset_col, &300i128);
-    assert!(res.is_ok(), "Liquidation must succeed once grace period expires");
+    assert!(
+        res.is_ok(),
+        "Liquidation must succeed once grace period expires"
+    );
 }
 
 #[test]
@@ -179,7 +189,10 @@ fn zero_grace_unchanged() {
 
     // With grace = 0, liquidation succeeds immediately without delay
     let res = client.try_liquidate(&liquidator, &borrower, &asset_dbt, &asset_col, &300i128);
-    assert!(res.is_ok(), "Zero grace period must allow immediate liquidation");
+    assert!(
+        res.is_ok(),
+        "Zero grace period must allow immediate liquidation"
+    );
 }
 
 #[test]
@@ -197,7 +210,10 @@ fn recovery_clears_timestamp() {
     // Unhealthy: collateral 500, debt 1000
     seed_position(&env, &id, &borrower, 500, 1000);
     client.mark_unhealthy(&borrower);
-    assert_eq!(client.get_first_unhealthy_timestamp(&borrower), Some(base_ts));
+    assert_eq!(
+        client.get_first_unhealthy_timestamp(&borrower),
+        Some(base_ts)
+    );
 
     // Dust deposit of 10 collateral does not bring HF >= 10_000 (collateral 510, debt 1000, 80% threshold => HF = 4080 < 10000)
     client.deposit(&borrower, &10i128);
@@ -275,5 +291,8 @@ fn timestamp_ttl_extended() {
     });
     client.mark_unhealthy(&borrower);
     let ts_after = client.get_first_unhealthy_timestamp(&borrower).unwrap();
-    assert_eq!(ts_before, ts_after, "Timestamp should not be overwritten when already unhealthy");
+    assert_eq!(
+        ts_before, ts_after,
+        "Timestamp should not be overwritten when already unhealthy"
+    );
 }

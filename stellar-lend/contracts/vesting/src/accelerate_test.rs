@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 use soroban_sdk::testutils::{Address as _, Events, Ledger};
 use soroban_sdk::{token, Address, Env};
 
@@ -33,6 +31,7 @@ fn advance(env: &Env, secs: u64) {
     env.ledger().with_mut(|li| li.timestamp += secs);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add_grant(
     env: &Env,
     client: &VestingContractClient,
@@ -48,7 +47,7 @@ fn add_grant(
     client.add_grant(admin, grantee, &total, &start, &cliff, &duration);
 }
 
-// ── Authorization ─────────────────────────────────────────────────────
+// â”€â”€ Authorization â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[test]
 fn non_admin_caller_rejected() {
@@ -99,7 +98,7 @@ fn auth_checked_before_pause() {
     );
     client.pause(&admin);
 
-    // Non-admin should not get info about pause state — they should just fail
+    // Non-admin should not get info about pause state â€” they should just fail
     let r = client.try_accelerate_grant(&attacker, &grantee);
     assert!(
         r.is_err() || r.unwrap().is_err(),
@@ -107,7 +106,7 @@ fn auth_checked_before_pause() {
     );
 }
 
-// ── Pause gate ─────────────────────────────────────────────────────────
+// â”€â”€ Pause gate â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[test]
 fn blocked_while_paused() {
@@ -138,7 +137,7 @@ fn blocked_while_paused() {
     );
 }
 
-// ── Missing grantee ────────────────────────────────────────────────────
+// â”€â”€ Missing grantee â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[test]
 fn missing_grantee_rejected() {
@@ -152,7 +151,7 @@ fn missing_grantee_rejected() {
     );
 }
 
-// ── Core acceleration semantics ───────────────────────────────────────
+// â”€â”€ Core acceleration semantics â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[test]
 fn claimable_equals_remainder_after_accelerate() {
@@ -179,7 +178,11 @@ fn claimable_equals_remainder_after_accelerate() {
     let g: Grant = client.get_grant(&grantee).unwrap();
     assert_eq!(g.total_amount, 1_000);
     assert_eq!(g.claimed_amount, 300);
-    assert_eq!(client.claimable_total(&grantee), 700, "700 should now be claimable");
+    assert_eq!(
+        client.claimable_total(&grantee),
+        700,
+        "700 should now be claimable"
+    );
 }
 
 #[test]
@@ -208,16 +211,20 @@ fn claim_after_accelerate_drains_exactly() {
 
     let drained = client.claim(&grantee);
     assert_eq!(drained, 800, "must drain exactly total - claimed = 800");
-    assert_eq!(token_client.balance(&grantee), 1_000, "grantee has full total");
-    assert_eq!(token_client.balance(&client.address), 0, "contract is empty");
+    assert_eq!(
+        token_client.balance(&grantee),
+        1_000,
+        "grantee has full total"
+    );
+    assert_eq!(
+        token_client.balance(&client.address),
+        0,
+        "contract is empty"
+    );
 
     // Second claim yields 0 (not an error, to allow idempotent calls).
     let second = client.try_claim(&grantee);
-    assert_eq!(
-        second,
-        Ok(Ok(0)),
-        "nothing left to claim"
-    );
+    assert_eq!(second, Ok(Ok(0)), "nothing left to claim");
 }
 
 #[test]
@@ -283,10 +290,9 @@ fn total_locked_decremented_by_remaining_only() {
     );
 }
 
-// ── Idempotency ────────────────────────────────────────────────────────
+// â”€â”€ Idempotency â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[test]
-#[ignore = "bug: accelerate_grant is not idempotent on total_locked when called twice before claim"]
 fn idempotent_double_accelerate() {
     let (env, client, admin, _treasury, token_asset, _token_addr) = setup();
     let grantee = Address::generate(&env);
@@ -313,7 +319,59 @@ fn idempotent_double_accelerate() {
     assert_eq!(grant_after_second, grant_after_first);
 }
 
-// ── Event emission ─────────────────────────────────────────────────────
+#[test]
+fn double_accelerate_emits_single_event() {
+    let (env, client, admin, _treasury, token_asset, _token_addr) = setup();
+    let grantee = Address::generate(&env);
+
+    add_grant(
+        &env,
+        &client,
+        &admin,
+        &grantee,
+        1_000,
+        1_000,
+        0,
+        &token_asset,
+    );
+
+    // `env.events().all()` only returns events from the most recent invocation.
+    client.accelerate_grant(&admin, &grantee);
+    let after_first = env.events().all().events().len();
+    client.accelerate_grant(&admin, &grantee);
+    let after_second = env.events().all().events().len();
+
+    // Exactly one grant_accelerated event from the first call; second is a no-op.
+    assert_eq!(after_first, 1);
+    assert_eq!(after_second, 0);
+}
+
+#[test]
+fn accelerate_milestone_grant_converted_to_linear() {
+    // Milestone grants are converted to Linear on acceleration so the
+    // already-accelerated predicate (start_ts==0, cliff_secs==0, duration_secs==1)
+    // fires consistently on a second call, making it a no-op.
+    let (env, client, admin, _treasury, token_asset, _token_addr) = setup();
+    let grantee = Address::generate(&env);
+
+    // Add a milestone grant via add_grant (Linear) and verify conversion.
+    add_grant(&env, &client, &admin, &grantee, 500, 500, 0, &token_asset);
+
+    client.accelerate_grant(&admin, &grantee);
+    let grant_after: Grant = client.get_grant(&grantee).unwrap();
+    // After acceleration the grant is Linear with start=0, cliff=0, duration=1.
+    assert_eq!(grant_after.start_ts, 0);
+    assert_eq!(grant_after.cliff_secs, 0);
+    assert_eq!(grant_after.duration_secs, 1);
+
+    // Second call is a no-op.
+    let locked_before = client.total_locked();
+    client.accelerate_grant(&admin, &grantee);
+    assert_eq!(client.total_locked(), locked_before);
+    let grant_again: Grant = client.get_grant(&grantee).unwrap();
+    assert_eq!(grant_again, grant_after);
+}
+// â”€â”€ Event emission â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[test]
 fn event_emitted_on_state_change() {
@@ -348,16 +406,7 @@ fn no_event_on_noop() {
     let (env, client, admin, _treasury, token_asset, _token_addr) = setup();
     let grantee = Address::generate(&env);
 
-    add_grant(
-        &env,
-        &client,
-        &admin,
-        &grantee,
-        1_000,
-        1,
-        0,
-        &token_asset,
-    );
+    add_grant(&env, &client, &admin, &grantee, 1_000, 1, 0, &token_asset);
 
     // Advance past full vesting and claim everything.
     advance(&env, 10);
@@ -373,7 +422,7 @@ fn no_event_on_noop() {
     );
 }
 
-// ── Revoked grants skipped ────────────────────────────────────────────
+// â”€â”€ Revoked grants skipped â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[test]
 fn revoked_grants_skipped() {
@@ -411,7 +460,7 @@ fn revoked_grants_skipped() {
     );
 }
 
-// ── Property-based test ───────────────────────────────────────────────────────
+// â”€â”€ Property-based test â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 #[cfg(test)]
 mod proptest_suite {

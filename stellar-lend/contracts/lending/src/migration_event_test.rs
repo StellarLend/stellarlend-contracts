@@ -14,7 +14,12 @@ mod migration_event_tests {
     use crate::events::{
         emit_migration, MigrationEvent, EVENT_SCHEMA_VERSION, MIGRATION_MEMO_MAX_LEN,
     };
-    use soroban_sdk::{contract, contractimpl, testutils::Events as _, Address, Env, String};
+    use soroban_sdk::{
+        contract, contractimpl,
+        testutils::Events as _,
+        xdr::ContractEventBody,
+        Address, Env, Map, String, Symbol, TryFromVal, Val,
+    };
 
     // ── Minimal contract so env.events() has an active contract context ───────
     #[contract]
@@ -53,22 +58,30 @@ mod migration_event_tests {
     }
 
     #[test]
-    fn emit_migration_event_carries_schema_version_one() {
+    fn emit_migration_event_carries_current_schema_version() {
         let (env, id) = setup();
         env.as_contract(&id, || {
-            let event = MigrationEvent {
-                schema_version: EVENT_SCHEMA_VERSION,
-                old_schema_version: 1,
-                new_schema_version: 2,
-                ledger: env.ledger().sequence(),
-                timestamp: env.ledger().timestamp(),
-                memo: String::from_str(&env, "test migration"),
-            };
-            assert_eq!(
-                event.schema_version, 1,
-                "MigrationEvent must carry EVENT_SCHEMA_VERSION=1"
-            );
+            emit_migration(&env, 1, 2, String::from_str(&env, "test migration"));
         });
+
+        let all = env.events().all();
+        let events = all.events();
+        assert_eq!(events.len(), 1, "expected exactly one migration event");
+
+        let event = events.first().unwrap();
+        let ContractEventBody::V0(ref v0) = event.body;
+        let payload = Map::<Symbol, Val>::try_from_val(&env, &v0.data)
+            .expect("MigrationEvent payload must decode as a Soroban map");
+        let schema_version = u32::try_from_val(
+            &env,
+            &payload
+                .get(Symbol::new(&env, "schema_version"))
+                .expect("MigrationEvent must contain schema_version"),
+        )
+        .expect("MigrationEvent schema_version must be u32");
+
+        assert_eq!(schema_version, EVENT_SCHEMA_VERSION);
+        assert_eq!(schema_version, 2);
     }
 
     #[test]

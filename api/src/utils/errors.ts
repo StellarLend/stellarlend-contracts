@@ -28,6 +28,13 @@ export class UnauthorizedError extends ApiError {
   }
 }
 
+export class ForbiddenError extends ApiError {
+  constructor(message = 'Forbidden') {
+    super(403, message);
+    Object.setPrototypeOf(this, ForbiddenError.prototype);
+  }
+}
+
 export class NotFoundError extends ApiError {
   constructor(message = 'Resource not found') {
     super(404, message);
@@ -46,5 +53,12 @@ export class InternalServerError extends ApiError {
   constructor(message = 'Internal server error') {
     super(500, message);
     Object.setPrototypeOf(this, InternalServerError.prototype);
+  }
+}
+
+export class ServiceUnavailableError extends ApiError {
+  constructor(message = 'Service temporarily unavailable') {
+    super(503, message);
+    Object.setPrototypeOf(this, ServiceUnavailableError.prototype);
   }
 }

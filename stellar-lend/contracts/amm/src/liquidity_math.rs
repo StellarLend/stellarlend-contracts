@@ -204,7 +204,39 @@ pub fn calculate_burn_amounts(
 }
 
 #[cfg(test)]
-mod zero_reserve_test;
+mod zero_reserve_test {
+    use super::*;
+
+    #[test]
+    fn test_subsequent_deposit_with_zero_reserve_is_rejected() {
+        let result = calculate_mint_shares(10_000, 2_000, 2_000, 0, 10_000);
+        assert_eq!(result, Err(LiquidityMathError::ZeroReserve));
+
+        let result = calculate_mint_shares(10_000, 2_000, 2_000, 10_000, 0);
+        assert_eq!(result, Err(LiquidityMathError::ZeroReserve));
+
+        let result = calculate_mint_shares(10_000, 2_000, 2_000, 0, 0);
+        assert_eq!(result, Err(LiquidityMathError::ZeroReserve));
+    }
+
+    #[test]
+    fn test_healthy_subsequent_deposit_still_mints_shares() {
+        let result = calculate_mint_shares(10_000, 2_000, 2_000, 10_000, 10_000);
+        assert_eq!(result, Ok((2_000, 0)));
+    }
+
+    #[test]
+    fn test_first_deposit_behavior_is_unchanged() {
+        let result = calculate_mint_shares(0, 10_000, 10_000, 0, 0);
+        assert_eq!(result, Ok((9_000, MINIMUM_LIQUIDITY)));
+    }
+
+    #[test]
+    fn test_first_deposit_still_rejects_insufficient_liquidity() {
+        let result = calculate_mint_shares(0, 100, 10, 0, 0);
+        assert_eq!(result, Err(LiquidityMathError::InsufficientLiquidityMinted));
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -288,19 +320,28 @@ mod tests {
 
     #[test]
     fn test_quote_on_ratio() {
-        assert_eq!(quote_optimal_amounts(100, 200, 1_000, 2_000), Ok((100, 200)));
+        assert_eq!(
+            quote_optimal_amounts(100, 200, 1_000, 2_000),
+            Ok((100, 200))
+        );
     }
 
     #[test]
     fn test_quote_excess_b() {
         // b_optimal = 100 * 2 = 200 <= 500 → (100, 200)
-        assert_eq!(quote_optimal_amounts(100, 500, 1_000, 2_000), Ok((100, 200)));
+        assert_eq!(
+            quote_optimal_amounts(100, 500, 1_000, 2_000),
+            Ok((100, 200))
+        );
     }
 
     #[test]
     fn test_quote_excess_a() {
         // b_optimal = 300 * 2 = 600 > 200 → a_optimal = 200 * 1000 / 2000 = 100
-        assert_eq!(quote_optimal_amounts(300, 200, 1_000, 2_000), Ok((100, 200)));
+        assert_eq!(
+            quote_optimal_amounts(300, 200, 1_000, 2_000),
+            Ok((100, 200))
+        );
     }
 
     #[test]

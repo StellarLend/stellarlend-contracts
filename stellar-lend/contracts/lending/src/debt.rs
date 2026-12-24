@@ -13,7 +13,7 @@ pub const DEFAULT_APR_BPS: i128 = 500;
 /// monotonically as interest accrues.  A position's current debt is:
 ///
 /// ```text
-/// current_debt = principal × current_index / borrow_index_snapshot
+/// current_debt = principal Ã— current_index / borrow_index_snapshot
 /// ```
 pub const INDEX_SCALE: i128 = 10_000_000;
 
@@ -30,7 +30,7 @@ pub struct InterestSplit {
     pub reserve_cut: i128,
 }
 
-// ─── Core position type ───────────────────────────────────────────────────────
+// â”€â”€â”€ Core position type â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 /// Seconds in a 365-day year, shared with rounding_strategy.
 const SECONDS_PER_YEAR: u64 = 365 * 24 * 60 * 60; // 31_536_000
@@ -39,30 +39,30 @@ const SECONDS_PER_YEAR: u64 = 365 * 24 * 60 * 60; // 31_536_000
 // DebtPosition
 // ---------------------------------------------------------------------------
 
-/// Per-borrower debt record.
-///
-/// Layout change (global-borrow-index feature):
-/// - `last_update` is **removed**; the global `LastIndexUpdate` timestamp
-///   drives time tracking.
-/// - `borrow_index_snapshot` is added; it holds the value of the index at the
-///   time the position was last touched. Single-asset positions snapshot the
-///   global `DataKey::BorrowIndex`; cross-asset positions snapshot the
-///   per-asset `DataKey::BorrowIndexAsset(asset)` instead.
-///
-/// Migration: pre-existing positions without a snapshot are treated as
-/// having `borrow_index_snapshot == 0`, which `migrate_positions` fixes
-/// by writing the current index into every such record before normal
-/// operations resume.
+// Per-borrower debt record.
+//
+// Layout change (global-borrow-index feature):
+// - `last_update` is **removed**; the global `LastIndexUpdate` timestamp
+//   drives time tracking.
+// - `borrow_index_snapshot` is added; it holds the value of the index at the
+//   time the position was last touched. Single-asset positions snapshot the
+//   global `DataKey::BorrowIndex`; cross-asset positions snapshot the
+//   per-asset `DataKey::BorrowIndexAsset(asset)` instead.
+//
+// Migration: pre-existing positions without a snapshot are treated as
+// having `borrow_index_snapshot == 0`, which `migrate_positions` fixes
+// by writing the current index into every such record before normal
+// operations resume.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DebtPosition {
-    /// Recorded principal at last touch (does not include un-accrued interest).
+    // Recorded principal at last touch (does not include un-accrued interest).
     pub principal: i128,
-    /// Snapshot of the global borrow index at the time this position was last
-    /// modified.  Zero signals "pre-migration; treat as current index".
+    // Snapshot of the global borrow index at the time this position was last
+    // modified.  Zero signals "pre-migration; treat as current index".
     pub borrow_index_snapshot: i128,
-    /// Wall-clock timestamp of the last explicit settlement, kept for
-    /// backward-compatible reads.  Updated on every position write.
+    // Wall-clock timestamp of the last explicit settlement, kept for
+    // backward-compatible reads.  Updated on every position write.
     pub last_update: u64,
 }
 
@@ -200,8 +200,8 @@ pub fn save_last_index_update(env: &Env, ts: u64) {
 ///
 /// When the asset has never accrued, the global [`DataKey::BorrowIndex`] is
 /// returned as the seed. Bootstrapping from the global index (rather than
-/// `INDEX_SCALE`) keeps any pre-existing cross-asset snapshot — which was
-/// recorded against the global index — on a continuous accrual timeline, so the
+/// `INDEX_SCALE`) keeps any pre-existing cross-asset snapshot â€” which was
+/// recorded against the global index â€” on a continuous accrual timeline, so the
 /// first settlement after the upgrade charges only the interest that was not
 /// already baked into the global index.
 pub fn load_borrow_index_asset(env: &Env, asset: &Address) -> i128 {
@@ -319,7 +319,8 @@ pub fn accrue_index(current_index: i128, elapsed: u64, rate_bps: i128) -> i128 {
         let step2 = step1.checked_mul(elapsed as i128)?;
         let denominator = secs_per_year.checked_mul(bps_denom)?;
         step2.checked_div(denominator)
-    })().unwrap_or(0);
+    })()
+    .unwrap_or(0);
 
     let new_index = current_index.checked_add(delta).unwrap_or(current_index);
 
@@ -352,6 +353,14 @@ pub fn touch_borrow_index(env: &Env, now: u64, rate_bps: i128) -> i128 {
     new_index
 }
 
+/// Read-only projection of [	ouch_borrow_index] with zero storage writes.
+pub fn project_borrow_index(env: &Env, now: u64, rate_bps: i128) -> i128 {
+    let current_index = load_borrow_index(env);
+    let last_update = load_last_index_update(env);
+    let elapsed = now.saturating_sub(last_update);
+    accrue_index(current_index, elapsed, rate_bps)
+}
+
 // ---------------------------------------------------------------------------
 // Per-position accrual (O(1) via index ratio)
 // ---------------------------------------------------------------------------
@@ -359,7 +368,7 @@ pub fn touch_borrow_index(env: &Env, now: u64, rate_bps: i128) -> i128 {
 /// Compute the current debt for a position using the index ratio:
 ///
 /// ```text
-/// current_debt = position.principal × current_index / snapshot_index
+/// current_debt = position.principal Ã— current_index / snapshot_index
 /// ```
 ///
 /// Special cases:
@@ -458,7 +467,7 @@ pub fn cached_borrow_rate(env: &Env) -> i128 {
     computation.rate_bps
 }
 
-// ─── Time helpers ─────────────────────────────────────────────────────────────
+// â”€â”€â”€ Time helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 /// Compute elapsed seconds between two timestamps (saturating).
 pub fn elapsed_seconds(now: u64, last_update: u64) -> u64 {
@@ -496,14 +505,14 @@ pub fn accrue_interest(principal: i128, elapsed: u64, rate_bps: i128) -> Result<
 /// ```
 ///
 /// The depositor share is the complement, so `depositor_yield + reserve_cut ==
-/// total_interest` exactly — no precision is lost to either side.
+/// total_interest` exactly â€” no precision is lost to either side.
 ///
 /// # Arguments
 ///
-/// * `principal`           – Current settled principal (≥ 0).
-/// * `elapsed`             – Seconds since last accrual.
-/// * `rate_bps`            – Annual borrow rate in basis points (e.g. 500 = 5 %).
-/// * `reserve_factor_bps`  – Fraction of interest kept by the protocol, in
+/// * `principal`           â€“ Current settled principal (â‰¥ 0).
+/// * `elapsed`             â€“ Seconds since last accrual.
+/// * `rate_bps`            â€“ Annual borrow rate in basis points (e.g. 500 = 5 %).
+/// * `reserve_factor_bps`  â€“ Fraction of interest kept by the protocol, in
 ///   basis points (0 = none, 10 000 = 100 %).
 ///
 /// # Errors
@@ -811,6 +820,24 @@ pub(crate) fn try_compute_borrow_rate_from_snapshot(
     })
 }
 
+/// Read-only counterpart of [`cached_borrow_rate`]: the rate accrual would use
+/// now, with no smoothing-state or utilization-history writes.
+///
+/// Uses the same fallback as [`compute_borrow_rate_from_snapshot`].
+pub(crate) fn view_borrow_rate(env: &Env, snapshot: &RateSnapshot, utilization_bps: i128) -> i128 {
+    let Some(params) = &snapshot.params else {
+        return DEFAULT_APR_BPS;
+    };
+    match rate_model::compute_borrow_rate(utilization_bps, params) {
+        Ok(target) => rate_model::project_rate(env, target, params).0,
+        Err(_) => env
+            .storage()
+            .instance()
+            .get(&rate_model::RateModelKey::LastRate)
+            .unwrap_or(DEFAULT_APR_BPS),
+    }
+}
+
 /// Settle accrued interest and return both the updated `DebtPosition` **and**
 /// the `InterestSplit` that describes how the gross interest is divided between
 /// depositor yield and protocol reserve.
@@ -849,19 +876,19 @@ pub fn settle_accrual_split(
 /// ```text
 /// supply_rate_bps = borrow_rate_bps
 ///                   * utilization_bps / 10_000
-///                   * (10_000 − reserve_factor_bps) / 10_000
+///                   * (10_000 âˆ’ reserve_factor_bps) / 10_000
 /// ```
 ///
 /// When `reserve_factor_bps == 0` the formula reduces to
 /// `borrow_rate * utilization / 10_000`, which is the full utilization-weighted
-/// borrow rate — identical to the previous (no-reserve) behaviour.
+/// borrow rate â€” identical to the previous (no-reserve) behaviour.
 ///
 /// # Arguments
 ///
-/// * `borrow_rate_bps`    – Current borrow APR in basis points.
-/// * `utilization_bps`    – Current utilization in basis points
+/// * `borrow_rate_bps`    â€“ Current borrow APR in basis points.
+/// * `utilization_bps`    â€“ Current utilization in basis points
 ///   (total_borrows * 10_000 / total_deposits).
-/// * `reserve_factor_bps` – Fraction of interest retained by the protocol, in
+/// * `reserve_factor_bps` â€“ Fraction of interest retained by the protocol, in
 ///   basis points (0 = none, 10 000 = 100 %).
 ///
 /// # Returns
@@ -894,7 +921,7 @@ pub fn effective_supply_rate(
         .checked_div(scale)
         .ok_or(DebtError::Overflow)?;
 
-    // Step 2: apply (1 − reserve_factor)
+    // Step 2: apply (1 âˆ’ reserve_factor)
     let one_minus_reserve = scale
         .checked_sub(reserve_factor_bps as i128)
         .ok_or(DebtError::Overflow)?;
@@ -908,10 +935,10 @@ pub fn effective_supply_rate(
     Ok(supply_rate.max(0))
 }
 
-// ─── Accrual-split event log ──────────────────────────────────────────────────
+// â”€â”€â”€ Accrual-split event log â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-/// One entry in the persistent accrual-split history.
-#[contracttype]
+// One entry in the persistent accrual-split history.
+#[contracttype(export = false)]
 #[derive(Clone, Debug, PartialEq)]
 pub struct AccrualSplitEntry {
     pub borrower: Address,
@@ -982,3 +1009,4 @@ pub fn get_accrual_split_log(env: &Env) -> Vec<AccrualSplitEntry> {
         .get(&Symbol::new(env, KEY_ACCRUAL_LOG))
         .unwrap_or_else(|| Vec::new(env))
 }
+

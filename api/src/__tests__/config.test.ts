@@ -59,13 +59,15 @@ function withEnv(overrides: Record<string, string | undefined>, fn: () => void):
 /** Build a valid config-shaped object for use with validateConfig. */
 function makeValidConfig(overrides: Record<string, unknown> = {}): typeof config {
   const base: typeof config = {
-    server: { port: 3000, env: 'test' },
+    server: { port: 3000, env: 'test', bodyLimit: '100kb', trustProxy: false },
     stellar: {
       network: 'testnet',
       horizonUrl: 'https://horizon-testnet.stellar.org',
       sorobanRpcUrl: 'https://soroban-testnet.stellar.org',
       networkPassphrase: 'Test SDF Network ; September 2015',
       contractId: '',
+      transactionTimeoutMs: 30000,
+      transactionPollIntervalMs: 1000,
     },
     auth: {
       jwtSecret: 'super-secret-jwt-value-for-tests',
@@ -74,6 +76,7 @@ function makeValidConfig(overrides: Record<string, unknown> = {}): typeof config
     },
     rateLimit: { windowMs: 900000, maxRequests: 100 },
     logging: { level: 'info' },
+    cors: { origins: [] },
     request: {
       timeout: 30000,
       maxRetries: 3,
@@ -276,6 +279,39 @@ describe('stringEnv', () => {
   });
 });
 
+describe('CORS configuration', () => {
+  function loadOrigins(overrides: Record<string, string | undefined>): string[] {
+    let origins: string[] = [];
+    withEnv(overrides, () => {
+      jest.isolateModules(() => {
+        // eslint-disable-next-line @typescript-eslint/no-var-requires
+        origins = require('../config/index').config.cors.origins;
+      });
+    });
+    return origins;
+  }
+
+  it('defaults to a wildcard in development', () => {
+    expect(loadOrigins({ NODE_ENV: 'development', CORS_ALLOWED_ORIGINS: undefined })).toEqual(['*']);
+  });
+
+  it('defaults to an empty allow-list in production', () => {
+    expect(loadOrigins({
+      NODE_ENV: 'production',
+      CORS_ALLOWED_ORIGINS: undefined,
+      JWT_SECRET: 'production-test-secret',
+      CONTRACT_ID: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4',
+    })).toEqual([]);
+  });
+
+  it('trims configured origins and ignores empty entries', () => {
+    expect(loadOrigins({
+      NODE_ENV: 'test',
+      CORS_ALLOWED_ORIGINS: ' https://app.example , , https://admin.example  ',
+    })).toEqual(['https://app.example', 'https://admin.example']);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // validateConfig — server section
 // ---------------------------------------------------------------------------
@@ -435,6 +471,32 @@ describe('validateConfig — stellar', () => {
           },
         })
       )
+    ).not.toThrow();
+  });
+
+  it('rejects a non-empty CONTRACT_ID that is not a valid contract StrKey', () => {
+    expect(() =>
+      validateConfig(
+        makeValidConfig({
+          stellar: { contractId: 'contract-for-cors-test' },
+        })
+      )
+    ).toThrow('CONTRACT_ID must be a valid Stellar contract ID');
+  });
+
+  it('accepts a valid contract StrKey as CONTRACT_ID', () => {
+    expect(() =>
+      validateConfig(
+        makeValidConfig({
+          stellar: { contractId: 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4' },
+        })
+      )
+    ).not.toThrow();
+  });
+
+  it('allows an empty CONTRACT_ID outside production', () => {
+    expect(() =>
+      validateConfig(makeValidConfig({ stellar: { contractId: '' } }))
     ).not.toThrow();
   });
 });
@@ -815,9 +877,10 @@ describe('auditSecurityDefaults — production mode', () => {
 // ---------------------------------------------------------------------------
 
 describe('config — exported object shape', () => {
-  it('exposes a server section with port and env', () => {
+  it('exposes a server section with port, env and bodyLimit', () => {
     expect(config.server).toHaveProperty('port');
     expect(config.server).toHaveProperty('env');
+    expect(config.server).toHaveProperty('bodyLimit');
   });
 
   it('exposes a stellar section with all required fields', () => {
@@ -873,6 +936,10 @@ describe('config — exported object shape', () => {
   it('default port is 3000 when PORT is not set in test environment', () => {
     // The module was loaded with test env, PORT not set → default applies.
     expect(config.server.port).toBe(3000);
+  });
+
+  it('default JSON body limit is 100kb when BODY_LIMIT is not set', () => {
+    expect(config.server.bodyLimit).toBe('100kb');
   });
 
   it('default stellar network is testnet', () => {
@@ -1016,6 +1083,73 @@ describe('config — dynamic loading via jest.isolateModules', () => {
       expect(thrownError).toBeDefined();
       expect(thrownError!.message).toMatch('RETRY_MAX_DELAY_MS');
     });
+  });
+
+  it('throws at load time when CONTRACT_ID is not a valid contract StrKey', () => {
+    withEnv({ CONTRACT_ID: 'not-a-contract', LENDING_CONTRACT_ID: undefined, NODE_ENV: 'test' }, () => {
+      let thrownError: Error | undefined;
+      jest.isolateModules(() => {
+        try {
+          require('../config/index');
+        } catch (e) {
+          thrownError = e as Error;
+        }
+      });
+      expect(thrownError).toBeDefined();
+      expect(thrownError!.message).toMatch('CONTRACT_ID must be a valid Stellar contract ID');
+    });
+  });
+
+  it('maps LENDING_CONTRACT_ID into config with a deprecation warning when CONTRACT_ID is empty', () => {
+    const legacyId = 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4';
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      withEnv({ CONTRACT_ID: undefined, LENDING_CONTRACT_ID: legacyId, NODE_ENV: 'test' }, () => {
+        let freshConfig: typeof config | undefined;
+        jest.isolateModules(() => {
+          freshConfig = require('../config/index').config;
+        });
+        expect(freshConfig!.stellar.contractId).toBe(legacyId);
+      });
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('LENDING_CONTRACT_ID is deprecated'));
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('prefers CONTRACT_ID over LENDING_CONTRACT_ID and still warns when both are set', () => {
+    const contractId = 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4';
+    const legacyId = 'CADQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQP5KR';
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      withEnv({ CONTRACT_ID: contractId, LENDING_CONTRACT_ID: legacyId, NODE_ENV: 'test' }, () => {
+        let freshConfig: typeof config | undefined;
+        jest.isolateModules(() => {
+          freshConfig = require('../config/index').config;
+        });
+        expect(freshConfig!.stellar.contractId).toBe(contractId);
+      });
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('LENDING_CONTRACT_ID is deprecated'));
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('does not warn when only CONTRACT_ID is set', () => {
+    const contractId = 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4';
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      withEnv({ CONTRACT_ID: contractId, LENDING_CONTRACT_ID: undefined, NODE_ENV: 'test' }, () => {
+        let freshConfig: typeof config | undefined;
+        jest.isolateModules(() => {
+          freshConfig = require('../config/index').config;
+        });
+        expect(freshConfig!.stellar.contractId).toBe(contractId);
+      });
+      expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('LENDING_CONTRACT_ID'));
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
 

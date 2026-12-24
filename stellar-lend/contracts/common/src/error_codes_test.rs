@@ -50,6 +50,8 @@ pub const ALL_LENDING_ERRORS: &[(LendingError, u32)] = &[
     (LendingError::FlashLoanUtilizationExceeded, 2015),
     (LendingError::InsufficientLiquidity, 2014),
     (LendingError::LiquidationGracePeriodActive, 2020),
+    (LendingError::OperationDisabledDuringShutdown, 2021),
+    (LendingError::ActionBlockedInRecovery, 2022),
     // 3xxx: Oracle and price feed errors
     (LendingError::AssetNotConfigured, 3001),
     (LendingError::PriceFeedNotFound, 3002),
@@ -100,8 +102,8 @@ fn exhaustive_error_code_stability() {
     // Verify that the table length matches the enum variant count
     assert_eq!(
         ALL_LENDING_ERRORS.len(),
-        69,
-        "ALL_LENDING_ERRORS table must include all 69 LendingError variants"
+        71,
+        "ALL_LENDING_ERRORS table must include all 71 LendingError variants"
     );
 
     // Check each variant's discriminant matches its expected code
@@ -115,6 +117,7 @@ fn exhaustive_error_code_stability() {
     }
 
     // Verify uniqueness: no two variants share the same code
+    #[allow(clippy::needless_range_loop)]
     for i in 0..ALL_LENDING_ERRORS.len() {
         let (variant_i, code_i) = ALL_LENDING_ERRORS[i];
         for j in (i + 1)..ALL_LENDING_ERRORS.len() {
@@ -172,6 +175,8 @@ fn all_variants_covered() {
             LendingError::FlashLoanUtilizationExceeded => {}
             LendingError::InsufficientLiquidity => {}
             LendingError::LiquidationGracePeriodActive => {}
+            LendingError::OperationDisabledDuringShutdown => {}
+            LendingError::ActionBlockedInRecovery => {}
             // 3xxx
             LendingError::AssetNotConfigured => {}
             LendingError::PriceFeedNotFound => {}
@@ -232,7 +237,10 @@ fn verify_error_code_ranges() {
             6000..=6999 => "6xxx: Bad debt",
             7000..=7999 => "7xxx: Params",
             8000..=8999 => "8xxx: Config",
-            _ => panic!("Error code {} for {:?} is outside documented ranges", code, variant),
+            _ => panic!(
+                "Error code {} for {:?} is outside documented ranges",
+                code, variant
+            ),
         };
         // If we get here without panicking, the code is in a valid range
         let _ = range_name; // Silence unused variable warning

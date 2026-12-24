@@ -60,6 +60,7 @@
 | `get_rate_model_diagnostics` | `()` | `RateModelDiagnostics { rate_model_active: bool, utilization_bps: i128, target_rate_bps: i128, applied_rate_bps: i128, last_update_ledger: u32, elapsed_ledgers: u32 }` |
 | `get_health_factor` | `(user: Address)` | `i128` |
 | `get_protocol_metrics` | `()` | `ProtocolMetrics { total_borrow: i128, total_supply: i128, utilization_bps: i128, ledger: u32 }` |
+| `get_supply_rate` | `()` | `i128` (depositor supply rate in bps; `0` with no borrow; read-only) |
 | `get_rate_model_diagnostics` | `()` | `RateModelDiagnostics { utilization_bps: i128, target_rate_bps: i128, applied_rate_bps: i128, last_update_ledger: u32 }` |
 
 ### Upgrade Governance
@@ -185,6 +186,8 @@
 | `get_cross_health_factor` | `(user: Address)` | `i128` |
 | `get_collateral_asset_balance` | `(user: Address, asset: Address)` | `i128` |
 | `get_debt_asset_position` | `(user: Address, asset: Address)` | `DebtPosition` |
+| `get_user_collateral_assets` | `(user: Address)` | `Vec<Address>` - ordered collateral assets; empty for unknown users; zero-balance assets are removed |
+| `get_user_debt_assets` | `(user: Address)` | `Vec<Address>` - ordered debt assets; empty for unknown users; fully repaid assets are removed |
 
 ---
 
@@ -342,3 +345,20 @@ The following functions are **not** present in `src/lib.rs` and should not be ca
 - [ ] Ensure wallet connector handles `user.require_auth()` for all user-facing calls.
 - [ ] Confirm `EmergencyState::Normal` before presenting deposit / borrow UI to users.
 - [ ] Flash loan receivers must implement an `on_flash_loan(initiator, asset, amount, fee, params)` endpoint.
+
+---
+
+## 9. Removed & Test-Only Entrypoints (128 KiB WASM Budget)
+
+To keep the release `stellarlend_lending.wasm` within the 131,072-byte (128 KiB) Soroban network limit, the following duplicate or test/diagnostic-only entrypoints were removed from the release ABI (or gated behind `#[cfg(any(test, feature = "testutils"))]`):
+
+| Entrypoint | Status | Migration Note |
+|---|---|---|
+| `get_user_position` | Removed | Duplicate alias; call `get_position(user)` instead. |
+| `get_asset_debt_view` | `testutils` only | Unused view; use `get_debt_asset_position(user, asset)` instead. |
+| `config_set`, `config_get`, `config_backup`, `config_restore` | `testutils` only | Generic key-value config backup helpers; use typed parameter setters/getters instead. |
+| `get_utilization_history`, `get_rate_model_diagnostics`, `get_rate_smoothing_state` | `testutils` only | Off-chain indexers should compute diagnostics from `get_protocol_metrics()` and emitted rate events. |
+| `get_governance_audit_count`, `get_governance_audit_entries` | `testutils` only | Indexers should subscribe to `GovernanceAuditEvent` and admin setter events. |
+| `check_isolation_ceiling` | `testutils` only | Read `get_asset_isolation(asset)` and `get_isolation_debt(asset)` directly. |
+| `oracle_payload` | `testutils` only | Construct the `StellarLendOracle:v2` signing payload off-chain per oracle spec. |
+| `bump_ttl`, `bump_asset_ttl` | `testutils` only | TTLs are extended automatically on state-mutating calls; use Soroban `ExtendFootprintTtlOp` off-chain if needed. |

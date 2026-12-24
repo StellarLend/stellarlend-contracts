@@ -110,7 +110,7 @@ pub struct UpgradeStatus {
     pub status: UpgradeProposalStatus,
 }
 
-#[contractevent]
+#[contractevent(export = false)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpgradeProposedEvent {
     pub proposer: Address,
@@ -121,7 +121,7 @@ pub struct UpgradeProposedEvent {
     pub expires_at_ledger: u32,
 }
 
-#[contractevent]
+#[contractevent(export = false)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpgradeApprovedEvent {
     pub approver: Address,
@@ -129,7 +129,7 @@ pub struct UpgradeApprovedEvent {
     pub approval_count: u32,
 }
 
-#[contractevent]
+#[contractevent(export = false)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpgradeExecutedEvent {
     pub executor: Address,
@@ -139,21 +139,21 @@ pub struct UpgradeExecutedEvent {
     pub ledger: u32,
 }
 
-#[contractevent]
+#[contractevent(export = false)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpgradeApproverAddedEvent {
     pub admin: Address,
     pub approver: Address,
 }
 
-#[contractevent]
+#[contractevent(export = false)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpgradeApproverRemovedEvent {
     pub admin: Address,
     pub approver: Address,
 }
 
-#[contractevent]
+#[contractevent(export = false)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpgradeCancelledEvent {
     pub admin: Address,
@@ -346,7 +346,8 @@ pub fn upgrade_init(
         return Err(LendingError::InvalidUpgradeConfig);
     }
 
-    let admin = crate::LendingContract::get_admin(env.clone()).ok_or(LendingError::NotInitialized)?;
+    let admin =
+        crate::LendingContract::get_admin(env.clone()).ok_or(LendingError::NotInitialized)?;
     let mut approvers = Vec::new(env);
     approvers.push_back(admin.clone());
 

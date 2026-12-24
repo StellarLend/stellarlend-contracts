@@ -1,7 +1,10 @@
 # Rust/Cargo
 target/
 **/target/
+cobertura.xml
 Cargo.lock
+# The workspace lock is committed; keep dependency commands in sync with --locked.
+!stellar-lend/Cargo.lock
 **/*.rs.bk
 *.pdb
 
@@ -39,5 +42,19 @@ lerna-debug.log*
 .soroban/
 
 test_snapshots/
+!stellar-lend/contracts/bridge/test_snapshots/
 .opencode
 stellar-lend/contracts/lending/target_check/
+
+# Generated test coverage
+/oracle/coverage/
+/api/coverage/
+
+# TypeScript build output
+oracle/dist/
+api/dist/
+
+# Ignore lending/workspace clippy and test output dumps
+stellar-lend/**/clippy_*.txt
+stellar-lend/**/*_errors.txt
+stellar-lend/**/*_test_report.txt

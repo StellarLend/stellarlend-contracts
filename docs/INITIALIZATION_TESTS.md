@@ -27,13 +27,20 @@ returned.  It also tests post-init happy paths and view-function safety.
 | **deposit / withdraw** | 2 | Return `NotInitialized` before init |
 | **borrow / repay** | 4 | `borrow`, `repay`, `borrow_against_collateral`, `repay_against_collateral` all return `NotInitialized` before init |
 | **liquidate** | 1 | Returns `NotInitialized` before init |
-| **flash_loan / repay_flash_loan** | 2 | Panic with `"NotInitialized"` before init |
+| **flash_loan / repay_flash_loan** | 2 | Return `LendingError::NotInitialized` before init (verified through `try_*` clients) |
 | **admin setters** | 14 | All admin-only setters return / panic with `NotInitialized` before init |
 | **cross-asset entry points** | 5 | `set_asset_params`, `deposit/borrow/repay/withdraw_asset` return `NotInitialized` before init |
 | **view functions** | 9 | Read-only views return safe defaults (0 / `None`) without panicking |
 | **post-init happy path** | 1 | After `initialize`, the full deposit → borrow → repay → withdraw cycle succeeds |
+| **remaining entrypoint matrix** | 1 | Additional and newer mutating entrypoints, including upgrade, oracle, risk, reserve, and TTL APIs |
 
-Total: **41 tests** in the guard suite.
+Total: **48 tests** in the guard suite.
+
+The separate failure-path suite contains **4 tests** covering authorization,
+config mutation, pull-based receive, and upgrade governance failures. Boundary
+duplicates previously present in this suite were removed; arithmetic, rollback,
+retry, and liquidation boundaries are covered in
+`entrypoint_failure_boundary_test.rs`.
 
 ---
 
@@ -126,4 +133,4 @@ cargo test -p stellarlend-lending
 
 - Guard implementation: `stellar-lend/contracts/lending/src/lib.rs` — `require_initialized`
 - Guard test suite: `stellar-lend/contracts/lending/src/initialization_guard_test.rs`
-- Security notes: `stellar-lend/contracts/hello-world/INITIALIZATION_SECURITY_NOTES.md`
+- Security notes: `stellar-lend/contracts/lending/INITIALIZATION_SECURITY_NOTES.md`
