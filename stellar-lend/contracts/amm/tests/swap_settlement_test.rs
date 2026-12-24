@@ -123,7 +123,7 @@ fn slippage_bound_enforced() {
     let fee_bps = f.client.get_fee_bps();
     let quoted = f
         .client
-        .get_swap_quote(&amount_in, &fee_bps, &true)
+        .get_swap_quote(&amount_in, &true)
         .amount_out;
 
     let reserves = f.client.get_reserves();
@@ -194,7 +194,7 @@ fn quote_matches_execution() {
         (123, true),
         (50_000, false),
     ] {
-        let quote = f.client.get_swap_quote(&amount_in, &fee_bps, &a_for_b);
+        let quote = f.client.get_swap_quote(&amount_in, &a_for_b);
         let out = if a_for_b {
             f.client.swap_a_for_b(&f.trader, &amount_in, &0)
         } else {

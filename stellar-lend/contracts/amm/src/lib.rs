@@ -38,6 +38,7 @@
 
 pub mod events;
 pub mod liquidity_math;
+mod lp_token;
 pub mod math;
 
 pub use events::AMM_EVENT_SCHEMA_VERSION;
@@ -68,6 +69,8 @@ mod init_once_test;
 mod inverse_swap_doc_example_test;
 #[cfg(test)]
 mod liquidity_bounds_test;
+#[cfg(test)]
+mod lp_token_test;
 #[cfg(test)]
 mod mint_shares_proptest;
 #[cfg(test)]
@@ -299,6 +302,8 @@ const KEY_MIN_LIQUIDITY: (&str, &str) = ("pool", "min_liquidity");
 pub enum LpBalanceKey {
     User(Address),
     Locked,
+    /// SEP-41 allowance granted by the first address to the second.
+    Allowance(Address, Address),
 }
 
 /// Maximum fee the admin may configure (50 % = 5 000 bps).
@@ -576,8 +581,9 @@ impl AmmContract {
             ttl::set_persistent(&env, &KEY_RES_B, &b);
             ttl::set_persistent(&env, &KEY_LP_TOTAL_SUPPLY, &total_supply);
 
-            let lp_key = LpBalanceKey::User(admin);
+            let lp_key = LpBalanceKey::User(admin.clone());
             ttl::set_persistent(&env, &lp_key, &shares);
+            lp_token::emit_mint(&env, &admin, shares);
 
             let current_locked: i128 = env
                 .storage()
@@ -813,7 +819,7 @@ impl AmmContract {
     /// # Errors
     /// Returns [`AmmPoolError::FeeBpsOutOfRange`] when `fee_bps > MAX_FEE_BPS`.
     pub fn set_fee_bps(env: Env, admin: Address, fee_bps: i128) -> Result<(), AmmPoolError> {
-        Self::require_admin(&env, &admin)?;
+        Self::require_stored_admin(&env, &admin)?;
         if fee_bps < 0 || fee_bps > MAX_FEE_BPS {
             return Err(AmmPoolError::FeeBpsOutOfRange);
         }
@@ -854,7 +860,7 @@ impl AmmContract {
         admin: Address,
         min_swap_in: i128,
     ) -> Result<(), AmmPoolError> {
-        Self::require_admin(&env, &admin)?;
+        Self::require_stored_admin(&env, &admin)?;
         if min_swap_in < 0 {
             return Err(AmmPoolError::NonPositiveAmount);
         }
@@ -892,7 +898,7 @@ impl AmmContract {
         admin: Address,
         min_liquidity: i128,
     ) -> Result<(), AmmPoolError> {
-        Self::require_admin(&env, &admin)?;
+        Self::require_stored_admin(&env, &admin)?;
         if min_liquidity < 0 {
             return Err(AmmPoolError::NonPositiveAmount);
         }
@@ -1048,6 +1054,7 @@ impl AmmContract {
             .checked_add(shares)
             .ok_or(AmmPoolError::Overflow)?;
         ttl::set_persistent(&env, &lp_key, &new_user_balance);
+        lp_token::emit_mint(&env, &caller, shares);
 
         // Record locked liquidity to ensure sum(balances) + locked == total_supply holds.
         if locked > 0 {
@@ -1180,6 +1187,7 @@ impl AmmContract {
             .checked_sub(shares)
             .ok_or(AmmPoolError::Overflow)?;
         ttl::set_persistent(&env, &lp_key, &new_user_balance);
+        lp_token::emit_burn(&env, &caller, shares);
 
         // Transfer tokens from this contract back to the caller.
         let token_a: Address = env
@@ -1340,86 +1348,17 @@ impl AmmContract {
         }
         trader.require_auth();
         Self::assert_no_active_flash_swap(env)?;
-        if amount_in <= 0 {
-            return Err(AmmPoolError::NonPositiveAmount);
-        }
-        // Optional admin floor (default 0 = disabled).
-        let min_swap_in: i128 = env
-            .storage()
-            .persistent()
-            .get(&KEY_MIN_SWAP_IN)
-            .unwrap_or(DEFAULT_MIN_SWAP_IN);
-        if min_swap_in > 0 && amount_in < min_swap_in {
-            return Err(AmmPoolError::AmountBelowMinSwapIn);
-        }
-        let ra: i128 = env.storage().persistent().get(&KEY_RES_A).unwrap_or(0);
-        let rb: i128 = env.storage().persistent().get(&KEY_RES_B).unwrap_or(0);
-        if ra <= 0 || rb <= 0 {
-            return Err(AmmPoolError::EmptyPool);
-        }
+        let quote = Self::quote_swap(env, amount_in, a_for_b)?;
+        let amount_out = quote.amount_out;
+        let fee = quote.fee;
 
-        // Read the protocol-owned fee from storage (never caller-supplied).
-        let fee_bps: i128 = env
-            .storage()
-            .persistent()
-            .get(&KEY_FEE_BPS)
-            .unwrap_or(DEFAULT_FEE_BPS);
-
-        let (amount_out, fee) = compute_swap_out(ra, rb, amount_in, fee_bps, a_for_b)?;
-
-        // Dust-swap guard: reject zero-output swaps so input is never
-        // consumed without an economic exchange of the output asset.
-        if amount_out == 0 {
-            return Err(AmmPoolError::ZeroOutput);
-        }
         if amount_out < min_amount_out {
             return Err(AmmPoolError::SlippageExceeded);
         }
 
-        let (res_in, res_out) = if a_for_b { (ra, rb) } else { (rb, ra) };
-        let new_in = res_in
-            .checked_add(amount_in)
-            .ok_or(AmmPoolError::Overflow)?;
-        let new_out = res_out
-            .checked_sub(amount_out)
-            .ok_or(AmmPoolError::Overflow)?;
-        let (new_ra, new_rb) = if a_for_b {
-            (new_in, new_out)
-        } else {
-            (new_out, new_in)
-        };
-
-        // Minimum-liquidity floor guard: only the outgoing reserve decreases
-        // (MIN_LIQUIDITY.md §"Floor only protects the outgoing reserve on swaps").
-        let floor = Self::get_min_liquidity(env.clone());
-        if floor > 0 && new_out < floor {
-            return Err(AmmPoolError::BelowMinLiquidity);
-        }
-
-        assert_k_monotonic(ra, rb, new_ra, new_rb, true)?;
-
-        // ---- Price-impact guard ----
-        // Spot price (out per in) before = res_out / res_in, after =
-        // new_out / new_in.
-        // impact_bps = (1 - new_out * res_in / (res_out * new_in)) * 10_000
-        //            = (ratio_den - ratio_num) * 10_000 / ratio_den
-        let max_impact: u32 = env
-            .storage()
-            .persistent()
-            .get(&KEY_MAX_IMPACT_BPS)
-            .unwrap_or(IMPACT_GUARD_DISABLED);
-        if max_impact != IMPACT_GUARD_DISABLED {
-            let ratio_num = new_out.checked_mul(res_in).ok_or(AmmPoolError::Overflow)?;
-            let ratio_den = res_out.checked_mul(new_in).ok_or(AmmPoolError::Overflow)?;
-            let impact_bps = ratio_den
-                .checked_sub(ratio_num)
-                .and_then(|d| d.checked_mul(10_000))
-                .ok_or(AmmPoolError::Overflow)?
-                / ratio_den;
-            if impact_bps > max_impact as i128 {
-                return Err(AmmPoolError::PriceImpactExceeded);
-            }
-        }
+        let new_ra = quote.reserve_a_after;
+        let new_rb = quote.reserve_b_after;
+        let (ra, rb) = Self::get_reserves(env.clone());
 
         let (fee_key, token_in_key, token_out_key) = if a_for_b {
             (KEY_FEE_A, KEY_TOKEN_A, KEY_TOKEN_B)
@@ -1757,18 +1696,25 @@ impl AmmContract {
     /// reserves for both tokens.
     ///
     /// # Errors
-    /// * [`AmmPoolError::NonPositiveAmount`] — `amount_in <= 0`.
-    /// * [`AmmPoolError::EmptyPool`]         — either reserve is zero (returns
-    ///   a typed error instead of panicking, unlike the live path).
-    /// * [`AmmPoolError::Overflow`]          — checked arithmetic overflow.
-    pub fn get_swap_quote(
-        env: Env,
+    /// Shared read-only swap quote and guard evaluation used by both
+    /// [`AmmContract::get_swap_quote`] and [`AmmContract::swap_internal`].
+    fn quote_swap(
+        env: &Env,
         amount_in: i128,
-        fee_bps: i128,
         a_for_b: bool,
     ) -> Result<SwapQuote, AmmPoolError> {
         if amount_in <= 0 {
             return Err(AmmPoolError::NonPositiveAmount);
+        }
+
+        // Optional admin floor (default 0 = disabled).
+        let min_swap_in: i128 = env
+            .storage()
+            .persistent()
+            .get(&KEY_MIN_SWAP_IN)
+            .unwrap_or(DEFAULT_MIN_SWAP_IN);
+        if min_swap_in > 0 && amount_in < min_swap_in {
+            return Err(AmmPoolError::AmountBelowMinSwapIn);
         }
 
         let ra: i128 = env.storage().persistent().get(&KEY_RES_A).unwrap_or(0);
@@ -1777,27 +1723,87 @@ impl AmmContract {
             return Err(AmmPoolError::EmptyPool);
         }
 
-        // Same math helper as the live swap path, so quotes are exact.
+        // Read the protocol-owned fee from storage (never caller-supplied).
+        let fee_bps: i128 = env
+            .storage()
+            .persistent()
+            .get(&KEY_FEE_BPS)
+            .unwrap_or(DEFAULT_FEE_BPS);
+
         let (amount_out, fee) = compute_swap_out(ra, rb, amount_in, fee_bps, a_for_b)?;
 
-        let (reserve_a_after, reserve_b_after) = if a_for_b {
-            (
-                ra.checked_add(amount_in).ok_or(AmmPoolError::Overflow)?,
-                rb.checked_sub(amount_out).ok_or(AmmPoolError::Overflow)?,
-            )
+        // Dust-swap guard: reject zero-output swaps so input is never
+        // consumed without an economic exchange of the output asset.
+        if amount_out == 0 {
+            return Err(AmmPoolError::ZeroOutput);
+        }
+
+        let (res_in, res_out) = if a_for_b { (ra, rb) } else { (rb, ra) };
+        let new_in = res_in
+            .checked_add(amount_in)
+            .ok_or(AmmPoolError::Overflow)?;
+        let new_out = res_out
+            .checked_sub(amount_out)
+            .ok_or(AmmPoolError::Overflow)?;
+        let (new_ra, new_rb) = if a_for_b {
+            (new_in, new_out)
         } else {
-            (
-                ra.checked_sub(amount_out).ok_or(AmmPoolError::Overflow)?,
-                rb.checked_add(amount_in).ok_or(AmmPoolError::Overflow)?,
-            )
+            (new_out, new_in)
         };
+
+        // Minimum-liquidity floor guard: only the outgoing reserve decreases
+        // (MIN_LIQUIDITY.md §"Floor only protects the outgoing reserve on swaps").
+        let floor = Self::get_min_liquidity(env.clone());
+        if floor > 0 && new_out < floor {
+            return Err(AmmPoolError::BelowMinLiquidity);
+        }
+
+        assert_k_monotonic(ra, rb, new_ra, new_rb, true)?;
+
+        // ---- Price-impact guard ----
+        // Spot price (out per in) before = res_out / res_in, after =
+        // new_out / new_in.
+        // impact_bps = (1 - new_out * res_in / (res_out * new_in)) * 10_000
+        //            = (ratio_den - ratio_num) * 10_000 / ratio_den
+        let max_impact: u32 = env
+            .storage()
+            .persistent()
+            .get(&KEY_MAX_IMPACT_BPS)
+            .unwrap_or(IMPACT_GUARD_DISABLED);
+        if max_impact != IMPACT_GUARD_DISABLED {
+            let ratio_num = new_out.checked_mul(res_in).ok_or(AmmPoolError::Overflow)?;
+            let ratio_den = res_out.checked_mul(new_in).ok_or(AmmPoolError::Overflow)?;
+            let impact_bps = ratio_den
+                .checked_sub(ratio_num)
+                .and_then(|d| d.checked_mul(10_000))
+                .ok_or(AmmPoolError::Overflow)?
+                / ratio_den;
+            if impact_bps > max_impact as i128 {
+                return Err(AmmPoolError::PriceImpactExceeded);
+            }
+        }
 
         Ok(SwapQuote {
             amount_out,
             fee,
-            reserve_a_after,
-            reserve_b_after,
+            reserve_a_after: new_ra,
+            reserve_b_after: new_rb,
         })
+    }
+
+    /// * [`AmmPoolError::NonPositiveAmount`] — `amount_in <= 0`.
+    /// * [`AmmPoolError::AmountBelowMinSwapIn`] — `amount_in` is below `min_swap_in`.
+    /// * [`AmmPoolError::EmptyPool`]         — either reserve is zero.
+    /// * [`AmmPoolError::ZeroOutput`]        — `amount_out == 0` (dust guard).
+    /// * [`AmmPoolError::BelowMinLiquidity`] — outgoing reserve would drop below `min_liquidity`.
+    /// * [`AmmPoolError::PriceImpactExceeded`] — price impact exceeds `max_impact_bps`.
+    /// * [`AmmPoolError::Overflow`]          — checked arithmetic overflow.
+    pub fn get_swap_quote(
+        env: Env,
+        amount_in: i128,
+        a_for_b: bool,
+    ) -> Result<SwapQuote, AmmPoolError> {
+        Self::quote_swap(&env, amount_in, a_for_b)
     }
 
     /// Read reserves (for testing / inspection).

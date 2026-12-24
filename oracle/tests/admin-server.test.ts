@@ -1,8 +1,7 @@
 
-import crypto from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
-import { AdminServer } from '../src/services/admin-server.js';
+import { AdminServer, signRequest } from '../src/services/admin-server.js';
 import type { PriceValidator } from '../src/services/price-validator.js';
 
 function makeServer(host?: string) {
@@ -29,17 +28,22 @@ describe('AdminServer security', () => {
     it('accepts lowercase and uppercase 32-byte hex HMAC signatures', () => {
         const server = makeServer();
         const body = Buffer.from('{"bounds":{}}');
-        const lowercase = crypto.createHmac('sha256', 'test-admin-secret').update(body).digest('hex');
-        const verify = (server as unknown as { verifySignature(body: Buffer, signature: string): boolean }).verifySignature;
+        const timestamp = Date.now();
+        const lowercase = signRequest('test-admin-secret', timestamp, body);
+        const verify = (server as unknown as {
+            verifySignature(body: Buffer, timestampMs: number, signature: string): boolean;
+        }).verifySignature;
 
-        expect(verify.call(server, body, lowercase)).toBe(true);
-        expect(verify.call(server, body, lowercase.toUpperCase())).toBe(true);
+        expect(verify.call(server, body, timestamp, lowercase)).toBe(true);
+        expect(verify.call(server, body, timestamp, lowercase.toUpperCase())).toBe(true);
     });
 
     it('rejects malformed signatures such as zz', () => {
         const server = makeServer();
-        const verify = (server as unknown as { verifySignature(body: Buffer, signature: string): boolean }).verifySignature;
-        expect(verify.call(server, Buffer.from('{}'), 'zz')).toBe(false);
+        const verify = (server as unknown as {
+            verifySignature(body: Buffer, timestampMs: number, signature: string): boolean;
+        }).verifySignature;
+        expect(verify.call(server, Buffer.from('{}'), Date.now(), 'zz')).toBe(false);
     });
 
     it('rejects malformed signatures such as zz with 403', async () => {
@@ -54,6 +58,7 @@ describe('AdminServer security', () => {
             method: 'POST',
             headers: {
                 'content-type': 'application/json',
+                'x-timestamp': String(Date.now()),
                 'x-signature': 'zz',
             },
             body: '{}',

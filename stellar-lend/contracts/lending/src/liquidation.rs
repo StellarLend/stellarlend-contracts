@@ -32,10 +32,10 @@ use stellar_lend_common::BPS_DENOM;
 use crate::{
     cross_asset, current_borrow_rate, debt, decrement_isolation_debt, draw_insurance,
     emit_bad_debt_increased, extend_first_unhealthy_ttl, load_debt, math, pause_is_active,
-    read_emergency_state, require_fresh_valuation_prices, require_initialized,
+    require_fresh_valuation_prices, require_initialized,
     require_no_active_flash_loan, save_debt, settle_and_accrue_insurance,
     should_release_isolation_debt, uses_cross_asset_valuation, value_collateral, value_debt,
-    BadDebtEvent, CrossLiquidationEvent, DataKey, DebtPosition, EmergencyState, LendingContract,
+    BadDebtEvent, CrossLiquidationEvent, DataKey, DebtPosition, LendingContract,
     LendingError, LiquidationEventV1, PauseType, HEALTH_FACTOR_SCALE,
     LIQUIDATION_PREVIEW_GRACE_PERIOD, LIQUIDATION_PREVIEW_HEALTHY,
     LIQUIDATION_PREVIEW_INVALID_AMOUNT, LIQUIDATION_PREVIEW_NOT_INITIALIZED,
@@ -289,9 +289,8 @@ pub(crate) fn compute_single_asset_liquidation(
         });
     }
 
-    let is_paused = pause_is_active(env, PauseType::All)
-        || pause_is_active(env, PauseType::Liquidation)
-        || matches!(read_emergency_state(env), EmergencyState::Shutdown);
+    let is_paused =
+        pause_is_active(env, PauseType::All) || pause_is_active(env, PauseType::Liquidation);
     if is_paused {
         return Err(LiquidationRejection {
             error: LendingError::Unauthorized,

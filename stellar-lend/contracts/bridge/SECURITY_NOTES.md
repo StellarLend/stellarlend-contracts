@@ -25,6 +25,10 @@ Entries marked **KNOWN GAP** are currently unauthenticated. Their presence here 
 | `guardian_action_payload` | Anyone, payload construction | None | None |
 | `set_max_churn` | **KNOWN GAP: anyone, unauthenticated** ([churn security gap](./VALIDATORSET_INVARIANTS.md)) | Maximum churn or removes limit at zero | None |
 | `get_admin` | Anyone, read-only | None | None |
+| `propose_admin` | Current admin `require_auth()` | Replaces pending address/expiry; emits `admin_proposed` | `NotAdmin`, `InvalidAdminProposal` |
+| `accept_admin` | Pending address `require_auth()` before exclusive timestamp expiry | Updates admin, removes pending proposal; emits `admin_accepted` | `NoPendingAdmin`, `NotPendingAdmin`, `AdminProposalExpired`, `NotAdmin` |
+| `cancel_admin_proposal` | Current admin `require_auth()` | Removes pending proposal (including expired); emits `admin_cancelled` | `NotAdmin`, `NoPendingAdmin` |
+| `get_pending_admin` | Anyone, read-only | None | None |
 | `register_source_domain` | Admin | Source-domain registration/count | `NotAdmin`, `SourceDomainLimitReached` |
 | `unregister_source_domain` | Admin | Removes source-domain registration/count | `NotAdmin` |
 | `is_source_registered` | Anyone, read-only | None | None |

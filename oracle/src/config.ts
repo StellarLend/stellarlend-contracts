@@ -107,6 +107,7 @@ const envSchema = z.object({
     ADMIN_API_PORT: z.coerce.number().int().min(1).max(65535).optional(),
     ADMIN_HOST: z.string().trim().min(1).default('127.0.0.1'),
     ADMIN_HMAC_SECRET: z.string().min(1).optional(),
+    METRICS_ENABLED: optionalBoolean(true),
     ORACLE_MAX_RETRIES: boundedInteger('ORACLE_MAX_RETRIES', 0, 10, 3),
     ORACLE_RETRY_BASE_MS: boundedInteger(
         'ORACLE_RETRY_BASE_MS',
@@ -354,6 +355,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): OracleServiceC
         adminApiPort: parsed.ADMIN_API_PORT,
         adminHost: parsed.ADMIN_HOST,
         adminHmacSecret: parsed.ADMIN_HMAC_SECRET,
+        metricsEnabled: parsed.METRICS_ENABLED,
         logLevel: parsed.LOG_LEVEL,
         maxRetries: parsed.ORACLE_MAX_RETRIES,
         retryDelayMs: parsed.ORACLE_RETRY_BASE_MS,
