@@ -36,13 +36,21 @@
 //!   [FLASH_SWAP_PROTOCOL.md](../FLASH_SWAP_PROTOCOL.md); `AmmPoolError` is
 //!   the shared error type for all entry points in this crate.
 
+pub mod events;
 pub mod liquidity_math;
+mod lp_token;
 pub mod math;
+
+pub use events::AMM_EVENT_SCHEMA_VERSION;
 
 #[cfg(test)]
 mod admin_authorization_test;
 #[cfg(test)]
+mod admin_rotation_test;
+#[cfg(test)]
 mod error_codes_test;
+#[cfg(test)]
+mod events_test;
 #[cfg(test)]
 mod fee_accrual_overflow_test;
 #[cfg(test)]
@@ -56,11 +64,15 @@ mod flash_swap_protocol_doctest;
 #[cfg(test)]
 mod flash_swap_test;
 #[cfg(test)]
+mod flash_swap_reverse_test;
+#[cfg(test)]
 mod init_once_test;
 #[cfg(test)]
 mod inverse_swap_doc_example_test;
 #[cfg(test)]
 mod liquidity_bounds_test;
+#[cfg(test)]
+mod lp_token_test;
 #[cfg(test)]
 mod mint_shares_proptest;
 #[cfg(test)]
@@ -73,7 +85,9 @@ mod stored_fee_test;
 mod ttl_test;
 
 use soroban_sdk::token::Client as TokenClient;
-use soroban_sdk::{contract, contracterror, contractimpl, contracttype, Address, Bytes, Env, Vec};
+use soroban_sdk::{
+    contract, contracterror, contractimpl, contracttype, Address, Bytes, Env, Symbol, Vec,
+};
 use stellar_lend_common::ttl;
 
 use crate::liquidity_math::{
@@ -220,6 +234,12 @@ const KEY_FLASH_INITIATOR: (&str, &str) = ("pool", "flash_initiator");
 /// in-flight imbalance (which only exists between the two flash operations)
 /// can never leak into the cumulative price.
 const KEY_FLASH_PRE_RESERVES: (&str, &str) = ("pool", "flash_pre_reserves");
+/// Direction flag for the current flash swap: `true` = A→B (token B was
+/// debited), `false` = B→A (token A was debited).  Stored alongside
+/// `KEY_FLASH_ACTIVE` and cleared by `repay_flash_swap`.  Prevents a caller
+/// from repaying the wrong side — i.e. repaying asset A when the flash
+/// borrowed asset A.
+const KEY_FLASH_DIR: (&str, &str) = ("pool", "flash_dir");
 
 // Per-side swap fee accumulators.
 //
@@ -267,6 +287,7 @@ const KEY_MIN_SWAP_IN: (&str, &str) = ("pool", "min_swap_in");
 // `set_fee_bps`, `set_min_swap_in`, `set_min_liquidity`) require the stored
 // admin's authorization once the identity exists.
 const KEY_ADMIN: (&str, &str) = ("pool", "admin");
+const KEY_PENDING_ADMIN: (&str, &str) = ("pool", "pending_admin");
 
 // LP share tracking — total supply and per-user balances.
 const KEY_LP_TOTAL_SUPPLY: (&str, &str) = ("pool", "lp_total_supply");
@@ -289,6 +310,8 @@ const KEY_MIN_LIQUIDITY: (&str, &str) = ("pool", "min_liquidity");
 pub enum LpBalanceKey {
     User(Address),
     Locked,
+    /// SEP-41 allowance granted by the first address to the second.
+    Allowance(Address, Address),
 }
 
 /// Maximum fee the admin may configure (50 % = 5 000 bps).
@@ -309,6 +332,9 @@ pub const DEFAULT_MIN_SWAP_IN: i128 = 0;
 /// `0` means the floor is disabled — fully backward compatible.
 /// See: [MIN_LIQUIDITY.md §Default Behaviour](../MIN_LIQUIDITY.md)
 pub const DEFAULT_MIN_LIQUIDITY: i128 = 0;
+
+/// Hard cap on how far in the future an admin proposal may expire (30 days).
+pub const MAX_ADMIN_PROPOSAL_TTL: u64 = 30 * 24 * 60 * 60;
 
 #[contracterror]
 #[derive(Eq, PartialEq, Debug)]
@@ -370,6 +396,34 @@ pub enum AmmPoolError {
     AlreadyInitialized = 24,
     /// Token A and Token B cannot be identical.
     IdenticalTokens = 25,
+    /// No pending admin proposal exists.
+    NoPendingAdmin = 26,
+    /// The pending admin proposal has expired.
+    AdminProposalExpired = 27,
+    /// Invalid admin proposal (e.g., proposing current admin or zero TTL).
+    InvalidAdminProposal = 28,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminProposedEvent {
+    pub current_admin: Address,
+    pub pending_admin: Address,
+    pub expires_at: u64,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminChangedEvent {
+    pub old_admin: Address,
+    pub new_admin: Address,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AdminProposalCancelledEvent {
+    pub admin: Address,
+    pub pending_admin: Address,
 }
 
 /// Return value of [`AmmContract::get_swap_quote`].
@@ -414,6 +468,7 @@ impl AmmContract {
             &KEY_FEE_BPS,
             &KEY_MIN_SWAP_IN,
             &KEY_ADMIN,
+            &KEY_PENDING_ADMIN,
             &KEY_LP_TOTAL_SUPPLY,
             &KEY_MIN_LIQUIDITY,
         ] {
@@ -534,8 +589,9 @@ impl AmmContract {
             ttl::set_persistent(&env, &KEY_RES_B, &b);
             ttl::set_persistent(&env, &KEY_LP_TOTAL_SUPPLY, &total_supply);
 
-            let lp_key = LpBalanceKey::User(admin);
+            let lp_key = LpBalanceKey::User(admin.clone());
             ttl::set_persistent(&env, &lp_key, &shares);
+            lp_token::emit_mint(&env, &admin, shares);
 
             let current_locked: i128 = env
                 .storage()
@@ -582,6 +638,123 @@ impl AmmContract {
     /// Return the current pool admin address, if one has been locked in.
     pub fn get_admin(env: Env) -> Option<Address> {
         env.storage().persistent().get(&KEY_ADMIN)
+    }
+
+    /// Propose a new pool admin. The current stored admin must authorize the call.
+    ///
+    /// Replaces any existing pending proposal. `ttl_secs` must be non-zero and is
+    /// capped at [`MAX_ADMIN_PROPOSAL_TTL`]. Proposing the current admin is rejected.
+    pub fn propose_admin(
+        env: Env,
+        admin: Address,
+        new_admin: Address,
+        ttl_secs: u64,
+    ) -> Result<(), AmmPoolError> {
+        Self::require_stored_admin(&env, &admin)?;
+        let current_admin: Address = env
+            .storage()
+            .persistent()
+            .get(&KEY_ADMIN)
+            .ok_or(AmmPoolError::UnauthorizedCaller)?;
+
+        if new_admin == current_admin || ttl_secs == 0 {
+            return Err(AmmPoolError::InvalidAdminProposal);
+        }
+
+        let expires_at = env
+            .ledger()
+            .timestamp()
+            .saturating_add(ttl_secs.min(MAX_ADMIN_PROPOSAL_TTL));
+        ttl::set_persistent(&env, &KEY_PENDING_ADMIN, &(new_admin.clone(), expires_at));
+
+        env.events().publish(
+            (Symbol::new(&env, "admin_proposed"), current_admin.clone()),
+            AdminProposedEvent {
+                current_admin,
+                pending_admin: new_admin,
+                expires_at,
+            },
+        );
+        Ok(())
+    }
+
+    /// Accept a pending admin handover. Must be authorized by the pending admin
+    /// before the proposal expires.
+    ///
+    /// Returns [`AmmPoolError::NoPendingAdmin`] when no proposal exists,
+    /// [`AmmPoolError::UnauthorizedCaller`] if `new_admin` does not match the
+    /// pending address, and [`AmmPoolError::AdminProposalExpired`] once the
+    /// proposal's expiry has passed. On success, updates the stored admin and
+    /// clears the pending slot.
+    pub fn accept_admin(env: Env, new_admin: Address) -> Result<(), AmmPoolError> {
+        ttl::bump_persistent(&env, &KEY_PENDING_ADMIN);
+        let (pending_admin, expires_at): (Address, u64) = env
+            .storage()
+            .persistent()
+            .get(&KEY_PENDING_ADMIN)
+            .ok_or(AmmPoolError::NoPendingAdmin)?;
+        new_admin.require_auth();
+        if new_admin != pending_admin {
+            return Err(AmmPoolError::UnauthorizedCaller);
+        }
+
+        if env.ledger().timestamp() >= expires_at {
+            return Err(AmmPoolError::AdminProposalExpired);
+        }
+
+        let old_admin: Address = env
+            .storage()
+            .persistent()
+            .get(&KEY_ADMIN)
+            .ok_or(AmmPoolError::UnauthorizedCaller)?;
+        ttl::bump_persistent(&env, &KEY_ADMIN);
+        ttl::set_persistent(&env, &KEY_ADMIN, &pending_admin);
+        env.storage().persistent().remove(&KEY_PENDING_ADMIN);
+
+        env.events().publish(
+            (Symbol::new(&env, "admin_changed"), old_admin.clone()),
+            AdminChangedEvent {
+                old_admin,
+                new_admin: pending_admin,
+            },
+        );
+        Ok(())
+    }
+
+    /// Cancel the pending admin proposal. Current stored admin only.
+    pub fn cancel_admin_proposal(env: Env, admin: Address) -> Result<(), AmmPoolError> {
+        ttl::bump_instance(&env);
+        Self::require_stored_admin(&env, &admin)?;
+        let current_admin: Address = env
+            .storage()
+            .persistent()
+            .get(&KEY_ADMIN)
+            .ok_or(AmmPoolError::UnauthorizedCaller)?;
+        ttl::bump_persistent(&env, &KEY_PENDING_ADMIN);
+
+        let (pending_admin, _): (Address, u64) = env
+            .storage()
+            .persistent()
+            .get(&KEY_PENDING_ADMIN)
+            .ok_or(AmmPoolError::NoPendingAdmin)?;
+        env.storage().persistent().remove(&KEY_PENDING_ADMIN);
+
+        env.events().publish(
+            (
+                Symbol::new(&env, "admin_proposal_cancelled"),
+                current_admin.clone(),
+            ),
+            AdminProposalCancelledEvent {
+                admin: current_admin,
+                pending_admin,
+            },
+        );
+        Ok(())
+    }
+
+    /// Return the currently pending admin and its expiry timestamp, if any.
+    pub fn get_pending_admin(env: Env) -> Option<(Address, u64)> {
+        env.storage().persistent().get(&KEY_PENDING_ADMIN)
     }
 
     /// Return the LP share balance for a user.
@@ -654,7 +827,7 @@ impl AmmContract {
     /// # Errors
     /// Returns [`AmmPoolError::FeeBpsOutOfRange`] when `fee_bps > MAX_FEE_BPS`.
     pub fn set_fee_bps(env: Env, admin: Address, fee_bps: i128) -> Result<(), AmmPoolError> {
-        Self::require_admin(&env, &admin)?;
+        Self::require_stored_admin(&env, &admin)?;
         if fee_bps < 0 || fee_bps > MAX_FEE_BPS {
             return Err(AmmPoolError::FeeBpsOutOfRange);
         }
@@ -695,7 +868,7 @@ impl AmmContract {
         admin: Address,
         min_swap_in: i128,
     ) -> Result<(), AmmPoolError> {
-        Self::require_admin(&env, &admin)?;
+        Self::require_stored_admin(&env, &admin)?;
         if min_swap_in < 0 {
             return Err(AmmPoolError::NonPositiveAmount);
         }
@@ -733,7 +906,7 @@ impl AmmContract {
         admin: Address,
         min_liquidity: i128,
     ) -> Result<(), AmmPoolError> {
-        Self::require_admin(&env, &admin)?;
+        Self::require_stored_admin(&env, &admin)?;
         if min_liquidity < 0 {
             return Err(AmmPoolError::NonPositiveAmount);
         }
@@ -883,12 +1056,13 @@ impl AmmContract {
         ttl::set_persistent(&env, &KEY_LP_TOTAL_SUPPLY, &new_total_supply);
 
         // Credit LP shares to caller (only the minted shares, not the locked ones).
-        let lp_key = LpBalanceKey::User(caller);
+        let lp_key = LpBalanceKey::User(caller.clone());
         let user_balance: i128 = env.storage().persistent().get(&lp_key).unwrap_or(0);
         let new_user_balance = user_balance
             .checked_add(shares)
             .ok_or(AmmPoolError::Overflow)?;
         ttl::set_persistent(&env, &lp_key, &new_user_balance);
+        lp_token::emit_mint(&env, &caller, shares);
 
         // Record locked liquidity to ensure sum(balances) + locked == total_supply holds.
         if locked > 0 {
@@ -904,6 +1078,17 @@ impl AmmContract {
                 .persistent()
                 .set(&LpBalanceKey::Locked, &new_locked);
         }
+
+        events::emit_add_liquidity(
+            &env,
+            caller,
+            env.current_contract_address(),
+            token_a,
+            add_a,
+            token_b,
+            add_b,
+            shares,
+        );
 
         Ok((add_a, add_b, shares))
     }
@@ -1010,6 +1195,7 @@ impl AmmContract {
             .checked_sub(shares)
             .ok_or(AmmPoolError::Overflow)?;
         ttl::set_persistent(&env, &lp_key, &new_user_balance);
+        lp_token::emit_burn(&env, &caller, shares);
 
         // Transfer tokens from this contract back to the caller.
         let token_a: Address = env
@@ -1033,6 +1219,17 @@ impl AmmContract {
             &env.current_contract_address(),
             &caller,
             &amount_b,
+        );
+
+        events::emit_remove_liquidity(
+            &env,
+            caller,
+            env.current_contract_address(),
+            token_a,
+            amount_a,
+            token_b,
+            amount_b,
+            shares,
         );
 
         Ok((amount_a, amount_b))
@@ -1159,86 +1356,17 @@ impl AmmContract {
         }
         trader.require_auth();
         Self::assert_no_active_flash_swap(env)?;
-        if amount_in <= 0 {
-            return Err(AmmPoolError::NonPositiveAmount);
-        }
-        // Optional admin floor (default 0 = disabled).
-        let min_swap_in: i128 = env
-            .storage()
-            .persistent()
-            .get(&KEY_MIN_SWAP_IN)
-            .unwrap_or(DEFAULT_MIN_SWAP_IN);
-        if min_swap_in > 0 && amount_in < min_swap_in {
-            return Err(AmmPoolError::AmountBelowMinSwapIn);
-        }
-        let ra: i128 = env.storage().persistent().get(&KEY_RES_A).unwrap_or(0);
-        let rb: i128 = env.storage().persistent().get(&KEY_RES_B).unwrap_or(0);
-        if ra <= 0 || rb <= 0 {
-            return Err(AmmPoolError::EmptyPool);
-        }
+        let quote = Self::quote_swap(env, amount_in, a_for_b)?;
+        let amount_out = quote.amount_out;
+        let fee = quote.fee;
 
-        // Read the protocol-owned fee from storage (never caller-supplied).
-        let fee_bps: i128 = env
-            .storage()
-            .persistent()
-            .get(&KEY_FEE_BPS)
-            .unwrap_or(DEFAULT_FEE_BPS);
-
-        let (amount_out, fee) = compute_swap_out(ra, rb, amount_in, fee_bps, a_for_b)?;
-
-        // Dust-swap guard: reject zero-output swaps so input is never
-        // consumed without an economic exchange of the output asset.
-        if amount_out == 0 {
-            return Err(AmmPoolError::ZeroOutput);
-        }
         if amount_out < min_amount_out {
             return Err(AmmPoolError::SlippageExceeded);
         }
 
-        let (res_in, res_out) = if a_for_b { (ra, rb) } else { (rb, ra) };
-        let new_in = res_in
-            .checked_add(amount_in)
-            .ok_or(AmmPoolError::Overflow)?;
-        let new_out = res_out
-            .checked_sub(amount_out)
-            .ok_or(AmmPoolError::Overflow)?;
-        let (new_ra, new_rb) = if a_for_b {
-            (new_in, new_out)
-        } else {
-            (new_out, new_in)
-        };
-
-        // Minimum-liquidity floor guard: only the outgoing reserve decreases
-        // (MIN_LIQUIDITY.md §"Floor only protects the outgoing reserve on swaps").
-        let floor = Self::get_min_liquidity(env.clone());
-        if floor > 0 && new_out < floor {
-            return Err(AmmPoolError::BelowMinLiquidity);
-        }
-
-        assert_k_monotonic(ra, rb, new_ra, new_rb, true)?;
-
-        // ---- Price-impact guard ----
-        // Spot price (out per in) before = res_out / res_in, after =
-        // new_out / new_in.
-        // impact_bps = (1 - new_out * res_in / (res_out * new_in)) * 10_000
-        //            = (ratio_den - ratio_num) * 10_000 / ratio_den
-        let max_impact: u32 = env
-            .storage()
-            .persistent()
-            .get(&KEY_MAX_IMPACT_BPS)
-            .unwrap_or(IMPACT_GUARD_DISABLED);
-        if max_impact != IMPACT_GUARD_DISABLED {
-            let ratio_num = new_out.checked_mul(res_in).ok_or(AmmPoolError::Overflow)?;
-            let ratio_den = res_out.checked_mul(new_in).ok_or(AmmPoolError::Overflow)?;
-            let impact_bps = ratio_den
-                .checked_sub(ratio_num)
-                .and_then(|d| d.checked_mul(10_000))
-                .ok_or(AmmPoolError::Overflow)?
-                / ratio_den;
-            if impact_bps > max_impact as i128 {
-                return Err(AmmPoolError::PriceImpactExceeded);
-            }
-        }
+        let new_ra = quote.reserve_a_after;
+        let new_rb = quote.reserve_b_after;
+        let (ra, rb) = Self::get_reserves(env.clone());
 
         let (fee_key, token_in_key, token_out_key) = if a_for_b {
             (KEY_FEE_A, KEY_TOKEN_A, KEY_TOKEN_B)
@@ -1270,6 +1398,17 @@ impl AmmContract {
         ttl::set_persistent(env, &fee_key, &accrued_fee.saturating_add(fee));
 
         TokenClient::new(env, &token_out).transfer(&pool, trader, &amount_out);
+
+        events::emit_swap(
+            env,
+            trader.clone(),
+            pool,
+            token_in,
+            amount_in,
+            token_out,
+            amount_out,
+        );
+
         Ok(amount_out)
     }
 
@@ -1357,6 +1496,59 @@ impl AmmContract {
         amount_out: i128,
         params: Bytes,
     ) -> Result<i128, AmmPoolError> {
+        Self::flash_swap_internal(env, caller, amount_out, params, true)
+    }
+
+    /// Flash-swap entrypoint — borrow asset A, repay in asset B.
+    ///
+    /// Mirror of [`flash_swap_a_for_b`](AmmContract::flash_swap_a_for_b) with
+    /// the token roles reversed: `amount_out` units of **asset A** are
+    /// optimistically debited from `reserve_a` and the matching
+    /// `repay_flash_swap` must credit `reserve_b` with enough asset B to
+    /// keep the k-invariant non-decreasing.
+    ///
+    /// All safety machinery — `KEY_FLASH_ACTIVE` reentrancy guard,
+    /// `KEY_FLASH_INITIATOR` caller binding, `KEY_K_BEFORE` snapshot, and
+    /// `KEY_FLASH_PRE_RESERVES` TWAP protection — is identical to the A→B
+    /// direction.  `KEY_FLASH_DIR` is additionally stored as `false` so that
+    /// `repay_flash_swap` knows which reserve to credit and which formula to
+    /// apply.
+    ///
+    /// # Arguments
+    /// * `caller`     — the flash-swap initiator; must authorize via `require_auth()`.
+    /// * `amount_out` — units of asset A to optimistically debit.  Must satisfy
+    ///                  `0 < amount_out < reserve_a`.
+    /// * `params`     — opaque user payload (reserved for a future callback variant).
+    ///
+    /// # Returns
+    /// * `Ok(amount_out)` — the number of asset-A units debited from the pool.
+    ///
+    /// # Errors
+    /// * [`AmmPoolError::ReentrantFlashSwap`] — a flash swap is already in flight.
+    /// * [`AmmPoolError::NonPositiveAmount`] — `amount_out ≤ 0`.
+    /// * [`AmmPoolError::AmountBelowMinSwapIn`] — `amount_out < min_swap_in`.
+    /// * [`AmmPoolError::EmptyPool`] — either reserve is zero.
+    /// * [`AmmPoolError::InsufficientReserves`] — `amount_out ≥ reserve_a`.
+    pub fn flash_swap_b_for_a(
+        env: Env,
+        caller: Address,
+        amount_out: i128,
+        params: Bytes,
+    ) -> Result<i128, AmmPoolError> {
+        Self::flash_swap_internal(env, caller, amount_out, params, false)
+    }
+
+    /// Shared implementation for both flash-swap directions.
+    ///
+    /// `a_for_b = true`  → borrow asset B (debit `reserve_b`), repay in asset A.
+    /// `a_for_b = false` → borrow asset A (debit `reserve_a`), repay in asset B.
+    fn flash_swap_internal(
+        env: Env,
+        caller: Address,
+        amount_out: i128,
+        params: Bytes,
+        a_for_b: bool,
+    ) -> Result<i128, AmmPoolError> {
         // `params` is reserved for a future callback variant.  Bound to
         // a local so the parameter is used (no dead-binding lint).
         let _ = params;
@@ -1384,31 +1576,54 @@ impl AmmContract {
         if ra <= 0 || rb <= 0 {
             return Err(AmmPoolError::EmptyPool);
         }
-        if amount_out >= rb {
-            return Err(AmmPoolError::InsufficientReserves);
+
+        // Debit the outgoing reserve; ensure amount_out < that reserve.
+        let k_before: i128 = ra.checked_mul(rb).ok_or(AmmPoolError::Overflow)?;
+        if a_for_b {
+            // A→B direction: borrow asset B, reserve_b is the outgoing side.
+            if amount_out >= rb {
+                return Err(AmmPoolError::InsufficientReserves);
+            }
+            let new_rb: i128 = rb - amount_out;
+            // Advance TWAP with pre-flash reserves.
+            Self::update_oracle(&env, ra, rb)?;
+            env.storage()
+                .persistent()
+                .set(&KEY_FLASH_PRE_RESERVES, &(ra, rb));
+            ttl::set_persistent(&env, &KEY_K_BEFORE, &k_before);
+            ttl::set_persistent(&env, &KEY_RES_B, &new_rb);
+        } else {
+            // B→A direction: borrow asset A, reserve_a is the outgoing side.
+            if amount_out >= ra {
+                return Err(AmmPoolError::InsufficientReserves);
+            }
+            let new_ra: i128 = ra - amount_out;
+            // Advance TWAP with pre-flash reserves.
+            Self::update_oracle(&env, ra, rb)?;
+            env.storage()
+                .persistent()
+                .set(&KEY_FLASH_PRE_RESERVES, &(ra, rb));
+            ttl::set_persistent(&env, &KEY_K_BEFORE, &k_before);
+            ttl::set_persistent(&env, &KEY_RES_A, &new_ra);
         }
 
-        // ---- Optimistic transfer: debit reserve_b up front. ----
-        // Already validated `amount_out < rb` above, so a plain subtraction
-        // is safe (no underflow possible).
-        let k_before: i128 = ra.checked_mul(rb).ok_or(AmmPoolError::Overflow)?;
-        let new_rb: i128 = rb - amount_out;
-
-        // Advance the TWAP accumulator with the pre-flash reserves.  Those
-        // same reserves are persisted so the matching `repay_flash_swap` can
-        // extend the interval without ever pricing the in-flight imbalance.
-        Self::update_oracle(&env, ra, rb)?;
-        env.storage()
-            .persistent()
-            .set(&KEY_FLASH_PRE_RESERVES, &(ra, rb));
-
-        // Snapshot the invariant before applying the debit so the matching
-        // `repay_flash_swap` can compare against the post-debit state.
-        ttl::set_persistent(&env, &KEY_K_BEFORE, &k_before);
-        ttl::set_persistent(&env, &KEY_RES_B, &new_rb);
         env.storage().instance().set(&KEY_FLASH_ACTIVE, &true);
         // Record the initiator so only this address may repay.
         env.storage().instance().set(&KEY_FLASH_INITIATOR, &caller);
+        // Record direction so repay_flash_swap credits the correct reserve.
+        env.storage().instance().set(&KEY_FLASH_DIR, &a_for_b);
+
+        // Emit event for the appropriate asset.
+        let asset_out_key = if a_for_b { KEY_TOKEN_B } else { KEY_TOKEN_A };
+        if let Some(asset_out) = env.storage().persistent().get::<_, Address>(&asset_out_key) {
+            events::emit_flash_swap(
+                &env,
+                caller,
+                env.current_contract_address(),
+                asset_out,
+                amount_out,
+            );
+        }
 
         Ok(amount_out)
     }
@@ -1475,9 +1690,7 @@ impl AmmContract {
             return Err(AmmPoolError::InvariantViolation);
         }
 
-        // Enforce that only the original initiator may repay.  This
-        // prevents a third party from observing an in-flight flash swap
-        // and calling `repay_flash_swap` to interfere.
+        // Enforce that only the original initiator may repay.
         let initiator: Address = env
             .storage()
             .instance()
@@ -1486,8 +1699,16 @@ impl AmmContract {
         if caller != initiator {
             return Err(AmmPoolError::UnauthorizedCaller);
         }
-        // Require explicit authorization from the caller (== initiator).
         caller.require_auth();
+
+        // Read the direction flag stored by flash_swap_internal.
+        // `true`  = A→B: borrowed B, repay in A → credit reserve_a.
+        // `false` = B→A: borrowed A, repay in B → credit reserve_b.
+        let a_for_b: bool = env
+            .storage()
+            .instance()
+            .get(&KEY_FLASH_DIR)
+            .ok_or(AmmPoolError::InvariantViolation)?;
 
         let ra: i128 = env.storage().persistent().get(&KEY_RES_A).unwrap_or(0);
         let rb: i128 = env.storage().persistent().get(&KEY_RES_B).unwrap_or(0);
@@ -1497,32 +1718,63 @@ impl AmmContract {
             .get(&KEY_K_BEFORE)
             .ok_or(AmmPoolError::InvariantViolation)?;
 
-        let new_ra: i128 = ra.checked_add(amount_in).ok_or(AmmPoolError::Overflow)?;
-
-        // ---- Verify-k: k must not have decreased. ----
-        // After the optimistic debit, reserve_b holds `rb` (already
-        // reduced by amount_out).  After this credit, reserve_a =
-        // `new_ra`.  The product must be ≥ k_before.
-        let k_after: i128 = new_ra.checked_mul(rb).ok_or(AmmPoolError::Overflow)?;
-        if k_after < k_before {
-            return Err(AmmPoolError::InvariantViolation);
+        // ---- Verify-k: credit the correct reserve and check k ≥ k_before. ----
+        //
+        // A→B direction: reserve_b was debited (now `rb`).  Repay credits
+        //   reserve_a: new_ra = ra + amount_in.
+        //   k_after = new_ra * rb  ≥  k_before.
+        //
+        // B→A direction: reserve_a was debited (now `ra`).  Repay credits
+        //   reserve_b: new_rb = rb + amount_in.
+        //   k_after = ra * new_rb  ≥  k_before.
+        let k_after: i128;
+        if a_for_b {
+            let new_ra: i128 = ra.checked_add(amount_in).ok_or(AmmPoolError::Overflow)?;
+            k_after = new_ra.checked_mul(rb).ok_or(AmmPoolError::Overflow)?;
+            if k_after < k_before {
+                return Err(AmmPoolError::InvariantViolation);
+            }
+            // Extend TWAP with pre-flash reserves.
+            let (pre_flash_a, pre_flash_b): (i128, i128) = env
+                .storage()
+                .persistent()
+                .get(&KEY_FLASH_PRE_RESERVES)
+                .ok_or(AmmPoolError::InvariantViolation)?;
+            Self::update_oracle(&env, pre_flash_a, pre_flash_b)?;
+            ttl::set_persistent(&env, &KEY_RES_A, &new_ra);
+        } else {
+            let new_rb: i128 = rb.checked_add(amount_in).ok_or(AmmPoolError::Overflow)?;
+            k_after = ra.checked_mul(new_rb).ok_or(AmmPoolError::Overflow)?;
+            if k_after < k_before {
+                return Err(AmmPoolError::InvariantViolation);
+            }
+            // Extend TWAP with pre-flash reserves.
+            let (pre_flash_a, pre_flash_b): (i128, i128) = env
+                .storage()
+                .persistent()
+                .get(&KEY_FLASH_PRE_RESERVES)
+                .ok_or(AmmPoolError::InvariantViolation)?;
+            Self::update_oracle(&env, pre_flash_a, pre_flash_b)?;
+            ttl::set_persistent(&env, &KEY_RES_B, &new_rb);
         }
 
-        // Extend the TWAP interval using the reserves that were in force
-        // before the flash began.  The pool is still holding the optimistic
-        // debit here, and pricing that imbalance would let a caller who
-        // straddles the flash across ledgers skew the oracle.
-        let (pre_flash_a, pre_flash_b): (i128, i128) = env
-            .storage()
-            .persistent()
-            .get(&KEY_FLASH_PRE_RESERVES)
-            .ok_or(AmmPoolError::InvariantViolation)?;
-        Self::update_oracle(&env, pre_flash_a, pre_flash_b)?;
-
-        ttl::set_persistent(&env, &KEY_RES_A, &new_ra);
         env.storage().persistent().remove(&KEY_FLASH_PRE_RESERVES);
         env.storage().instance().set(&KEY_FLASH_ACTIVE, &false);
         env.storage().instance().remove(&KEY_FLASH_INITIATOR);
+        env.storage().instance().remove(&KEY_FLASH_DIR);
+
+        // Emit repay event for the asset that was credited back.
+        let asset_in_key = if a_for_b { KEY_TOKEN_A } else { KEY_TOKEN_B };
+        if let Some(asset_in) = env.storage().persistent().get::<_, Address>(&asset_in_key) {
+            events::emit_flash_swap_repay(
+                &env,
+                caller,
+                env.current_contract_address(),
+                asset_in,
+                amount_in,
+            );
+        }
+
         Ok(())
     }
 
@@ -1544,18 +1796,25 @@ impl AmmContract {
     /// reserves for both tokens.
     ///
     /// # Errors
-    /// * [`AmmPoolError::NonPositiveAmount`] — `amount_in <= 0`.
-    /// * [`AmmPoolError::EmptyPool`]         — either reserve is zero (returns
-    ///   a typed error instead of panicking, unlike the live path).
-    /// * [`AmmPoolError::Overflow`]          — checked arithmetic overflow.
-    pub fn get_swap_quote(
-        env: Env,
+    /// Shared read-only swap quote and guard evaluation used by both
+    /// [`AmmContract::get_swap_quote`] and [`AmmContract::swap_internal`].
+    fn quote_swap(
+        env: &Env,
         amount_in: i128,
-        fee_bps: i128,
         a_for_b: bool,
     ) -> Result<SwapQuote, AmmPoolError> {
         if amount_in <= 0 {
             return Err(AmmPoolError::NonPositiveAmount);
+        }
+
+        // Optional admin floor (default 0 = disabled).
+        let min_swap_in: i128 = env
+            .storage()
+            .persistent()
+            .get(&KEY_MIN_SWAP_IN)
+            .unwrap_or(DEFAULT_MIN_SWAP_IN);
+        if min_swap_in > 0 && amount_in < min_swap_in {
+            return Err(AmmPoolError::AmountBelowMinSwapIn);
         }
 
         let ra: i128 = env.storage().persistent().get(&KEY_RES_A).unwrap_or(0);
@@ -1564,27 +1823,87 @@ impl AmmContract {
             return Err(AmmPoolError::EmptyPool);
         }
 
-        // Same math helper as the live swap path, so quotes are exact.
+        // Read the protocol-owned fee from storage (never caller-supplied).
+        let fee_bps: i128 = env
+            .storage()
+            .persistent()
+            .get(&KEY_FEE_BPS)
+            .unwrap_or(DEFAULT_FEE_BPS);
+
         let (amount_out, fee) = compute_swap_out(ra, rb, amount_in, fee_bps, a_for_b)?;
 
-        let (reserve_a_after, reserve_b_after) = if a_for_b {
-            (
-                ra.checked_add(amount_in).ok_or(AmmPoolError::Overflow)?,
-                rb.checked_sub(amount_out).ok_or(AmmPoolError::Overflow)?,
-            )
+        // Dust-swap guard: reject zero-output swaps so input is never
+        // consumed without an economic exchange of the output asset.
+        if amount_out == 0 {
+            return Err(AmmPoolError::ZeroOutput);
+        }
+
+        let (res_in, res_out) = if a_for_b { (ra, rb) } else { (rb, ra) };
+        let new_in = res_in
+            .checked_add(amount_in)
+            .ok_or(AmmPoolError::Overflow)?;
+        let new_out = res_out
+            .checked_sub(amount_out)
+            .ok_or(AmmPoolError::Overflow)?;
+        let (new_ra, new_rb) = if a_for_b {
+            (new_in, new_out)
         } else {
-            (
-                ra.checked_sub(amount_out).ok_or(AmmPoolError::Overflow)?,
-                rb.checked_add(amount_in).ok_or(AmmPoolError::Overflow)?,
-            )
+            (new_out, new_in)
         };
+
+        // Minimum-liquidity floor guard: only the outgoing reserve decreases
+        // (MIN_LIQUIDITY.md §"Floor only protects the outgoing reserve on swaps").
+        let floor = Self::get_min_liquidity(env.clone());
+        if floor > 0 && new_out < floor {
+            return Err(AmmPoolError::BelowMinLiquidity);
+        }
+
+        assert_k_monotonic(ra, rb, new_ra, new_rb, true)?;
+
+        // ---- Price-impact guard ----
+        // Spot price (out per in) before = res_out / res_in, after =
+        // new_out / new_in.
+        // impact_bps = (1 - new_out * res_in / (res_out * new_in)) * 10_000
+        //            = (ratio_den - ratio_num) * 10_000 / ratio_den
+        let max_impact: u32 = env
+            .storage()
+            .persistent()
+            .get(&KEY_MAX_IMPACT_BPS)
+            .unwrap_or(IMPACT_GUARD_DISABLED);
+        if max_impact != IMPACT_GUARD_DISABLED {
+            let ratio_num = new_out.checked_mul(res_in).ok_or(AmmPoolError::Overflow)?;
+            let ratio_den = res_out.checked_mul(new_in).ok_or(AmmPoolError::Overflow)?;
+            let impact_bps = ratio_den
+                .checked_sub(ratio_num)
+                .and_then(|d| d.checked_mul(10_000))
+                .ok_or(AmmPoolError::Overflow)?
+                / ratio_den;
+            if impact_bps > max_impact as i128 {
+                return Err(AmmPoolError::PriceImpactExceeded);
+            }
+        }
 
         Ok(SwapQuote {
             amount_out,
             fee,
-            reserve_a_after,
-            reserve_b_after,
+            reserve_a_after: new_ra,
+            reserve_b_after: new_rb,
         })
+    }
+
+    /// * [`AmmPoolError::NonPositiveAmount`] — `amount_in <= 0`.
+    /// * [`AmmPoolError::AmountBelowMinSwapIn`] — `amount_in` is below `min_swap_in`.
+    /// * [`AmmPoolError::EmptyPool`]         — either reserve is zero.
+    /// * [`AmmPoolError::ZeroOutput`]        — `amount_out == 0` (dust guard).
+    /// * [`AmmPoolError::BelowMinLiquidity`] — outgoing reserve would drop below `min_liquidity`.
+    /// * [`AmmPoolError::PriceImpactExceeded`] — price impact exceeds `max_impact_bps`.
+    /// * [`AmmPoolError::Overflow`]          — checked arithmetic overflow.
+    pub fn get_swap_quote(
+        env: Env,
+        amount_in: i128,
+        a_for_b: bool,
+    ) -> Result<SwapQuote, AmmPoolError> {
+        Self::quote_swap(&env, amount_in, a_for_b)
     }
 
     /// Read reserves (for testing / inspection).
@@ -2041,6 +2360,30 @@ pub(crate) fn inverse_swap_in(
     sum.checked_div(rb_minus_out)
 }
 
+/// Minimum amount of asset B that must be repaid for a B→A flash swap that
+/// borrowed `amount_out` units of asset A.
+///
+/// The pool state before the flash: `(ra, rb)`.  After the optimistic debit:
+/// `ra' = ra − amount_out`, `rb' = rb`.  For the invariant to hold after repay:
+///
+/// ```text
+/// ra' × (rb + amount_in_b) ≥ ra × rb
+/// ⟹  amount_in_b ≥ rb × amount_out / (ra − amount_out)   [ceiling]
+/// ```
+///
+/// This is `inverse_swap_in(rb, ra, amount_out, fee_bps)` — same formula with
+/// reserve roles swapped.
+#[cfg(test)]
+pub(crate) fn inverse_swap_in_b_for_a(
+    ra: i128,
+    rb: i128,
+    amount_out: i128,
+    fee_bps: i128,
+) -> Option<i128> {
+    // Swap the reserve arguments so the symmetric formula applies.
+    inverse_swap_in(rb, ra, amount_out, fee_bps)
+}
+
 // ---------------------------------------------------------------------------
 // Tests: fuzz-style sweeping of reserves and swap amounts
 // ---------------------------------------------------------------------------
@@ -2258,8 +2601,6 @@ mod swap_symmetry_test;
 
 #[cfg(test)]
 mod dust_swap_guard_test;
-#[cfg(test)]
-mod dynamic_fee_test;
 #[cfg(test)]
 mod inverse_swap_proptest;
 #[cfg(test)]

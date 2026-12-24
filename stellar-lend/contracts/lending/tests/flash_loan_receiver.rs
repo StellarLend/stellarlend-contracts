@@ -1,15 +1,30 @@
-// TODO(ci): re-enable — uses removed soroban-sdk APIs (`Env::invoker`, untyped `into_val`); does not compile against soroban-sdk 25.
-#![cfg(all(test, any()))]
-#![no_std]
+//! Flash loan receiver contracts for integration tests.
+//!
+//! Each receiver implements the `on_flash_loan` callback expected by
+//! `LendingContract::flash_loan`.  Soroban 25 removed `Env::invoker`; the
+//! lending contract address is now stored in instance storage during test
+//! setup and read back inside the callback.
+
+#![cfg(test)]
 
 use soroban_sdk::{contract, contractimpl, Address, Bytes, Env, Symbol};
+use stellarlend_lending::{LendingContract, LendingContractClient};
 
-/// Honest flash loan receiver that repays the full amount + fee.
+// ── HonestReceiver ────────────────────────────────────────────────────────────
+
+/// Repays the full `amount + fee` via `soroban_sdk::token::Client::transfer`.
 #[contract]
 pub struct HonestReceiver;
 
 #[contractimpl]
 impl HonestReceiver {
+    /// Store the lending contract address so `on_flash_loan` can read it.
+    pub fn set_lending_contract(env: Env, lending_contract: Address) {
+        env.storage()
+            .instance()
+            .set(&Symbol::new(&env, "lending"), &lending_contract);
+    }
+
     pub fn on_flash_loan(
         env: Env,
         _initiator: Address,
@@ -18,24 +33,37 @@ impl HonestReceiver {
         fee: i128,
         _params: Bytes,
     ) {
-        // Transfer back amount + fee to the lending contract
+        // The token was transferred to this contract by flash_loan; repay
+        // amount + fee back to the lending contract.
+        let lending: Address = env
+            .storage()
+            .instance()
+            .get(&Symbol::new(&env, "lending"))
+            .expect("HonestReceiver: lending contract not configured");
+
+        let total_repay = amount
+            .checked_add(fee)
+            .expect("HonestReceiver: repayment overflow");
+
         let token = soroban_sdk::token::Client::new(&env, &asset);
-        let lending_contract = env.invoker();
-        let total_repay = amount + fee;
-        token.transfer(
-            &env.current_contract_address(),
-            &lending_contract,
-            &total_repay,
-        );
+        token.transfer(&env.current_contract_address(), &lending, &total_repay);
     }
 }
 
-/// Underpaying receiver that returns less than amount + fee.
+// ── UnderpayingReceiver ───────────────────────────────────────────────────────
+
+/// Returns only half of `amount + fee`.
 #[contract]
 pub struct UnderpayingReceiver;
 
 #[contractimpl]
 impl UnderpayingReceiver {
+    pub fn set_lending_contract(env: Env, lending_contract: Address) {
+        env.storage()
+            .instance()
+            .set(&Symbol::new(&env, "lending"), &lending_contract);
+    }
+
     pub fn on_flash_loan(
         env: Env,
         _initiator: Address,
@@ -44,24 +72,36 @@ impl UnderpayingReceiver {
         fee: i128,
         _params: Bytes,
     ) {
-        // Return only half of what's required
-        let token = soroban_sdk::token::Client::new(&env, &asset);
-        let lending_contract = env.invoker();
+        let lending: Address = env
+            .storage()
+            .instance()
+            .get(&Symbol::new(&env, "lending"))
+            .expect("UnderpayingReceiver: lending contract not configured");
+
         let partial_repay = (amount + fee) / 2;
-        token.transfer(
-            &env.current_contract_address(),
-            &lending_contract,
-            &partial_repay,
-        );
+        if partial_repay > 0 {
+            let token = soroban_sdk::token::Client::new(&env, &asset);
+            token.transfer(&env.current_contract_address(), &lending, &partial_repay);
+        }
     }
 }
 
-/// Reentrant receiver that attempts to call deposit during the flash loan callback.
+// ── ReentrantReceiver ─────────────────────────────────────────────────────────
+
+/// Attempts to call `deposit` on the lending contract from inside the callback
+/// (should be blocked by FlashActive reentrancy guard) and still repays in
+/// full so the flash loan itself can succeed.
 #[contract]
 pub struct ReentrantReceiver;
 
 #[contractimpl]
 impl ReentrantReceiver {
+    pub fn set_lending_contract(env: Env, lending_contract: Address) {
+        env.storage()
+            .instance()
+            .set(&Symbol::new(&env, "lending"), &lending_contract);
+    }
+
     pub fn on_flash_loan(
         env: Env,
         _initiator: Address,
@@ -70,23 +110,22 @@ impl ReentrantReceiver {
         fee: i128,
         _params: Bytes,
     ) {
-        let lending_contract = env.invoker();
-        let user = env.current_contract_address();
+        let lending: Address = env
+            .storage()
+            .instance()
+            .get(&Symbol::new(&env, "lending"))
+            .expect("ReentrantReceiver: lending contract not configured");
 
-        // Try to call deposit on the lending contract (should fail with reentrancy error)
-        let _result: Result<(), soroban_sdk::Val> = env.try_invoke_contract(
-            &lending_contract,
-            &Symbol::new(&env, "deposit"),
-            soroban_sdk::vec![&env, user.into_val(&env), 100i128.into_val(&env)],
-        );
+        // Attempt a reentrant deposit — this should fail with FlashLoanReentrancy.
+        let this = env.current_contract_address();
+        let client = LendingContractClient::new(&env, &lending);
+        let _ = client.try_deposit(&this, &1_i128);
 
-        // Still repay to avoid other errors
+        // Still repay in full so the outer flash_loan does not error on balance.
+        let total_repay = amount
+            .checked_add(fee)
+            .expect("ReentrantReceiver: repayment overflow");
         let token = soroban_sdk::token::Client::new(&env, &asset);
-        let total_repay = amount + fee;
-        token.transfer(
-            &env.current_contract_address(),
-            &lending_contract,
-            &total_repay,
-        );
+        token.transfer(&this, &lending, &total_repay);
     }
 }

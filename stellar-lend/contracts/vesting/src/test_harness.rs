@@ -410,6 +410,16 @@ impl VestingContract {
         result
     }
 
+    pub fn get_grant_count(&self, grantee: &str) -> u32 {
+        let grantee_addr = self.get_address(grantee);
+        self.client.get_grant_count(&grantee_addr)
+    }
+
+    pub fn get_grant_at(&self, grantee: &str, index: u32) -> Option<Grant> {
+        let grantee_addr = self.get_address(grantee);
+        self.client.get_grant_at(&grantee_addr, &index).map(|g| self.map_grant(g))
+    }
+
     pub fn balance_of(&self, account: &str) -> u128 {
         let account_addr = self.get_address(account);
         self.token_client.balance(&account_addr) as u128
