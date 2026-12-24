@@ -14,7 +14,7 @@
  *    erase the Address/Contract implementations.
  *  - The `mockServer` variable is refreshed in beforeEach by assigning a new
  *    plain-object literal.  The Server constructor closure reads the outer
- *    binding so every `new SorobanRpc.Server()` call sees the new object.
+ *    binding so every `new rpc.Server()` call sees the new object.
  *  - Api helper return values (isSimulationError/isSimulationSuccess) are reset
  *    to happy-path defaults in beforeEach via vi.mocked().mockReturnValue().
  */
@@ -32,7 +32,7 @@ import type { AggregatedPrice } from "../src/types/index.js";
 // Mutable mock-server factory
 //
 // We reassign `mockServer` in beforeEach so each test starts from a clean,
-// "all-happy" state.  The SorobanRpc.Server mock factory uses the outer
+// "all-happy" state.  The rpc.Server mock factory uses the outer
 // reference, so the reassignment is immediately visible.
 // ---------------------------------------------------------------------------
 let mockServer = {
@@ -67,7 +67,7 @@ vi.mock("@stellar/stellar-sdk", () => ({
   Contract: vi.fn().mockImplementation(() => ({
     call: vi.fn().mockReturnValue({}),
   })),
-  SorobanRpc: {
+  rpc: {
     Server: vi.fn().mockImplementation(() => mockServer),
     Api: {
       isSimulationError: vi.fn().mockReturnValue(false),
@@ -123,8 +123,8 @@ function resetMockServer() {
 
 async function resetApiMocks() {
   const sdk = await import("@stellar/stellar-sdk");
-  vi.mocked(sdk.SorobanRpc.Api.isSimulationError).mockReturnValue(false);
-  vi.mocked(sdk.SorobanRpc.Api.isSimulationSuccess).mockReturnValue(true);
+  vi.mocked(sdk.rpc.Api.isSimulationError).mockReturnValue(false);
+  vi.mocked(sdk.rpc.Api.isSimulationSuccess).mockReturnValue(true);
 }
 
 // ---------------------------------------------------------------------------
@@ -678,7 +678,7 @@ describe("ContractUpdater – Failure-Path & Boundary Coverage", () => {
 
     it("returns failure when simulateTransaction returns an error response", async () => {
       const sdk = await import("@stellar/stellar-sdk");
-      vi.mocked(sdk.SorobanRpc.Api.isSimulationError).mockReturnValue(true);
+      vi.mocked(sdk.rpc.Api.isSimulationError).mockReturnValue(true);
 
       const updater = makeUpdater({ maxRetries: 1 });
       const result = await updater.updatePrice("XLM", 150_000n, 1_700_000_000);
@@ -689,8 +689,8 @@ describe("ContractUpdater – Failure-Path & Boundary Coverage", () => {
 
     it("returns failure when simulation is neither error nor success", async () => {
       const sdk = await import("@stellar/stellar-sdk");
-      vi.mocked(sdk.SorobanRpc.Api.isSimulationError).mockReturnValue(false);
-      vi.mocked(sdk.SorobanRpc.Api.isSimulationSuccess).mockReturnValue(false);
+      vi.mocked(sdk.rpc.Api.isSimulationError).mockReturnValue(false);
+      vi.mocked(sdk.rpc.Api.isSimulationSuccess).mockReturnValue(false);
 
       const updater = makeUpdater({ maxRetries: 1 });
       const result = await updater.updatePrice("XLM", 150_000n, 1_700_000_000);
@@ -743,7 +743,7 @@ describe("ContractUpdater – Failure-Path & Boundary Coverage", () => {
   describe("Simulation Error Branches", () => {
     it('isSimulationError branch: error contains "Simulation failed"', async () => {
       const sdk = await import("@stellar/stellar-sdk");
-      vi.mocked(sdk.SorobanRpc.Api.isSimulationError).mockReturnValue(true);
+      vi.mocked(sdk.rpc.Api.isSimulationError).mockReturnValue(true);
       mockServer.simulateTransaction.mockResolvedValue({
         error: "contract panic",
       });
@@ -757,8 +757,8 @@ describe("ContractUpdater – Failure-Path & Boundary Coverage", () => {
 
     it('!isSimulationSuccess branch: error contains "did not succeed"', async () => {
       const sdk = await import("@stellar/stellar-sdk");
-      vi.mocked(sdk.SorobanRpc.Api.isSimulationError).mockReturnValue(false);
-      vi.mocked(sdk.SorobanRpc.Api.isSimulationSuccess).mockReturnValue(false);
+      vi.mocked(sdk.rpc.Api.isSimulationError).mockReturnValue(false);
+      vi.mocked(sdk.rpc.Api.isSimulationSuccess).mockReturnValue(false);
 
       const updater = makeUpdater({ maxRetries: 1 });
       const result = await updater.updatePrice("XLM", 150_000n, 1_700_000_000);

@@ -2,16 +2,20 @@
 #![allow(clippy::too_many_arguments)]
 #![allow(clippy::duplicated_attributes)]
 
+mod admin;
 mod audit_log;
+mod borrower_index;
 #[cfg(test)]
 pub mod authorization;
 mod cross_asset;
+pub mod oracle;
 pub mod debt;
-mod events;
+pub mod events;
 #[cfg(test)]
 pub mod flash_loan_state;
 #[cfg(test)]
 pub mod invariants;
+mod liquidation;
 pub mod math;
 #[cfg(test)]
 pub mod operation_tracker;
@@ -24,12 +28,9 @@ pub mod upgrade;
 #[cfg(test)]
 pub mod validation;
 
-// TODO(ci): re-enable — event_schema_versioning_test targets an older event
-// schema (`timestamp` fields, `to_xdr` on contracttype events) that no longer
-// matches `events.rs`; it does not compile against the current structs.
 #[cfg(test)]
 mod adversarial_scenarios_test;
-#[cfg(all(test, any()))]
+#[cfg(test)]
 mod event_schema_versioning_test;
 #[cfg(test)]
 mod governance_audit_test;
@@ -137,6 +138,8 @@ mod liquidation_params_test;
 #[cfg(test)]
 mod liquidation_sequence_invariant_test;
 #[cfg(test)]
+mod preview_liquidation_test;
+#[cfg(test)]
 mod max_borrow_proptest;
 #[cfg(test)]
 mod migration_event_test;
@@ -221,6 +224,10 @@ mod withdraw_overflow_test;
 mod withdraw_reserve_test;
 #[cfg(test)]
 mod zero_amount_semantics_test;
+pub(crate) use admin::{
+    check_emergency_status, check_pause_status, pause_is_active, read_emergency_state,
+    set_emergency_state_internal,
+};
 use debt::{
     borrow_amount, cached_borrow_rate, effective_debt, load_borrow_index, load_debt, repay_amount,
     save_debt, touch_borrow_index, DebtPosition,
@@ -228,7 +235,7 @@ use debt::{
 #[cfg(test)]
 use debt::DEFAULT_APR_BPS;
 use events::{
-    emit_admin_accepted, emit_admin_proposed, emit_asset_isolation_set, emit_bad_debt_increased,
+    emit_asset_isolation_set, emit_bad_debt_increased,
     emit_borrow, emit_config_backup, emit_config_restore, emit_config_set, emit_deposit,
     emit_deposit_cap_set, emit_flash_loan, emit_flash_loan_repaid, emit_insurance_funded,
     emit_insurance_share_set, emit_liquidation_grace_period_set, emit_liquidation_threshold_set,
@@ -243,6 +250,9 @@ use soroban_sdk::{
 
 // Re-export the canonical LendingError from common crate
 pub use stellar_lend_common::LendingError;
+
+// Re-export oracle helpers needed by cross_asset.rs and other crate modules.
+pub(crate) use oracle::max_age_for;
 
 const PERSISTENT_TTL_LEDGERS: u32 = 1_000_000;
 const DEFAULT_DEPOSIT_CAP: i128 = 1_000_000_000_000;
@@ -279,21 +289,21 @@ pub const ORACLE_PRICE_SCALE: i128 = 10_000_000;
 pub const MAX_CLOSE_FACTOR_BPS: i128 = 7500;
 /// Maximum protocol reserve factor (50% of gross accrued interest).
 pub const MAX_RESERVE_FACTOR_BPS: i128 = 5000;
-const DEFAULT_ORACLE_MAX_AGE_SECS: u64 = 3600;
+pub(crate) const DEFAULT_ORACLE_MAX_AGE_SECS: u64 = 3600;
 /// Lower bound accepted by [`LendingContract::set_oracle_max_age`]. A max age
 /// of zero would treat every price as instantly stale and brick borrowing.
-const MIN_ORACLE_MAX_AGE_SECS: u64 = 60;
+pub(crate) const MIN_ORACLE_MAX_AGE_SECS: u64 = 60;
 /// Upper bound accepted by [`LendingContract::set_oracle_max_age`].
-const MAX_ORACLE_MAX_AGE_SECS: u64 = 24 * 3600;
+pub(crate) const MAX_ORACLE_MAX_AGE_SECS: u64 = 24 * 3600;
 /// Default length of the windowed deviation guard used by
 /// [`LendingContract::set_price`] when [`DataKey::MoveWindowSecs`] is unset.
-const DEFAULT_MOVE_WINDOW_SECS: u64 = 3600;
+pub(crate) const DEFAULT_MOVE_WINDOW_SECS: u64 = 3600;
 /// Lower bound accepted by [`LendingContract::set_move_window_secs`].
-const MIN_MOVE_WINDOW_SECS: u64 = 1;
+pub(crate) const MIN_MOVE_WINDOW_SECS: u64 = 1;
 /// Upper bound accepted by [`LendingContract::set_move_window_secs`].
-const MAX_MOVE_WINDOW_SECS: u64 = 24 * 3600;
-const ORACLE_SIGNATURE_DOMAIN: &[u8] = b"StellarLendOracle:v2";
-const BPS_DENOM: i128 = 10_000;
+pub(crate) const MAX_MOVE_WINDOW_SECS: u64 = 24 * 3600;
+pub(crate) const ORACLE_SIGNATURE_DOMAIN: &[u8] = b"StellarLendOracle:v2";
+pub(crate) const BPS_DENOM: i128 = 10_000;
 const SCHEMA_VERSION_V1: u32 = 1;
 const DEFAULT_MAX_FLASH_BPS: i128 = 5_000;
 /// Maximum number of elements allowed in a [`LendingContract::receive`]
@@ -315,7 +325,7 @@ pub const MAX_LIQUIDATION_GRACE_PERIOD_SECS: u64 = 30 * 24 * 3600;
 ///
 /// Legacy [`AssetParams`] entries (written by [`LendingContract::set_asset_params`])
 /// predate the `decimals` field, and the Lending oracle prices every asset on a
-/// 7-decimal scale, so 7 is the historical — and correct — default. Assets
+/// 7-decimal scale, so 7 is the historical â€” and correct â€” default. Assets
 /// configured through [`LendingContract::set_asset_params_v2`] carry their own
 /// value instead.
 pub const DEFAULT_ASSET_DECIMALS: u32 = 7;
@@ -391,6 +401,12 @@ pub enum DataKey {
     BorrowerCount,
     // Number of allocated borrower pages (instance).
     BorrowerPageCount,
+    // Cursor for bounded position migration batches.
+    BorrowerMigrationPage,
+    // Cursor for bounded reserve-factor checkpoint batches.
+    BorrowerCheckpointPage,
+    // O(1) persistent membership marker for the borrower index.
+    IsBorrower(Address),
     // Set once legacy `BorrowerList` has been migrated into pages.
     BorrowerListMigrated,
     // Per-asset total outstanding debt (cross-asset tracking).
@@ -718,7 +734,7 @@ pub enum ProtocolAction {
 //
 // 1. Its collateral contribution is capped so that total debt backed by this
 //    asset never exceeds `isolation_debt_ceiling`.
-// 2. It cannot be combined with other collateral to amplify borrowing power —
+// 2. It cannot be combined with other collateral to amplify borrowing power â€”
 //    if a user's position contains an isolated collateral asset the health check
 //    uses *only* that asset's weighted value to evaluate additional borrows
 //    against the ceiling.
@@ -834,13 +850,34 @@ pub struct PositionSummary {
 }
 
 // Versioned position view that reports stale or unavailable valuation prices.
-#[contracttype(export = false)]
+#[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PositionSummaryV2 {
     pub collateral: i128,
     pub debt: i128,
     pub health_factor: i128,
     pub price_stale: bool,
+}
+
+/// Reason codes returned by [LendingContract::preview_liquidation].
+pub const LIQUIDATION_PREVIEW_OK: u32 = 0;
+pub const LIQUIDATION_PREVIEW_HEALTHY: u32 = 1;
+pub const LIQUIDATION_PREVIEW_GRACE_PERIOD: u32 = 2;
+pub const LIQUIDATION_PREVIEW_STALE_PRICE: u32 = 3;
+pub const LIQUIDATION_PREVIEW_PAUSED: u32 = 4;
+pub const LIQUIDATION_PREVIEW_INVALID_AMOUNT: u32 = 5;
+pub const LIQUIDATION_PREVIEW_NOT_INITIALIZED: u32 = 6;
+
+/// Read-only simulation result returned by [LendingContract::preview_liquidation].
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiquidationPreview {
+    pub liquidatable: bool,
+    pub reason_code: u32,
+    pub max_repay: i128,
+    pub repay_used: i128,
+    pub collateral_seized: i128,
+    pub bonus: i128,
 }
 
 #[contracttype]
@@ -969,7 +1006,7 @@ pub struct LendingContract;
 #[allow(clippy::too_many_arguments)]
 #[contractimpl]
 impl LendingContract {
-    // One-time contract initialization — sets the protocol admin and seeds
+    // One-time contract initialization â€” sets the protocol admin and seeds
     // the emergency state to [`EmergencyState::Normal`].
     //
     // # Errors
@@ -1017,7 +1054,7 @@ impl LendingContract {
     //
     // Extends instance storage TTL and all core global persistent keys (TotalDebt,
     // TotalDeposits, BadDebt, DepositCap, UtilizationHistory, and configured asset keys).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testutils"))]
     pub fn bump_ttl(env: Env) -> Result<(), LendingError> {
         require_initialized(&env)?;
         ttl::extend_instance_ttl(&env);
@@ -1027,7 +1064,7 @@ impl LendingContract {
 
     // Admin-free, permissionless keeper entrypoint to extend instance TTL and persistent keys
     // for a specific asset.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testutils"))]
     pub fn bump_asset_ttl(env: Env, asset: Address) -> Result<(), LendingError> {
         require_initialized(&env)?;
         ttl::extend_instance_ttl(&env);
@@ -1049,7 +1086,7 @@ impl LendingContract {
     // does not write cache entries, and does not mutate rate-model storage. When
     // smoothing has never been initialized, all numeric state fields return `0`
     // with `schema_version = 1`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testutils"))]
     pub fn get_rate_smoothing_state(env: Env) -> RateSmoothingState {
         RateSmoothingState {
             schema_version: SCHEMA_VERSION_V1,
@@ -1073,18 +1110,7 @@ impl LendingContract {
 
     // Set the configured oracle pubkey used to verify signed price updates.
     pub fn set_oracle_pubkey(env: Env, pubkey: BytesN<32>) -> Result<(), LendingError> {
-        require_initialized(&env)?;
-        assert_admin(&env)?;
-        let old_pubkey: Option<BytesN<32>> = env.storage().instance().get(&DataKey::OraclePubKey);
-        env.storage()
-            .instance()
-            .set(&DataKey::OraclePubKey, &pubkey);
-        OraclePubKeySetEvent {
-            old_pubkey,
-            new_pubkey: pubkey,
-        }
-        .publish(&env);
-        Ok(())
+        oracle::set_oracle_pubkey(&env, pubkey)
     }
 
     // Returns the currently configured oracle pubkey, if set.
@@ -1112,141 +1138,17 @@ impl LendingContract {
         timestamp: u64,
         signature: BytesN<64>,
     ) -> Result<(), LendingError> {
-        require_initialized(&env)?;
-        require_price_relayer_or_admin(&env, &caller)?;
-        if price <= 0 {
-            return Err(LendingError::InvalidAmount);
-        }
-        // Retrieve optional bounds
-        let min_opt: Option<i128> = env
-            .storage()
-            .persistent()
-            .get(&DataKey::PriceMin(asset.clone()));
-        let max_opt: Option<i128> = env
-            .storage()
-            .persistent()
-            .get(&DataKey::PriceMax(asset.clone()));
-        if let Some(min) = min_opt {
-            if price < min {
-                return Err(LendingError::PriceOutOfBounds);
-            }
-        }
-        if let Some(max) = max_opt {
-            if price > max {
-                return Err(LendingError::PriceOutOfBounds);
-            }
-        }
-
-        let max_age = max_age_for(&env, &asset);
-        let now = env.ledger().timestamp();
-        if timestamp > now || now > timestamp.saturating_add(max_age) {
-            return Err(LendingError::StaleOracleTimestamp);
-        }
-        // Load the existing record once. The freshness and retry policy is:
-        // 1. A strictly older timestamp can never overwrite a newer record.
-        // 2. Two different prices can never share the same timestamp.
-        // 3. Replaying the exact current (price, timestamp) is an idempotent
-        //    retry: it is not an error, but it also does not mutate state.
-        let existing_record: Option<PriceRecord> = env
-            .storage()
-            .persistent()
-            .get(&DataKey::OraclePrice(asset.clone()));
-        if let Some(last) = existing_record.as_ref() {
-            if timestamp < last.timestamp {
-                return Err(LendingError::OracleReplay);
-            }
-            if timestamp == last.timestamp && price != last.price {
-                return Err(LendingError::OracleReplay);
-            }
-            if timestamp == last.timestamp && price == last.price {
-                return Ok(());
-            }
-        }
-
-        // Velocity guards. Both run before the expensive signature
-        // verification, along with the other input checks.
-        let max_move_bps: Option<i128> = env
-            .storage()
-            .instance()
-            .get::<DataKey, i128>(&DataKey::MaxMoveBps)
-            .filter(|&bps| bps > 0);
-
-        // Per-update move-cap circuit breaker (relative to the previous update).
-        if let Some(max_move_bps) = max_move_bps {
-            if let Some(last) = existing_record.as_ref() {
-                if bps_move(price, last.price)? > max_move_bps {
-                    return Err(LendingError::MaxMoveBpsExceeded);
-                }
-            }
-        }
-
-        // Time-windowed deviation guard (relative to the window anchor). The
-        // anchor is reset once `move_window_secs` has elapsed, at which point a
-        // move of up to `max_move_bps` from the new anchor is permitted. When no
-        // cap is configured (or the asset has no prior record) the anchor is
-        // simply (re)seeded and no deviation check applies.
-        let window = move_window_secs(&env);
-        let existing_anchor: Option<OracleAnchor> = env
-            .storage()
-            .persistent()
-            .get(&DataKey::OracleAnchor(asset.clone()));
-        let anchor_expired = match existing_anchor.as_ref() {
-            Some(anchor) => now.saturating_sub(anchor.timestamp) >= window,
-            None => true,
-        };
-        match (max_move_bps, existing_anchor.as_ref()) {
-            (Some(max_move_bps), Some(anchor)) if !anchor_expired => {
-                if bps_move(price, anchor.price)? > max_move_bps {
-                    return Err(LendingError::MaxMoveBpsExceeded);
-                }
-            }
-            (Some(_), Some(_)) => {
-                // Window elapsed: reseed the anchor at the new price.
-                env.storage().persistent().set(
-                    &DataKey::OracleAnchor(asset.clone()),
-                    &OracleAnchor { price, timestamp },
-                );
-            }
-            (Some(_), None) => {
-                // First observed price for this asset seeds the anchor.
-                env.storage().persistent().set(
-                    &DataKey::OracleAnchor(asset.clone()),
-                    &OracleAnchor { price, timestamp },
-                );
-            }
-            (None, _) => {}
-        }
-
-        let oracle_pubkey: BytesN<32> = env
-            .storage()
-            .instance()
-            .get(&DataKey::OraclePubKey)
-            .ok_or(LendingError::OraclePubkeyNotSet)?;
-
-        let payload = Self::oracle_price_signature_payload(&env, &asset, price, timestamp);
-        // `Crypto::ed25519_verify` traps the transaction when the signature is
-        // not valid for `(oracle_pubkey, payload)`, so completing the call is
-        // itself the proof that the caller holds the oracle key for this exact
-        // payload.
-        env.crypto()
-            .ed25519_verify(&oracle_pubkey, &payload, &signature);
-
-        env.storage().persistent().set(
-            &DataKey::OraclePrice(asset.clone()),
-            &PriceRecord { price, timestamp },
-        );
-        crate::ttl::bump_global(&env, &DataKey::OraclePrice(asset.clone()));
-        Ok(())
+        oracle::set_price(&env, caller, asset, price, timestamp, signature)
     }
 
     pub fn get_price_record(env: Env, asset: Address) -> Option<PriceRecord> {
-        env.storage().persistent().get(&DataKey::OraclePrice(asset))
+        oracle::get_price_record(&env, asset)
     }
 
     // Return the ed25519 signing payload for a price update.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testutils"))]
     pub fn oracle_payload(env: Env, asset: Address, price: i128, timestamp: u64) -> Bytes {
-        Self::oracle_price_signature_payload(&env, &asset, price, timestamp)
+        oracle::oracle_payload(&env, asset, price, timestamp)
     }
 
     // Build the v2 ed25519 signing payload for a price update.
@@ -1263,8 +1165,8 @@ impl LendingContract {
     // contract_xdr              (variable)
     // u32_be(len(asset_xdr))    (4 bytes)
     // asset_xdr                 (variable)
-    // price_i128_be             (16 bytes fixed — no length prefix needed)
-    // timestamp_u64_be          (8 bytes  fixed — no length prefix needed)
+    // price_i128_be             (16 bytes fixed â€” no length prefix needed)
+    // timestamp_u64_be          (8 bytes  fixed â€” no length prefix needed)
     // ```
     pub(crate) fn oracle_price_signature_payload(
         env: &Env,
@@ -1272,23 +1174,7 @@ impl LendingContract {
         price: i128,
         timestamp: u64,
     ) -> Bytes {
-        let contract_xdr = env.current_contract_address().to_xdr(env);
-        let contract_len = contract_xdr.len();
-        let asset_xdr = asset.to_xdr(env);
-        let asset_len = asset_xdr.len();
-        let network_id = env.ledger().network_id();
-
-        let mut payload = Bytes::new(env);
-        payload.append(&Bytes::from_slice(env, ORACLE_SIGNATURE_DOMAIN));
-        payload.append(&Bytes::from_slice(env, &network_id.to_array()));
-        payload.append(&Bytes::from_slice(env, &contract_len.to_be_bytes()));
-        payload.append(&contract_xdr);
-        payload.append(&Bytes::from_slice(env, &asset_len.to_be_bytes()));
-        payload.append(&asset_xdr);
-        // Fixed-width fields need no length prefix
-        payload.append(&Bytes::from_slice(env, &price.to_be_bytes()));
-        payload.append(&Bytes::from_slice(env, &timestamp.to_be_bytes()));
-        payload
+        oracle::oracle_price_signature_payload(env, asset, price, timestamp)
     }
 
     fn get_flash_fee_bps(env: &Env) -> i128 {
@@ -1306,26 +1192,7 @@ impl LendingContract {
     }
 
     pub fn set_max_move_bps(env: Env, max_move_bps: i128) -> Result<(), LendingError> {
-        let admin = require_stored_admin(&env)?;
-
-        if !(0..=BPS_DENOM).contains(&max_move_bps) {
-            return Err(LendingError::InvalidAmount);
-        }
-        env.storage()
-            .instance()
-            .set(&DataKey::MaxMoveBps, &max_move_bps);
-        MaxMoveBpsSetEvent { max_move_bps }.publish(&env);
-
-        // Record audit entry
-        #[cfg(test)]
-        audit_log::record_audit_entry(
-            &env,
-            String::from_str(&env, "set_max_move_bps"),
-            admin,
-            None,
-        );
-
-        Ok(())
+        oracle::set_max_move_bps(&env, max_move_bps)
     }
 
     pub fn get_max_move_bps(env: Env) -> Option<i128> {
@@ -1341,29 +1208,7 @@ impl LendingContract {
     // of range.
     // Set per-asset max oracle price age in seconds (admin-only).
     pub fn set_oracle_max_age(env: Env, asset: Address, secs: u64) -> Result<(), LendingError> {
-        let admin = require_stored_admin(&env)?;
-
-        if !(MIN_ORACLE_MAX_AGE_SECS..=MAX_ORACLE_MAX_AGE_SECS).contains(&secs) {
-            return Err(LendingError::InvalidAmount);
-        }
-        env.storage()
-            .persistent()
-            .set(&DataKey::OracleMaxAge(asset.clone()), &secs);
-        OracleMaxAgeSetEvent {
-            asset,
-            max_age_secs: secs,
-        }
-        .publish(&env);
-
-        #[cfg(test)]
-        audit_log::record_audit_entry(
-            &env,
-            String::from_str(&env, "set_oracle_max_age"),
-            admin,
-            None,
-        );
-
-        Ok(())
+        oracle::set_oracle_max_age(&env, asset, secs)
     }
 
     // Read the configured per-asset max oracle age, if set.
@@ -1378,33 +1223,12 @@ impl LendingContract {
     // [MIN_MOVE_WINDOW_SECS, MAX_MOVE_WINDOW_SECS] (1 s to 24 h).
     // Set the windowed deviation guard length in seconds (admin-only).
     pub fn set_move_window_secs(env: Env, secs: u64) -> Result<(), LendingError> {
-        let admin = require_stored_admin(&env)?;
-
-        if !(MIN_MOVE_WINDOW_SECS..=MAX_MOVE_WINDOW_SECS).contains(&secs) {
-            return Err(LendingError::InvalidAmount);
-        }
-        env.storage()
-            .instance()
-            .set(&DataKey::MoveWindowSecs, &secs);
-        MoveWindowSetEvent {
-            move_window_secs: secs,
-        }
-        .publish(&env);
-
-        #[cfg(test)]
-        audit_log::record_audit_entry(
-            &env,
-            String::from_str(&env, "set_move_window_secs"),
-            admin,
-            None,
-        );
-
-        Ok(())
+        oracle::set_move_window_secs(&env, secs)
     }
 
     // Read the configured windowed-deviation window length in seconds.
     pub fn get_move_window_secs(env: Env) -> u64 {
-        move_window_secs(&env)
+        oracle::move_window_secs(&env)
     }
 
     // Separates the always-online oracle relayer key from the admin key. The
@@ -1412,25 +1236,7 @@ impl LendingContract {
     // payload; the role only gates who may submit an otherwise-valid update.
     // Set the optional price relayer address (admin-only).
     pub fn set_price_relayer(env: Env, relayer: Address) -> Result<(), LendingError> {
-        let admin = require_stored_admin(&env)?;
-
-        env.storage()
-            .instance()
-            .set(&DataKey::PriceRelayer, &relayer);
-        PriceRelayerSetEvent {
-            relayer: relayer.clone(),
-        }
-        .publish(&env);
-
-        #[cfg(test)]
-        audit_log::record_audit_entry(
-            &env,
-            String::from_str(&env, "set_price_relayer"),
-            admin,
-            None,
-        );
-
-        Ok(())
+        oracle::set_price_relayer(&env, relayer)
     }
 
     // Read the configured price relayer, if any.
@@ -1439,7 +1245,7 @@ impl LendingContract {
     }
 
     // Set the maximum flash-loan utilization ratio in basis points (admin-only).
-    // The requested amount must not exceed `max_flash_bps × available_liquidity / 10000`.
+    // The requested amount must not exceed `max_flash_bps Ã— available_liquidity / 10000`.
     pub fn set_max_flash_bps(env: Env, max_flash_bps: i128) -> Result<(), LendingError> {
         let admin = require_stored_admin(&env)?;
 
@@ -1452,7 +1258,7 @@ impl LendingContract {
         MaxFlashBpsSetEvent { max_flash_bps }.publish(&env);
 
         // Record audit entry
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testutils"))]
         audit_log::record_audit_entry(
             &env,
             String::from_str(&env, "set_max_flash_bps"),
@@ -1463,7 +1269,7 @@ impl LendingContract {
         Ok(())
     }
 
-    // Set per‑asset price bounds (admin‑only).
+    // Set perâ€‘asset price bounds (adminâ€‘only).
     // `min_price` must be > 0 and less than `max_price`.
     //
     // If the asset already has a stored price, the new bounds must contain it,
@@ -1479,49 +1285,7 @@ impl LendingContract {
         max_price: i128,
         force: bool,
     ) -> Result<(), LendingError> {
-        let admin = require_stored_admin(&env)?;
-
-        if min_price <= 0 || max_price <= 0 || min_price >= max_price {
-            return Err(LendingError::InvalidAmount);
-        }
-
-        if !force {
-            if let Some(current) = env
-                .storage()
-                .persistent()
-                .get::<_, PriceRecord>(&DataKey::OraclePrice(asset.clone()))
-            {
-                if current.price < min_price || current.price > max_price {
-                    return Err(LendingError::PriceOutOfBounds);
-                }
-            }
-        }
-
-        env.storage()
-            .persistent()
-            .set(&DataKey::PriceMin(asset.clone()), &min_price);
-        crate::ttl::bump_global(&env, &DataKey::PriceMin(asset.clone()));
-        env.storage()
-            .persistent()
-            .set(&DataKey::PriceMax(asset.clone()), &max_price);
-        crate::ttl::bump_global(&env, &DataKey::PriceMax(asset.clone()));
-        PriceBoundsSetEvent {
-            asset,
-            min_price,
-            max_price,
-        }
-        .publish(&env);
-
-        // Record audit entry
-        #[cfg(test)]
-        audit_log::record_audit_entry(
-            &env,
-            String::from_str(&env, "set_price_bounds"),
-            admin,
-            None,
-        );
-
-        Ok(())
+        oracle::set_price_bounds(&env, asset, min_price, max_price, force)
     }
 
     // Retrieve price bounds for an asset. Returns `(Option<min>, Option<max>)`.
@@ -1543,14 +1307,7 @@ impl LendingContract {
     //
     // Replaces any existing pending admin proposal.
     pub fn propose_admin(env: Env, new_admin: Address) -> Result<(), LendingError> {
-        require_initialized(&env)?;
-        let current_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
-        current_admin.require_auth();
-        env.storage()
-            .instance()
-            .set(&DataKey::PendingAdmin, &new_admin);
-        emit_admin_proposed(&env, &current_admin, &new_admin);
-        Ok(())
+        admin::propose_admin(&env, new_admin)
     }
 
     // Accept the currently pending admin handover.
@@ -1559,79 +1316,24 @@ impl LendingContract {
     // success, the pending admin must sign the call, the admin address is
     // updated, and `PendingAdmin` is cleared.
     pub fn accept_admin(env: Env) -> Result<(), LendingError> {
-        require_initialized(&env)?;
-        let old_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
-        let pending_admin: Address = env
-            .storage()
-            .instance()
-            .get(&DataKey::PendingAdmin)
-            .ok_or(LendingError::PendingAdminNotSet)?;
-        pending_admin.require_auth();
-        env.storage()
-            .instance()
-            .set(&DataKey::Admin, &pending_admin);
-        env.storage().instance().remove(&DataKey::PendingAdmin);
-
-        // Record audit entry
-        #[cfg(test)]
-        audit_log::record_audit_entry(
-            &env,
-            String::from_str(&env, "accept_admin"),
-            pending_admin.clone(),
-            None,
-        );
-
-        emit_admin_accepted(&env, &old_admin, &pending_admin);
-        Ok(())
+        admin::accept_admin(&env)
     }
 
     pub fn set_guardian(env: Env, guardian: Address) -> Result<(), LendingError> {
-        let admin = require_stored_admin(&env)?;
-
-        let old_guardian: Option<Address> = env.storage().instance().get(&DataKey::Guardian);
-        env.storage().instance().set(&DataKey::Guardian, &guardian);
-        GuardianSetEvent {
-            caller: admin.clone(),
-            old_guardian,
-            new_guardian: Some(guardian),
-        }
-        .publish(&env);
-
-        // Record audit entry
-        #[cfg(test)]
-        audit_log::record_audit_entry(
-            &env,
-            String::from_str(&env, "set_guardian"),
-            admin.clone(),
-            None,
-        );
-
-        Ok(())
+        admin::set_guardian(&env, guardian)
     }
 
     pub fn clear_guardian(env: Env) -> Result<(), LendingError> {
-        let admin = require_stored_admin(&env)?;
-
-        let old_guardian: Option<Address> = env.storage().instance().get(&DataKey::Guardian);
-        env.storage().instance().remove(&DataKey::Guardian);
-        GuardianSetEvent {
-            caller: admin.clone(),
-            old_guardian,
-            new_guardian: None,
-        }
-        .publish(&env);
-        #[cfg(test)]
-        audit_log::record_audit_entry(&env, String::from_str(&env, "clear_guardian"), admin, None);
-        Ok(())
+        admin::clear_guardian(&env)
     }
 
     pub fn get_guardian(env: Env) -> Option<Address> {
-        env.storage().instance().get(&DataKey::Guardian)
+        admin::get_guardian(&env)
     }
 
     // Return the current emergency state, or `None` before initialization.
     pub fn get_emergency_state(env: Env) -> Option<EmergencyState> {
-        env.storage().instance().get(&DataKey::EmergencyState)
+        admin::get_emergency_state(&env)
     }
 
     pub fn set_emergency_state(
@@ -1639,37 +1341,7 @@ impl LendingContract {
         caller: Address,
         new_state: EmergencyState,
     ) -> Result<(), LendingError> {
-        require_initialized(&env)?;
-        caller.require_auth();
-        let is_admin = is_admin(&env, &caller);
-        let is_guardian = is_guardian(&env, &caller);
-        let authorized = match new_state {
-            EmergencyState::Shutdown => is_admin || is_guardian,
-            EmergencyState::Recovery | EmergencyState::Normal => is_admin,
-        };
-        if !authorized {
-            return Err(LendingError::Unauthorized);
-        }
-
-        let old_state = read_emergency_state(&env);
-        set_emergency_state_internal(&env, new_state);
-        EmergencyStateChangedEvent {
-            caller: caller.clone(),
-            old_state,
-            new_state,
-        }
-        .publish(&env);
-
-        // Record audit entry
-        let state_name = match new_state {
-            EmergencyState::Normal => "set_state_normal",
-            EmergencyState::Shutdown => "set_state_shutdown",
-            EmergencyState::Recovery => "set_state_recovery",
-        };
-        #[cfg(test)]
-        audit_log::record_audit_entry(&env, String::from_str(&env, state_name), caller, None);
-
-        Ok(())
+        admin::set_emergency_state(&env, caller, new_state)
     }
 
     // Set or clear a granular pause flag with a TTL.
@@ -1689,44 +1361,7 @@ impl LendingContract {
         paused: bool,
         ttl_ledgers: u32,
     ) -> Result<(), LendingError> {
-        require_initialized(&env)?;
-        caller.require_auth();
-        let is_admin = is_admin(&env, &caller);
-        let is_guardian = is_guardian(&env, &caller);
-        if !(is_admin || (paused && is_guardian)) {
-            return Err(LendingError::Unauthorized);
-        }
-
-        let expires_at_ledger = env.ledger().sequence().saturating_add(ttl_ledgers);
-
-        let key = DataKey::PauseState(pause_type);
-        let old_state = env.storage().instance().get(&key).unwrap_or(PauseState {
-            paused: false,
-            expires_at_ledger: 0,
-        });
-        if !paused && (!old_state.paused || env.ledger().sequence() >= old_state.expires_at_ledger)
-        {
-            return Ok(());
-        }
-        let new_state = PauseState {
-            paused,
-            expires_at_ledger,
-        };
-        env.storage().instance().set(&key, &new_state);
-        PauseStateChangedEvent {
-            caller: caller.clone(),
-            operation: pause_type,
-            old_state,
-            new_state,
-        }
-        .publish(&env);
-
-        // Record audit entry
-        let action_name = if paused { "set_pause" } else { "unset_pause" };
-        #[cfg(test)]
-        audit_log::record_audit_entry(&env, String::from_str(&env, action_name), caller, None);
-
-        Ok(())
+        admin::set_pause(&env, caller, pause_type, paused, ttl_ledgers)
     }
 
     // Return true if a specific operation is currently paused.
@@ -1734,10 +1369,7 @@ impl LendingContract {
     // `PauseType::All` acts as a global override for every operation-specific
     // query. Expired pauses are treated as inactive.
     pub fn get_pause_state(env: Env, pause_type: PauseType) -> bool {
-        if pause_is_active(&env, PauseType::All) {
-            return true;
-        }
-        pause_is_active(&env, pause_type)
+        admin::get_pause_state(&env, pause_type)
     }
 
     pub fn set_min_borrow(env: Env, min_borrow: i128) -> Result<(), LendingError> {
@@ -1753,7 +1385,7 @@ impl LendingContract {
         MinBorrowSetEvent { min_borrow }.publish(&env);
 
         // Record audit entry
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testutils"))]
         audit_log::record_audit_entry(&env, String::from_str(&env, "set_min_borrow"), admin, None);
 
         Ok(())
@@ -1779,8 +1411,8 @@ impl LendingContract {
     // restriction; the ceiling value is preserved but ignored.
     //
     // # Errors
-    // - `Unauthorized` — caller is not the admin.
-    // - `InvalidIsolationCeiling` — `isolation_debt_ceiling` is negative or
+    // - `Unauthorized` â€” caller is not the admin.
+    // - `InvalidIsolationCeiling` â€” `isolation_debt_ceiling` is negative or
     //   zero while `isolated = true`.
     pub fn set_asset_isolation(
         env: Env,
@@ -1807,7 +1439,7 @@ impl LendingContract {
         crate::ttl::bump_global(&env, &DataKey::AssetIsolation(asset.clone()));
 
         // Record audit entry
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testutils"))]
         audit_log::record_audit_entry(
             &env,
             String::from_str(&env, "set_asset_isolation"),
@@ -1845,7 +1477,7 @@ impl LendingContract {
     // Enforce the isolation-mode debt ceiling for `collateral_asset` when a
     // user attempts to borrow `borrow_amount` additional units.
     //
-    // This is a **read-only check** — it does not mutate state.  Callers
+    // This is a **read-only check** â€” it does not mutate state.  Callers
     // must update `IsolationDebt` themselves after a successful borrow.
     //
     // Returns `Ok(())` when:
@@ -1854,7 +1486,7 @@ impl LendingContract {
     //
     // Returns `Err(IsolationCeilingExceeded)` when the ceiling would be
     // breached.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testutils"))]
     pub fn check_isolation_ceiling(
         env: Env,
         collateral_asset: Address,
@@ -1876,10 +1508,10 @@ impl LendingContract {
     //
     // `[version: u32, action: Symbol, ...optional_data]`
     //
-    // * `version` — Must be `1` (current schema version).
-    // * `action` — A `Symbol` indicating the action (`"deposit"` or
+    // * `version` â€” Must be `1` (current schema version).
+    // * `action` â€” A `Symbol` indicating the action (`"deposit"` or
     //   `"repay"`).
-    // * `optional_data` — Reserved for future use; ignored in the current
+    // * `optional_data` â€” Reserved for future use; ignored in the current
     //   version.
     //
     // # Security
@@ -1971,13 +1603,13 @@ impl LendingContract {
         token_client.transfer_from(&contract_address, &from, &contract_address, &amount);
 
         if is_deposit {
-            // Defence-in-depth: deposit() also calls require_initialized
-            // and user.require_auth(). The double check is intentional.
-            Self::deposit(env, from, amount)?;
+            // `receive()` has already authenticated `from` above; use
+            // deposit_internal to avoid a second require_auth in the same
+            // host call frame, which Soroban rejects as ExistingValue.
+            Self::deposit_internal(&env, from, amount)?;
         } else {
-            // Defence-in-depth: repay() also calls require_initialized
-            // and user.require_auth(). The double check is intentional.
-            Self::repay(env, from, amount)?;
+            // Same rationale for repay_internal.
+            Self::repay_internal(&env, from, amount)?;
         }
 
         Ok(())
@@ -1994,7 +1626,7 @@ impl LendingContract {
     pub fn deposit(env: Env, user: Address, amount: i128) -> Result<i128, LendingError> {
         require_initialized(&env)?;
         check_pause_status(&env, ProtocolAction::Deposit);
-        check_emergency_status(&env, ProtocolAction::Deposit);
+        check_emergency_status(&env, ProtocolAction::Deposit)?;
         if amount <= 0 {
             return Err(LendingError::InvalidAmount);
         }
@@ -2002,6 +1634,18 @@ impl LendingContract {
         require_no_active_flash_loan(&env)?;
         user.require_auth();
 
+        Self::deposit_internal(&env, user, amount)
+    }
+
+    /// Deposit accounting without an additional `require_auth`.
+    ///
+    /// Used by [`receive`][Self::receive] which has already authenticated
+    /// `user` before the token pull.  All validation, state mutations and
+    /// events are identical to the public [`deposit`][Self::deposit] path.
+    fn deposit_internal(env: &Env, user: Address, amount: i128) -> Result<i128, LendingError> {
+        if amount <= 0 {
+            return Err(LendingError::InvalidAmount);
+        }
         let total_deposits: i128 = env
             .storage()
             .persistent()
@@ -2026,14 +1670,14 @@ impl LendingContract {
         env.storage()
             .persistent()
             .set(&DataKey::TotalDeposits, &new_total);
-        crate::ttl::bump_global(&env, &DataKey::TotalDeposits);
-        crate::ttl::bump_global(&env, &DataKey::DepositCap);
-        extend_collateral_ttl(&env, &user);
+        crate::ttl::bump_global(env, &DataKey::TotalDeposits);
+        crate::ttl::bump_global(env, &DataKey::DepositCap);
+        extend_collateral_ttl(env, &user);
 
         // Emit deposit event
-        emit_deposit(&env, &user, amount, new_balance);
+        emit_deposit(env, &user, amount, new_balance);
 
-        check_and_clear_unhealthy_timestamp(&env, &user);
+        check_and_clear_unhealthy_timestamp(env, &user);
 
         Ok(new_balance)
     }
@@ -2046,7 +1690,7 @@ impl LendingContract {
     pub fn withdraw(env: Env, user: Address, amount: i128) -> Result<i128, LendingError> {
         require_initialized(&env)?;
         check_pause_status(&env, ProtocolAction::Withdraw);
-        check_emergency_status(&env, ProtocolAction::Withdraw);
+        check_emergency_status(&env, ProtocolAction::Withdraw)?;
         if amount <= 0 {
             return Err(LendingError::InvalidAmount);
         }
@@ -2097,7 +1741,7 @@ impl LendingContract {
         CollateralAssetSetEvent { asset }.publish(&env);
 
         // Record audit entry
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testutils"))]
         audit_log::record_audit_entry(
             &env,
             String::from_str(&env, "set_collateral_asset"),
@@ -2124,7 +1768,7 @@ impl LendingContract {
             .set(&DataKey::ValuationDebtAsset, &asset);
         DebtAssetSetEvent { asset }.publish(&env);
 
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testutils"))]
         audit_log::record_audit_entry(&env, String::from_str(&env, "set_debt_asset"), admin, None);
 
         Ok(())
@@ -2148,17 +1792,17 @@ impl LendingContract {
     pub fn borrow(env: Env, user: Address, amount: i128) -> Result<i128, LendingError> {
         require_initialized(&env)?;
         check_pause_status(&env, ProtocolAction::Borrow);
-        check_emergency_status(&env, ProtocolAction::Borrow);
+        check_emergency_status(&env, ProtocolAction::Borrow)?;
         require_no_active_flash_loan(&env)?;
         if amount <= 0 {
             return Err(LendingError::InvalidAmount);
         }
         user.require_auth();
 
-        // ── Validate & calculate (nothing is persisted yet) ──────────────────
+        // â”€â”€ Validate & calculate (nothing is persisted yet) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         let (updated, delta) = borrow_internal(&env, &user, amount)?;
 
-        // ── Persist ──────────────────────────────────────────────────────────
+        // â”€â”€ Persist â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         commit_borrow(&env, &user, amount, &updated, delta)?;
 
         Ok(updated.principal)
@@ -2179,15 +1823,15 @@ impl LendingContract {
     //
     // # Effect ordering
     //
-    // Every check — the shared solvency / debt-ceiling pipeline performed by
-    // [`borrow_internal`] *and* the isolation ceiling — runs before the debt
+    // Every check â€” the shared solvency / debt-ceiling pipeline performed by
+    // [`borrow_internal`] *and* the isolation ceiling â€” runs before the debt
     // position is written, the debt TTL is extended or the `BorrowEvent` is
     // emitted. A rejected borrow therefore leaves no partial debt, isolation
     // accounting, TTL or event effect behind.
     //
     // # Errors
     // - All errors from [`borrow`].
-    // - `IsolationCeilingExceeded` — borrow would breach the per-asset ceiling.
+    // - `IsolationCeilingExceeded` â€” borrow would breach the per-asset ceiling.
     pub fn borrow_against_collateral(
         env: Env,
         user: Address,
@@ -2196,14 +1840,14 @@ impl LendingContract {
     ) -> Result<i128, LendingError> {
         require_initialized(&env)?;
         check_pause_status(&env, ProtocolAction::Borrow);
-        check_emergency_status(&env, ProtocolAction::Borrow);
+        check_emergency_status(&env, ProtocolAction::Borrow)?;
         require_no_active_flash_loan(&env)?;
         if amount <= 0 {
             return Err(LendingError::InvalidAmount);
         }
         user.require_auth();
 
-        // ── Validate & calculate (nothing is persisted yet) ──────────────────
+        // â”€â”€ Validate & calculate (nothing is persisted yet) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         let (updated, delta) = borrow_internal(&env, &user, amount)?;
 
         // The isolation ceiling is evaluated against the *principal delta*
@@ -2211,7 +1855,7 @@ impl LendingContract {
         // before any state is written or any event is emitted.
         check_isolation_ceiling_internal(&env, &collateral_asset, delta)?;
 
-        // ── Persist ──────────────────────────────────────────────────────────
+        // â”€â”€ Persist â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
         commit_borrow(&env, &user, amount, &updated, delta)?;
 
         // Update the per-asset isolation debt tracker only when the asset is
@@ -2246,7 +1890,7 @@ impl LendingContract {
     ) -> Result<i128, LendingError> {
         require_initialized(&env)?;
         check_pause_status(&env, ProtocolAction::Repay);
-        check_emergency_status(&env, ProtocolAction::Repay);
+        check_emergency_status(&env, ProtocolAction::Repay)?;
         if amount <= 0 {
             return Err(LendingError::InvalidAmount);
         }
@@ -2313,19 +1957,19 @@ impl LendingContract {
     // governed liquidation incentive (default 10 %).  The incentive is
     // minted from the borrower's collateral, not from the protocol.
     //
-    // The close factor and incentive are governable risk parameters — see
+    // The close factor and incentive are governable risk parameters â€” see
     // [`Self::get_close_factor_bps`] / [`Self::set_close_factor_bps`] and
     // [`Self::get_liquidation_incentive_bps`] /
-    // [`Self::set_liquidation_incentive_bps`] — and the liquidation
+    // [`Self::set_liquidation_incentive_bps`] â€” and the liquidation
     // threshold is governed through [`Self::set_liquidation_threshold_bps`].
     //
     // # Rounding policy (all divisions favour protocol solvency)
     //
     // | Division                     | Rounding | Rationale |
     // |------------------------------|----------|-----------|
-    // | `hf = col × THRESHOLD ÷ debt` | floor    | Lower HF → position looks more underwater → earlier liquidation |
-    // | `max_repay = debt × close_factor_bps ÷ 10000` | floor | Smaller cap → less debt extinguished per call → more rounds remain |
-    // | `seized = repay × (10000 + incentive_bps) ÷ 10000`  | floor | Liquidator receives *less* collateral than the exact bonus |
+    // | `hf = col Ã— THRESHOLD Ã· debt` | floor    | Lower HF â†’ position looks more underwater â†’ earlier liquidation |
+    // | `max_repay = debt Ã— close_factor_bps Ã· 10000` | floor | Smaller cap â†’ less debt extinguished per call â†’ more rounds remain |
+    // | `seized = repay Ã— (10000 + incentive_bps) Ã· 10000`  | floor | Liquidator receives *less* collateral than the exact bonus |
     //
     // All three use [`math::checked_mul_div_floor`] so every truncation
     // transfers the sub-unit remainder to the protocol / remaining borrowers.
@@ -2336,17 +1980,42 @@ impl LendingContract {
     // 2. Collateral amount (persistent storage)
     // 3. Debt position (persistent storage via `load_debt`)
     // 4. Bad debt (persistent storage, only when shortfall occurs)
-    // 5. Optional oracle price reads (instance storage) – enforced by `require_fresh_valuation_prices`
+    // 5. Optional oracle price reads (instance storage) â€“ enforced by `require_fresh_valuation_prices`
     // 6. Close-factor parameter lookup (instance storage)
     // 7. Liquidation-incentive parameter lookup (instance storage)
     // 8. Additional reads for temporary storage used internally.
     //
     // The implementation aims to batch redundant reads where possible and avoids
-    // re‑loading the same entry multiple times.
+    // reâ€‘loading the same entry multiple times.
     //
-    // The per‑call read budget is enforced by a regression test in
+    // The perâ€‘call read budget is enforced by a regression test in
     // `liquidate_perf_test.rs`.
     //
+    /// Read-only preview of a liquidation for `borrower` with requested repayment `amount`.
+    ///
+    /// Performs **zero storage writes** and reports non-liquidatable states (healthy position,
+    /// active grace period, stale/missing oracle price, paused protocol, invalid amount, or
+    /// uninitialized contract) via `LiquidationPreview.reason_code` instead of returning an error.
+    pub fn preview_liquidation(env: Env, borrower: Address, amount: i128) -> LiquidationPreview {
+        liquidation::compute_single_asset_liquidation(&env, &borrower, amount, false)
+            .map(|c| LiquidationPreview {
+                liquidatable: true,
+                reason_code: LIQUIDATION_PREVIEW_OK,
+                max_repay: c.max_repay,
+                repay_used: c.actual_repay,
+                collateral_seized: c.final_seized,
+                bonus: c.bonus,
+            })
+            .unwrap_or_else(|rejection| LiquidationPreview {
+                liquidatable: false,
+                reason_code: rejection.reason_code,
+                max_repay: rejection.max_repay,
+                repay_used: 0,
+                collateral_seized: 0,
+                bonus: 0,
+            })
+    }
+
     pub fn liquidate(
         env: Env,
         liquidator: Address,
@@ -2370,274 +2039,15 @@ impl LendingContract {
             check_pause_status(&env, ProtocolAction::Liquidate);
             require_fresh_valuation_prices(&env)?;
             require_no_active_flash_loan(&env)?;
-            if uses_cross_asset_valuation(&env) {
-                let configured_debt_asset: Address = env
-                    .storage()
-                    .instance()
-                    .get(&DataKey::ValuationDebtAsset)
-                    .ok_or(LendingError::AssetNotConfigured)?;
-                let configured_collateral_asset: Address = env
-                    .storage()
-                    .instance()
-                    .get(&DataKey::ValuationCollateralAsset)
-                    .ok_or(LendingError::AssetNotConfigured)?;
-                if debt_asset != configured_debt_asset
-                    || collateral_asset != configured_collateral_asset
-                {
-                    return Err(LendingError::AssetNotConfigured);
-                }
-            }
 
-            let col_key = DataKey::Collateral(borrower.clone());
-            let collateral: i128 = env.storage().persistent().get(&col_key).unwrap_or(0);
-            let position = load_debt(&env, &borrower);
-            let prev_principal = position.principal;
-            let now = env.ledger().timestamp();
-            let rate = current_borrow_rate(&env);
-            let settled_position = settle_and_accrue_insurance(&env, &position, now, rate)
-                .map_err(|_| LendingError::Overflow)?;
-            save_debt(&env, &borrower, &settled_position);
-            let debt = settled_position.principal;
-            let accrued_interest = settled_position.principal.saturating_sub(prev_principal);
-
-            // A position with no outstanding debt has nothing to liquidate --
-            // treat it as healthy rather than dividing by zero below (mirrors
-            // `get_position`'s `debt > 0` guard on the health-factor calc).
-            if debt <= 0 {
-                let first_unhealthy_key = DataKey::FirstUnhealthyTimestamp(borrower.clone());
-                if env.storage().persistent().has(&first_unhealthy_key) {
-                    env.storage().persistent().remove(&first_unhealthy_key);
-                }
-                return Err(LendingError::PositionHealthy);
-            }
-
-            let threshold_bps = Self::get_liquidation_threshold_bps(env.clone());
-            let collateral_value = value_collateral(&env, collateral)?;
-            let debt_value = value_debt(&env, debt)?;
-            let hf = math::checked_mul_div_floor(collateral_value, threshold_bps, debt_value)
-                .map_err(|_| LendingError::Overflow)?;
-
-            if hf >= HEALTH_FACTOR_SCALE {
-                let first_unhealthy_key = DataKey::FirstUnhealthyTimestamp(borrower.clone());
-                if env.storage().persistent().has(&first_unhealthy_key) {
-                    env.storage().persistent().remove(&first_unhealthy_key);
-                }
-                return Err(LendingError::PositionHealthy);
-            }
-
-            let grace_secs = Self::get_liquidation_grace_period(env.clone());
-            if grace_secs > 0 {
-                let first_unhealthy_key = DataKey::FirstUnhealthyTimestamp(borrower.clone());
-                let first_unhealthy_ts = match env
-                    .storage()
-                    .persistent()
-                    .get::<DataKey, u64>(&first_unhealthy_key)
-                {
-                    Some(ts) => ts,
-                    None => {
-                        // Position was observed unhealthy for the first time.
-                        // Record the current timestamp and extend TTL.
-                        //
-                        // Note on Soroban storage rollback:
-                        // Because returning `Err(LiquidationGracePeriodActive)` causes the Soroban
-                        // host to roll back storage mutations within this transaction, this write
-                        // will not persist unless `mark_unhealthy` is called in a separate successful
-                        // invocation. Keepers/liquidators are expected to call `mark_unhealthy` first
-                        // to establish the grace period start time on-chain.
-                        env.storage().persistent().set(&first_unhealthy_key, &now);
-                        extend_first_unhealthy_ttl(&env, &borrower);
-                        return Err(LendingError::LiquidationGracePeriodActive);
-                    }
-                };
-
-                extend_first_unhealthy_ttl(&env, &borrower);
-
-                if now < first_unhealthy_ts.saturating_add(grace_secs) {
-                    return Err(LendingError::LiquidationGracePeriodActive);
-                }
-            }
-
-            let close_factor_bps = Self::close_factor_bps_config(&env);
-            let max_repay = math::checked_mul_div_floor(debt, close_factor_bps, BPS_DENOM)
-                .map_err(|_| LendingError::Overflow)?;
-            let actual_repay = if amount > max_repay {
-                max_repay
-            } else {
-                amount
-            };
-
-            if actual_repay <= 0 {
-                return Err(LendingError::InvalidAmount);
-            }
-
-            let incentive_bps = Self::liquidation_incentive_bps_config(&env);
-            let seized_collateral = if uses_cross_asset_valuation(&env) {
-                let collateral_asset: Address = env
-                    .storage()
-                    .instance()
-                    .get(&DataKey::ValuationCollateralAsset)
-                    .ok_or(LendingError::PriceUnavailable)?;
-                let debt_asset: Address = env
-                    .storage()
-                    .instance()
-                    .get(&DataKey::ValuationDebtAsset)
-                    .ok_or(LendingError::PriceUnavailable)?;
-                let collateral_price =
-                    cross_asset::get_price_for_asset(&env, &collateral_asset)?.price;
-                let debt_price = cross_asset::get_price_for_asset(&env, &debt_asset)?.price;
-                if collateral_price <= 0 || debt_price <= 0 {
-                    return Err(LendingError::PriceUnavailable);
-                }
-                let numerator = actual_repay
-                    .checked_mul(debt_price)
-                    .and_then(|value| value.checked_mul(BPS_DENOM + incentive_bps))
-                    .ok_or(LendingError::Overflow)?;
-                let denominator = collateral_price
-                    .checked_mul(BPS_DENOM)
-                    .ok_or(LendingError::Overflow)?;
-                if denominator == 0 {
-                    return Err(LendingError::PriceUnavailable);
-                }
-                numerator
-                    .checked_div(denominator)
-                    .ok_or(LendingError::Overflow)?
-            } else {
-                math::checked_mul_div_floor(actual_repay, BPS_DENOM + incentive_bps, BPS_DENOM)
-                    .map_err(|_| LendingError::Overflow)?
-            };
-
-            let available_collateral = collateral;
-            let final_seized = record_liquidation_shortfall(
-                &env,
-                &borrower,
-                seized_collateral,
-                available_collateral,
-                false,
-            )?;
-
-            let new_debt = debt
-                .checked_sub(actual_repay)
-                .ok_or(LendingError::Overflow)?;
-            let new_col = collateral
-                .checked_sub(final_seized)
-                .ok_or(LendingError::Overflow)?;
-
-            // Recompute the post-liquidation health factor *before* mutating any
-            // storage, using the same governed threshold (`threshold_bps`) and the
-            // same checked helper as the entry guard above.
-            //
-            // Evaluating this predicate with the hardcoded
-            // `LIQUIDATION_THRESHOLD_BPS` and a raw `checked_mul` + `/` with
-            // `unwrap_or(i128::MAX)` was wrong in two ways:
-            //   * governance drift — once an admin governed the threshold down via
-            //     `set_liquidation_threshold_bps`, the entry guard and this check
-            //     evaluated *different* predicates, so
-            //     `DataKey::FirstUnhealthyTimestamp` was cleared or retained on the
-            //     wrong one, corrupting the liquidation grace-period state machine;
-            //   * fail-open on overflow — an overflow collapsed to `i128::MAX`, i.e.
-            //     "infinitely healthy", silently clearing the grace-period
-            //     timestamp instead of aborting.
-            // Failing here now aborts before any state is written.
-            let hf_after = if new_debt > 0 {
-                let new_collateral_value = value_collateral(&env, new_col)?;
-                let new_debt_value = value_debt(&env, new_debt)?;
-                math::checked_mul_div_floor(new_collateral_value, threshold_bps, new_debt_value)
-                    .map_err(|_| LendingError::Overflow)?
-            } else {
-                i128::MAX
-            };
-
-            let updated_position = DebtPosition {
-                principal: new_debt,
-                borrow_index_snapshot: settled_position.borrow_index_snapshot,
-                last_update: settled_position.last_update,
-            };
-            save_debt(&env, &borrower, &updated_position);
-            env.storage().persistent().set(&col_key, &new_col);
-
-            let total_debt_key = DataKey::TotalDebt;
-            let total_deposits_key = DataKey::TotalDeposits;
-
-            if env.storage().persistent().has(&total_debt_key) {
-                let total_debt: i128 = env.storage().persistent().get(&total_debt_key).unwrap_or(0);
-                let total_debt_with_interest = total_debt
-                    .checked_add(accrued_interest)
-                    .ok_or(LendingError::Overflow)?;
-                let new_total_debt = total_debt_with_interest
-                    .checked_sub(actual_repay)
-                    .ok_or(LendingError::Overflow)?;
-                env.storage()
-                    .persistent()
-                    .set(&total_debt_key, &new_total_debt);
-            }
-
-            if env.storage().persistent().has(&total_deposits_key) {
-                let total_deposits: i128 = env
-                    .storage()
-                    .persistent()
-                    .get(&total_deposits_key)
-                    .unwrap_or(0);
-                let new_total_deposits = total_deposits
-                    .checked_sub(final_seized)
-                    .ok_or(LendingError::Overflow)?;
-                env.storage()
-                    .persistent()
-                    .set(&total_deposits_key, &new_total_deposits);
-            }
-
-            #[cfg(test)]
-            {
-                if let Some(borrowers) = env
-                    .storage()
-                    .instance()
-                    .get::<DataKey, soroban_sdk::Vec<Address>>(&DataKey::BorrowerList)
-                {
-                    let mut sum_debt: i128 = 0;
-                    for i in 0..borrowers.len() {
-                        let u = borrowers.get(i).unwrap();
-                        sum_debt = sum_debt.saturating_add(load_debt(&env, &u).principal);
-                    }
-                    if let Some(td) = env
-                        .storage()
-                        .persistent()
-                        .get::<DataKey, i128>(&total_debt_key)
-                    {
-                        debug_assert_eq!(sum_debt, td, "sum(user debt) == TotalDebt");
-                    }
-                }
-            }
-
-            // A liquidation repays the same principal that is removed from
-            // the position. Release that amount exactly once from any
-            // isolation bucket attributed to the collateral asset.
-            if should_release_isolation_debt(&env, &collateral_asset) {
-                decrement_isolation_debt(&env, &collateral_asset, actual_repay)?;
-            }
-
-            clear_unhealthy_if_healed(&env, &borrower, hf_after);
-            transfer_liquidation_tokens(
+            liquidation::execute_single_asset_liquidation(
                 &env,
                 &liquidator,
+                &borrower,
                 &debt_asset,
                 &collateral_asset,
-                actual_repay,
-                final_seized,
-            );
-
-            let shortfall = seized_collateral.saturating_sub(final_seized);
-
-            LiquidationEventV1 {
-                schema_version: SCHEMA_VERSION_V1,
-                liquidator: liquidator.clone(),
-                borrower: borrower.clone(),
-                repaid: actual_repay,
-                seized: final_seized,
-                health_factor_before: hf,
-                shortfall,
-            }
-            .publish(&env);
-
-            Ok(actual_repay)
+                amount,
+            )
         })
     }
 
@@ -2653,10 +2063,10 @@ impl LendingContract {
     // # Liquidation arithmetic
     //
     // ```text
-    // close_factor_cap   = debt(debt_asset) × close_factor_bps / 10_000
+    // close_factor_cap   = debt(debt_asset) Ã— close_factor_bps / 10_000
     // actual_repay       = min(repay_amount, close_factor_cap)
-    // seized_collateral  = actual_repay × price(debt_asset) × (10_000 + incentive_bps)
-    //                      / (price(collateral_asset) × 10_000)
+    // seized_collateral  = actual_repay Ã— price(debt_asset) Ã— (10_000 + incentive_bps)
+    //                      / (price(collateral_asset) Ã— 10_000)
     //                                                            [floor rounding]
     // ```
     //
@@ -2683,15 +2093,15 @@ impl LendingContract {
     // - Price of zero or negative is rejected as [`LendingError::PriceFeedNotFound`].
     //
     // # Errors
-    // - [`LendingError::SelfLiquidation`] — `liquidator == borrower`.
-    // - [`LendingError::PositionHealthy`] — aggregate HF ≥ [`HEALTH_FACTOR_SCALE`].
-    // - [`LendingError::StaleOracleTimestamp`] — any leg has a stale price.
-    // - [`LendingError::PriceFeedNotFound`] — any leg has a missing or non-positive price.
-    // - [`LendingError::InvalidAmount`] — `repay_amount ≤ 0` or the computed
+    // - [`LendingError::SelfLiquidation`] â€” `liquidator == borrower`.
+    // - [`LendingError::PositionHealthy`] â€” aggregate HF â‰¥ [`HEALTH_FACTOR_SCALE`].
+    // - [`LendingError::StaleOracleTimestamp`] â€” any leg has a stale price.
+    // - [`LendingError::PriceFeedNotFound`] â€” any leg has a missing or non-positive price.
+    // - [`LendingError::InvalidAmount`] â€” `repay_amount â‰¤ 0` or the computed
     //   `actual_repay` would be zero after the close-factor cap.
-    // - [`LendingError::AssetNotConfigured`] — `debt_asset` or `collateral_asset`
+    // - [`LendingError::AssetNotConfigured`] â€” `debt_asset` or `collateral_asset`
     //   has not been configured via `set_asset_params`.
-    // - [`LendingError::Overflow`] — arithmetic overflow.
+    // - [`LendingError::Overflow`] â€” arithmetic overflow.
     pub fn liquidate_cross_asset(
         env: Env,
         liquidator: Address,
@@ -2704,7 +2114,6 @@ impl LendingContract {
         with_reentrancy_lock(&env, || {
             liquidator.require_auth();
 
-            // ── 1. Self-liquidation guard ──────────────────────────────────
             if liquidator == borrower {
                 return Err(LendingError::SelfLiquidation);
             }
@@ -2712,212 +2121,14 @@ impl LendingContract {
             check_pause_status(&env, ProtocolAction::Liquidate);
             require_no_active_flash_loan(&env)?;
 
-            // ── 2. Validate both assets are configured ─────────────────────
-            // (also implicitly validates they exist before any price lookup)
-            cross_asset::validate_asset_params_configured(&env, &debt_asset)?;
-            cross_asset::validate_asset_params_configured(&env, &collateral_asset)?;
-
-            if repay_amount <= 0 {
-                return Err(LendingError::InvalidAmount);
-            }
-
-            // ── 3. Require fresh prices for every leg (fail-closed) ────────
-            cross_asset::ensure_position_prices_fresh_for_liquidation(&env, &borrower)?;
-
-            // ── 4. Compute aggregate health factor ─────────────────────────
-            let hf = cross_asset::compute_aggregate_health_factor(&env, &borrower)?;
-
-            if hf >= HEALTH_FACTOR_SCALE {
-                return Err(LendingError::PositionHealthy);
-            }
-
-            // ── 5. Resolve oracle prices for the two chosen legs ───────────
-            let debt_price_record = cross_asset::get_price_for_asset(&env, &debt_asset)?;
-            let col_price_record = cross_asset::get_price_for_asset(&env, &collateral_asset)?;
-            // Prices guaranteed > 0 by get_price_for_asset; guard explicitly
-            // anyway to prevent divide-by-zero later.
-            if debt_price_record.price <= 0 || col_price_record.price <= 0 {
-                return Err(LendingError::PriceFeedNotFound);
-            }
-
-            // ── 6. Accrue interest on the debt leg ────────────────────────
-            let now = env.ledger().timestamp();
-            let position = cross_asset::load_debt_asset(&env, &borrower, &debt_asset);
-            let settled_position =
-                cross_asset::settle_asset_position(&env, &debt_asset, &position, now)?;
-
-            let debt = settled_position.principal;
-            if debt <= 0 {
-                return Err(LendingError::PositionHealthy);
-            }
-
-            // ── 7. Apply close-factor cap ──────────────────────────────────
-            let close_factor_bps = Self::close_factor_bps_config(&env);
-            let max_repay = math::checked_mul_div_floor(debt, close_factor_bps, BPS_DENOM)
-                .map_err(|_| LendingError::Overflow)?;
-            let actual_repay = repay_amount.min(max_repay);
-            if actual_repay <= 0 {
-                return Err(LendingError::InvalidAmount);
-            }
-
-            // ── 8. Compute seized collateral (with incentive, floor rounding)
-            //
-            //   seized = actual_repay × price_debt × (BPS_DENOM + incentive)
-            //            / (price_col × BPS_DENOM)
-            //
-            // Use two sequential checked_mul_div_floor calls to keep
-            // intermediate values within i128 range (both prices ≤ 10^14,
-            // typical repay ≤ 10^14, so repay × price_debt can reach ~10^28 —
-            // beyond i128).  Split the division: first divide by price_col,
-            // then apply the incentive.
-            let incentive_bps = Self::liquidation_incentive_bps_config(&env);
-
-            // Step A: repay_amount_in_collateral_units = actual_repay × price_debt / price_col
-            let repay_in_col_units = math::checked_mul_div_floor(
-                actual_repay,
-                debt_price_record.price,
-                col_price_record.price,
-            )
-            .map_err(|_| LendingError::Overflow)?;
-
-            // Step B: apply incentive — seized = repay_in_col_units × (BPS_DENOM + incentive) / BPS_DENOM
-            let seized_collateral = math::checked_mul_div_floor(
-                repay_in_col_units,
-                BPS_DENOM + incentive_bps,
-                BPS_DENOM,
-            )
-            .map_err(|_| LendingError::Overflow)?;
-
-            // ── 9. Cap seized to available collateral; handle shortfall ────
-            let available_collateral =
-                cross_asset::load_collateral_asset(&env, &borrower, &collateral_asset);
-            let final_seized = record_liquidation_shortfall(
-                &env,
-                &borrower,
-                seized_collateral,
-                available_collateral,
-                true,
-            )?;
-
-            // ── 10. Write updated debt position ───────────────────────────
-            let new_debt = debt
-                .checked_sub(actual_repay)
-                .ok_or(LendingError::Overflow)?;
-            let updated_debt_position = crate::debt::DebtPosition {
-                principal: new_debt,
-                borrow_index_snapshot: settled_position.borrow_index_snapshot,
-                last_update: settled_position.last_update,
-            };
-            cross_asset::save_debt_asset(&env, &borrower, &debt_asset, &updated_debt_position);
-            if new_debt == 0 {
-                cross_asset::remove_from_user_debt_list(&env, &borrower, &debt_asset);
-            }
-
-            // Update the per-asset total debt accumulator by the full change in
-            // the borrower's stored principal (settled interest plus repayment),
-            // so `Σ user debt(asset) == TotalDebtAsset(asset)` keeps holding.
-            // The global `TotalDebt` is deliberately not touched: this debt is
-            // denominated in `debt_asset`'s own units.
-            let total_debt_asset: i128 = env
-                .storage()
-                .persistent()
-                .get(&DataKey::TotalDebtAsset(debt_asset.clone()))
-                .unwrap_or(0);
-            let principal_delta = updated_debt_position
-                .principal
-                .checked_sub(position.principal)
-                .ok_or(LendingError::Overflow)?;
-            let new_total_debt_asset = total_debt_asset
-                .checked_add(principal_delta)
-                .ok_or(LendingError::Overflow)?;
-            if new_total_debt_asset < 0 {
-                return Err(LendingError::Overflow);
-            }
-            env.storage().persistent().set(
-                &DataKey::TotalDebtAsset(debt_asset.clone()),
-                &new_total_debt_asset,
-            );
-            crate::ttl::bump_global(&env, &DataKey::TotalDebtAsset(debt_asset.clone()));
-
-            cross_asset::extend_debt_asset_ttl(&env, &borrower, &debt_asset);
-
-            // ── 11. Write updated collateral balance ──────────────────────
-            let new_col = available_collateral
-                .checked_sub(final_seized)
-                .ok_or(LendingError::Overflow)?;
-            cross_asset::save_collateral_asset(&env, &borrower, &collateral_asset, new_col);
-            // Seized collateral leaves the borrower, so reduce the per-asset
-            // supplied total that feeds utilisation. Saturate for legacy state
-            // where the counter was never populated.
-            let total_supplied: i128 = env
-                .storage()
-                .persistent()
-                .get(&DataKey::TotalCollateralAsset(collateral_asset.clone()))
-                .unwrap_or(0);
-            env.storage().persistent().set(
-                &DataKey::TotalCollateralAsset(collateral_asset.clone()),
-                &total_supplied.saturating_sub(final_seized),
-            );
-            crate::ttl::bump_global(
-                &env,
-                &DataKey::TotalCollateralAsset(collateral_asset.clone()),
-            );
-            if new_col == 0 {
-                cross_asset::remove_from_user_collateral_list(&env, &borrower, &collateral_asset);
-            } else {
-                cross_asset::extend_collateral_asset_ttl(&env, &borrower, &collateral_asset);
-            }
-
-            // Seized collateral leaves the per-asset supplied total. Saturate at
-            // zero like `withdraw_collateral_asset_internal`: legacy deployments
-            // may under-record this counter and must not brick liquidations.
-            let total_col_asset = cross_asset::load_total_collateral_asset(&env, &collateral_asset);
-            let new_total_col_asset = total_col_asset.saturating_sub(final_seized);
-            env.storage().persistent().set(
-                &DataKey::TotalCollateralAsset(collateral_asset.clone()),
-                &new_total_col_asset,
-            );
-            crate::ttl::bump_global(
-                &env,
-                &DataKey::TotalCollateralAsset(collateral_asset.clone()),
-            );
-
-            // ── 12. Release isolation bucket if applicable ────────────────
-            if should_release_isolation_debt(&env, &collateral_asset) {
-                decrement_isolation_debt(&env, &collateral_asset, actual_repay)?;
-            }
-
-            // ── 13. Clear unhealthy timestamp when position is healed ─────
-            let hf_after =
-                cross_asset::compute_aggregate_health_factor(&env, &borrower).unwrap_or(0);
-            clear_unhealthy_if_healed(&env, &borrower, hf_after);
-
-            // ── 14. Token transfers (checks-effects-interactions) ─────────
-            transfer_liquidation_tokens(
+            liquidation::execute_cross_asset_liquidation(
                 &env,
                 &liquidator,
+                &borrower,
                 &debt_asset,
                 &collateral_asset,
-                actual_repay,
-                final_seized,
-            );
-
-            // ── 15. Emit event ────────────────────────────────────────────
-            let shortfall = seized_collateral.saturating_sub(final_seized);
-            CrossLiquidationEvent {
-                schema_version: SCHEMA_VERSION_V1,
-                liquidator: liquidator.clone(),
-                borrower: borrower.clone(),
-                debt_asset: debt_asset.clone(),
-                collateral_asset: collateral_asset.clone(),
-                repaid: actual_repay,
-                seized: final_seized,
-                health_factor_before: hf,
-                shortfall,
-            }
-            .publish(&env);
-
-            Ok(actual_repay)
+                repay_amount,
+            )
         })
     }
 
@@ -2956,7 +2167,7 @@ impl LendingContract {
     }
 
     // Return the effective close-factor cap (basis points) used by
-    // `liquidate` — the maximum portion of a borrower's debt that may be
+    // `liquidate` â€” the maximum portion of a borrower's debt that may be
     // repaid in a single liquidation call.
     //
     // Defaults to [`DEFAULT_CLOSE_FACTOR_BPS`] (5000 = 50 %) until an admin
@@ -2985,7 +2196,7 @@ impl LendingContract {
         events::emit_close_factor_bps_set(&env, close_factor_bps);
 
         // Record audit entry
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testutils"))]
         audit_log::record_audit_entry(
             &env,
             String::from_str(&env, "set_close_factor_bps"),
@@ -3063,7 +2274,7 @@ impl LendingContract {
     }
 
     // Return the effective liquidation incentive (basis points) used by
-    // `liquidate` — the bonus, on top of the repaid debt, paid to the
+    // `liquidate` â€” the bonus, on top of the repaid debt, paid to the
     // liquidator in seized collateral.
     //
     // Defaults to [`DEFAULT_LIQUIDATION_INCENTIVE_BPS`] (1000 = 10 %) until
@@ -3094,7 +2305,7 @@ impl LendingContract {
         events::emit_liquidation_incentive_bps_set(&env, incentive_bps);
 
         // Record audit entry
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testutils"))]
         audit_log::record_audit_entry(
             &env,
             String::from_str(&env, "set_liquidation_incentive_bps"),
@@ -3108,7 +2319,7 @@ impl LendingContract {
     pub fn repay(env: Env, user: Address, amount: i128) -> Result<i128, LendingError> {
         require_initialized(&env)?;
         check_pause_status(&env, ProtocolAction::Repay);
-        check_emergency_status(&env, ProtocolAction::Repay);
+        check_emergency_status(&env, ProtocolAction::Repay)?;
 
         if amount <= 0 {
             return Err(LendingError::InvalidAmount);
@@ -3116,18 +2327,28 @@ impl LendingContract {
 
         require_no_active_flash_loan(&env)?;
         user.require_auth();
-        let position = load_debt(&env, &user);
+
+        Self::repay_internal(&env, user, amount)
+    }
+
+    /// Repay accounting without an additional `require_auth`.
+    ///
+    /// Used by [`receive`][Self::receive] which has already authenticated
+    /// `user` before the token pull.  All validation, state mutations and
+    /// events are identical to the public [`repay`][Self::repay] path.
+    fn repay_internal(env: &Env, user: Address, amount: i128) -> Result<i128, LendingError> {
+        let position = load_debt(env, &user);
         let prev_principal = position.principal;
         let now = env.ledger().timestamp();
-        let rate = current_borrow_rate(&env);
-        let settled_position = settle_and_accrue_insurance(&env, &position, now, rate)?;
+        let rate = current_borrow_rate(env);
+        let settled_position = settle_and_accrue_insurance(env, &position, now, rate)?;
         let updated = repay_amount(settled_position, now, amount, rate).map_err(|e| match e {
             debt::DebtError::InvalidAmount => LendingError::InvalidAmount,
             debt::DebtError::RepayAmountTooHigh => LendingError::RepayAmountTooHigh,
             debt::DebtError::Overflow => LendingError::Overflow,
             debt::DebtError::IndexInvariantViolated => LendingError::Overflow,
         })?;
-        save_debt(&env, &user, &updated);
+        save_debt(env, &user, &updated);
 
         // Track protocol-level total debt.
         let total_debt: i128 = env
@@ -3140,11 +2361,11 @@ impl LendingContract {
         env.storage()
             .persistent()
             .set(&DataKey::TotalDebt, &new_total_debt);
-        crate::ttl::bump_global(&env, &DataKey::TotalDebt);
-        extend_debt_ttl(&env, &user);
+        crate::ttl::bump_global(env, &DataKey::TotalDebt);
+        extend_debt_ttl(env, &user);
 
         // Emit repay event
-        emit_repay(&env, &user, amount, updated.principal);
+        emit_repay(env, &user, amount, updated.principal);
 
         Ok(updated.principal)
     }
@@ -3163,7 +2384,6 @@ impl LendingContract {
     }
 
     // Read-only view of a user's accrued debt.
-    #[cfg(test)]
     pub fn compute_debt_view(env: Env, user: Address) -> i128 {
         let position = load_debt(&env, &user);
         let current_index = load_borrow_index(&env);
@@ -3192,9 +2412,9 @@ impl LendingContract {
     // The number of positions whose snapshot was updated.
     //
     // # Errors
-    // - [`LendingError::NotInitialized`] – contract has not been
+    // - [`LendingError::NotInitialized`] â€“ contract has not been
     //   initialised yet.
-    // - [`LendingError::Unauthorized`] – caller is not the admin.
+    // - [`LendingError::Unauthorized`] â€“ caller is not the admin.
     pub fn migrate_positions(env: Env) -> Result<u32, LendingError> {
         let admin = require_stored_admin(&env)?;
 
@@ -3205,16 +2425,13 @@ impl LendingContract {
         let current_index = touch_borrow_index(&env, now, rate);
 
         // Step 2: Load the borrower list (empty if no borrows have ever occurred).
-        let borrowers: soroban_sdk::Vec<Address> = env
-            .storage()
-            .instance()
-            .get(&DataKey::BorrowerList)
-            .unwrap_or_else(|| soroban_sdk::vec![&env]);
+        let page_number = env.storage().instance().get(&DataKey::BorrowerMigrationPage).unwrap_or(0u32);
+        let page = borrower_index::read_page(&env, page_number);
 
         // Step 3: Migrate every position whose snapshot is still 0.
         let mut migrated: u32 = 0;
-        for i in 0..borrowers.len() {
-            let user = borrowers.get(i).unwrap();
+        for i in 0..page.len() {
+            let user = page.get(i).unwrap();
             let key = DataKey::Debt(user.clone());
             if let Some(mut position) = env
                 .storage()
@@ -3237,7 +2454,33 @@ impl LendingContract {
             soroban_sdk::String::from_str(&env, "global-borrow-index migration"),
         );
 
+        let page_count = borrower_index::page_count(&env);
+        if page_count > 0 {
+            env.storage().instance().set(&DataKey::BorrowerMigrationPage, &((page_number + 1) % page_count));
+        }
+
         Ok(migrated)
+    }
+
+    /// Move the legacy instance borrower list into the bounded persistent index.
+    /// This operation is admin-only and idempotent.
+    pub fn migrate_borrower_list(env: Env) -> Result<u32, LendingError> {
+        require_initialized(&env)?;
+        let admin: Address = env.storage().instance().get(&DataKey::Admin).ok_or(LendingError::NotInitialized)?;
+        admin.require_auth();
+        if env.storage().instance().get::<_, bool>(&DataKey::BorrowerListMigrated).unwrap_or(false) { return Ok(0); }
+        let legacy: soroban_sdk::Vec<Address> = env.storage().instance().get(&DataKey::BorrowerList).unwrap_or_else(|| soroban_sdk::vec![&env]);
+        let mut moved = 0u32;
+        for i in 0..legacy.len() {
+            let user = legacy.get(i).unwrap();
+            let existed = env.storage().persistent().has(&DataKey::IsBorrower(user.clone()));
+            borrower_index::register(&env, &user);
+            if !existed { moved += 1; }
+        }
+        env.storage().instance().remove(&DataKey::BorrowerList);
+        env.storage().instance().set(&DataKey::BorrowerListMigrated, &true);
+        ttl::extend_instance_ttl(&env);
+        Ok(moved)
     }
 
     // Set the protocol-level debt ceiling (admin-only).
@@ -3253,7 +2496,7 @@ impl LendingContract {
         crate::events::emit_debt_ceiling_updated(&env, ceiling);
 
         // Record audit entry
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testutils"))]
         audit_log::record_audit_entry(
             &env,
             String::from_str(&env, "set_debt_ceiling"),
@@ -3275,7 +2518,7 @@ impl LendingContract {
         crate::ttl::bump_global(&env, &DataKey::DepositCap);
 
         // Record audit entry
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testutils"))]
         audit_log::record_audit_entry(&env, String::from_str(&env, "set_deposit_cap"), admin, None);
 
         emit_deposit_cap_set(&env, old_cap, cap);
@@ -3310,7 +2553,7 @@ impl LendingContract {
         .publish(&env);
 
         // Record audit entry
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testutils"))]
         audit_log::record_audit_entry(&env, String::from_str(&env, "set_rate_params"), admin, None);
 
         emit_rate_params_set(
@@ -3344,7 +2587,7 @@ impl LendingContract {
         crate::events::emit_flash_fee_updated(&env, fee_bps);
 
         // Record audit entry
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testutils"))]
         audit_log::record_audit_entry(&env, String::from_str(&env, "set_flash_fee"), admin, None);
 
         Ok(())
@@ -3381,7 +2624,7 @@ impl LendingContract {
     ) -> Result<(), LendingError> {
         require_initialized(&env)?;
         check_pause_status(&env, ProtocolAction::FlashLoan);
-        check_emergency_status(&env, ProtocolAction::FlashLoan);
+        check_emergency_status(&env, ProtocolAction::FlashLoan)?;
         if amount <= 0 {
             return Err(LendingError::InvalidAmount);
         }
@@ -3414,7 +2657,7 @@ impl LendingContract {
     //
     // Gated behind pause and emergency checks so that flash loans
     // are blocked during granular pause, global pause, and emergency
-    // shutdown/recovery — just like deposit/borrow/repay/withdraw.
+    // shutdown/recovery â€” just like deposit/borrow/repay/withdraw.
     //
     // # Errors
     // - [`LendingError::InsufficientLiquidity`] if the contract's token balance
@@ -3436,8 +2679,8 @@ impl LendingContract {
     ) -> Result<(), LendingError> {
         require_initialized(&env)?;
         check_pause_status(&env, ProtocolAction::FlashLoan);
-        check_emergency_status(&env, ProtocolAction::FlashLoan);
-
+        check_emergency_status(&env, ProtocolAction::FlashLoan)?;
+        
         // Check reentrancy guard
         let active: bool = env
             .storage()
@@ -3573,7 +2816,6 @@ impl LendingContract {
     // When a cross-asset price is stale, the last stored price is used and
     // `price_stale` is true. If a required price has never been reported, the
     // health factor is zero and `price_stale` is true.
-    #[cfg(test)]
     pub fn get_position_v2(env: Env, user: Address) -> PositionSummaryV2 {
         let (position, price_stale) = read_position_summary(&env, &user);
         PositionSummaryV2 {
@@ -3591,6 +2833,103 @@ impl LendingContract {
     // Scale: `HEALTH_FACTOR_SCALE` (10000 = 1.0).
     pub fn get_health_factor(env: Env, user: Address) -> i128 {
         read_position_summary(&env, &user).0.health_factor
+    }
+
+    // Return the maximum additional amount `user` can borrow under the
+    // configured max LTV, accrued debt, and oracle valuation.
+    // Returns `0` when valuation prices are stale or unavailable.
+    pub fn get_max_borrow(env: Env, user: Address) -> i128 {
+        if require_fresh_valuation_prices(&env).is_err() {
+            return 0;
+        }
+        let (position, price_stale) = read_position_summary(&env, &user);
+        if price_stale || position.collateral <= 0 {
+            return 0;
+        }
+        let Ok(collateral_value) = value_collateral(&env, position.collateral) else {
+            return 0;
+        };
+        let Ok(max_debt_value) =
+            math::compute_max_borrow(collateral_value, Self::max_ltv_bps_config(&env))
+        else {
+            return 0;
+        };
+        let capacity = if uses_cross_asset_valuation(&env) {
+            let Some(debt_asset) = env
+                .storage()
+                .instance()
+                .get::<_, Address>(&DataKey::ValuationDebtAsset)
+            else {
+                return 0;
+            };
+            let Ok(record) = cross_asset::get_price_for_asset(&env, &debt_asset) else {
+                return 0;
+            };
+            if record.price <= 0 {
+                return 0;
+            }
+            match math::checked_mul_div_floor(max_debt_value, ORACLE_PRICE_SCALE, record.price) {
+                Ok(v) => v,
+                Err(_) => return 0,
+            }
+        } else {
+            max_debt_value
+        };
+        capacity.saturating_sub(position.debt).max(0)
+    }
+
+    // Return the maximum collateral amount `user` can withdraw while keeping
+    // their position solvent (health factor >= 1.0) after interest accrual.
+    // Returns `0` when valuation prices are stale or unavailable.
+    pub fn get_max_withdraw(env: Env, user: Address) -> i128 {
+        if require_fresh_valuation_prices(&env).is_err() {
+            return 0;
+        }
+        let (position, price_stale) = read_position_summary(&env, &user);
+        if price_stale || position.collateral <= 0 {
+            return 0;
+        }
+        if position.debt <= 0 {
+            return position.collateral;
+        }
+        let threshold = Self::get_liquidation_threshold_bps(env.clone());
+        if threshold <= 0 {
+            return 0;
+        }
+        let Ok(debt_value) = value_debt(&env, position.debt) else {
+            return 0;
+        };
+        let Ok(min_collateral_value) =
+            math::checked_mul_div_ceil(debt_value, HEALTH_FACTOR_SCALE, threshold)
+        else {
+            return 0;
+        };
+        let min_collateral = if uses_cross_asset_valuation(&env) {
+            let Some(collateral_asset) = env
+                .storage()
+                .instance()
+                .get::<_, Address>(&DataKey::ValuationCollateralAsset)
+            else {
+                return 0;
+            };
+            let Ok(record) = cross_asset::get_price_for_asset(&env, &collateral_asset) else {
+                return 0;
+            };
+            if record.price <= 0 {
+                return 0;
+            }
+            match math::checked_mul_div_ceil(
+                min_collateral_value,
+                ORACLE_PRICE_SCALE,
+                record.price,
+            ) {
+                Ok(v) => v,
+                Err(_) => return 0,
+            }
+        } else {
+            min_collateral_value
+        };
+        position.collateral.saturating_sub(min_collateral).max(0)
     }
 
     pub fn get_protocol_metrics(env: Env) -> ProtocolMetrics {
@@ -3627,7 +2966,7 @@ impl LendingContract {
     // The view is read-only and returns an empty vector when no rate update has
     // written a sample yet. Each sample contains the ledger sequence and the
     // utilization observed in basis points.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testutils"))]
     pub fn get_utilization_history(env: Env) -> Vec<UtilizationSample> {
         utilization_history_newest_first(&env)
     }
@@ -3640,7 +2979,7 @@ impl LendingContract {
     // (smoothed/clamped) rate, and the timing of the last update so off-chain
     // monitoring can observe rate latency, smoothing convergence, and recovery
     // behaviour. It leaks no secrets.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testutils"))]
     pub fn get_rate_model_diagnostics(env: Env) -> RateModelDiagnostics {
         let snapshot = debt::load_rate_snapshot(&env);
         let utilization_bps = debt::compute_utilization_bps(&snapshot).unwrap_or(0);
@@ -3681,14 +3020,26 @@ impl LendingContract {
         }
     }
 
-    // ════════════════════════════════════════════════════════════════
+    // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+    // Current depositor supply rate in basis points. Read-only.
+    //
+    // Returns 0 when there is no borrow.
+    pub fn get_supply_rate(env: Env) -> i128 {
+        let snapshot = debt::load_rate_snapshot(&env);
+        let utilization_bps = debt::compute_utilization_bps(&snapshot).unwrap_or(0);
+        let borrow_rate_bps = debt::view_borrow_rate(&env, &snapshot, utilization_bps);
+        let reserve_factor_bps = Self::get_reserve_factor_bps(env) as u32;
+        debt::effective_supply_rate(borrow_rate_bps, utilization_bps, reserve_factor_bps)
+            .unwrap_or(0)
+    }
+
     // Cross-Asset Entrypoints
-    // ════════════════════════════════════════════════════════════════
+    // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
     // Configure per-asset risk parameters.
     //
     // Only the protocol admin can call this.
-    // `ltv_bps` must not exceed `liquidation_threshold_bps` — otherwise a
+    // `ltv_bps` must not exceed `liquidation_threshold_bps` â€” otherwise a
     // user could borrow up to the max LTV while already eligible for
     // liquidation. Returns [`LendingError::InvalidLiquidationParams`] when
     // violated.
@@ -3733,7 +3084,7 @@ impl LendingContract {
         .publish(&env);
 
         // Record audit entry
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testutils"))]
         audit_log::record_audit_entry(
             &env,
             String::from_str(&env, "set_asset_params"),
@@ -3779,7 +3130,7 @@ impl LendingContract {
         cross_asset::set_asset_params_v2_internal(&env, &asset, &params);
 
         // Record audit entry
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testutils"))]
         audit_log::record_audit_entry(
             &env,
             String::from_str(&env, "set_asset_params_v2"),
@@ -3844,7 +3195,7 @@ impl LendingContract {
             .instance()
             .set(&DataKey::ReserveFactorBps, &reserve_factor_bps);
         ReserveFactorSetEvent { reserve_factor_bps }.publish(&env);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testutils"))]
         audit_log::record_audit_entry(
             &env,
             String::from_str(&env, "set_reserve_factor_bps"),
@@ -3898,7 +3249,7 @@ impl LendingContract {
             .set(&DataKey::InsuranceShareBps, &share_bps);
 
         // Record audit entry
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testutils"))]
         audit_log::record_audit_entry(
             &env,
             String::from_str(&env, "set_insurance_share"),
@@ -3916,7 +3267,7 @@ impl LendingContract {
 
     // Credit the insurance fund by `amount`.
     //
-    // This is a **pure accounting** operation — no token transfer is performed.
+    // This is a **pure accounting** operation â€” no token transfer is performed.
     // The caller (governance or an authorised fee-routing contract) is
     // responsible for ensuring the corresponding tokens are available.
     //
@@ -3940,7 +3291,7 @@ impl LendingContract {
             .set(&DataKey::InsuranceFund, &new_balance);
 
         // Record audit entry
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testutils"))]
         audit_log::record_audit_entry(
             &env,
             String::from_str(&env, "credit_insurance_fund"),
@@ -3978,7 +3329,7 @@ impl LendingContract {
             recipient: to.clone(),
         }
         .publish(&env);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testutils"))]
         audit_log::record_audit_entry(
             &env,
             String::from_str(&env, "withdraw_reserves"),
@@ -3993,9 +3344,9 @@ impl LendingContract {
     // Clears `amount` of bad debt against available backstops in strict
     // precedence order:
     //
-    // 1. **Insurance fund** — consumed first (lowest socialisation impact).
-    // 2. **Protocol reserves** — consumed next.
-    // 3. **Depositor socialisation** — residual applied as an index haircut
+    // 1. **Insurance fund** â€” consumed first (lowest socialisation impact).
+    // 2. **Protocol reserves** â€” consumed next.
+    // 3. **Depositor socialisation** â€” residual applied as an index haircut
     //    to `TotalDeposits` only when both backstops are exhausted.
     //
     // Emits [`BadDebtWrittenOffEvent`] on success, recording the exact amount
@@ -4105,7 +3456,7 @@ impl LendingContract {
         .publish(&env);
 
         // Record audit entry
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testutils"))]
         audit_log::record_audit_entry(
             &env,
             String::from_str(&env, "write_off_bad_debt"),
@@ -4133,7 +3484,7 @@ impl LendingContract {
             .set(&DataKey::LiquidationGracePeriodSecs, &grace_secs);
 
         // Record audit entry
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testutils"))]
         audit_log::record_audit_entry(
             &env,
             String::from_str(&env, "set_liquidation_grace_period"),
@@ -4320,7 +3671,25 @@ impl LendingContract {
         cross_asset::compute_aggregate_health_factor(&env, &user).unwrap_or(0)
     }
 
-    // Return the per-asset collateral balance for a user.
+    /// Return the ordered list of collateral asset addresses held by a user.
+    ///
+    /// Issues 1 persistent-storage read and performs no TTL extension. Returns
+    /// an empty vector for unknown users. Assets whose collateral balance is
+    /// withdrawn to zero are removed from the list.
+    pub fn get_user_collateral_assets(env: Env, user: Address) -> Vec<Address> {
+        cross_asset::get_user_collateral_assets(&env, &user)
+    }
+
+    /// Return the ordered list of debt asset addresses held by a user.
+    ///
+    /// Issues 1 persistent-storage read and performs no TTL extension. Returns
+    /// an empty vector for unknown users. Assets whose debt principal is fully
+    /// repaid to zero are removed from the list.
+    pub fn get_user_debt_assets(env: Env, user: Address) -> Vec<Address> {
+        cross_asset::get_user_debt_assets(&env, &user)
+    }
+
+    /// Return the per-asset collateral balance for a user.
     pub fn get_collateral_asset_balance(env: Env, user: Address, asset: Address) -> i128 {
         cross_asset::load_collateral_asset(&env, &user, &asset)
     }
@@ -4373,6 +3742,13 @@ impl LendingContract {
     // Uses the same per-asset index projection and rate as `repay_asset`, so a
     // repayment of this amount at the same ledger timestamp settles the
     // position in full. Read-only.
+    #[cfg(any(test, feature = "testutils"))]
+    pub fn get_asset_debt_view(env: Env, user: Address, asset: Address) -> i128 {
+        let position = cross_asset::load_debt_asset(&env, &user, &asset);
+        cross_asset::project_asset_position_debt(&env, &asset, &position, env.ledger().timestamp())
+            .unwrap_or(0)
+    }
+
     // Initialize timelocked multisig upgrade governance (admin-only, once).
     pub fn upgrade_init(
         env: Env,
@@ -4514,7 +3890,7 @@ impl LendingContract {
     // This count never resets even when the circular buffer wraps.
     //
     // Read-only, no auth required.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testutils"))]
     pub fn get_governance_audit_count(env: Env) -> u64 {
         audit_log::get_governance_audit_count(&env)
     }
@@ -4524,7 +3900,7 @@ impl LendingContract {
     //
     // # Arguments
     // * `limit` - Max entries to return (0 = all available, max = buffer size)
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testutils"))]
     pub fn get_governance_audit_entries(env: Env, limit: u64) -> Vec<AuditLogEntry> {
         audit_log::get_governance_audit_entries(&env, limit)
     }
@@ -4533,7 +3909,7 @@ impl LendingContract {
     // Config store
     // -----------------------------------------------------------------------
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testutils"))]
     pub fn config_set(env: Env, key: Symbol, value: Bytes) -> Result<(), LendingError> {
         require_initialized(&env)?;
         assert_admin(&env)?;
@@ -4569,7 +3945,7 @@ impl LendingContract {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testutils"))]
     pub fn config_get(env: Env, key: Symbol) -> Option<Bytes> {
         let entries: Vec<ConfigEntry> = env
             .storage()
@@ -4585,7 +3961,7 @@ impl LendingContract {
         None
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testutils"))]
     pub fn config_backup(env: Env, name: Symbol) -> Result<(), LendingError> {
         require_initialized(&env)?;
         assert_admin(&env)?;
@@ -4601,7 +3977,7 @@ impl LendingContract {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testutils"))]
     pub fn config_restore(env: Env, name: Symbol) -> Result<(), LendingError> {
         require_initialized(&env)?;
         assert_admin(&env)?;
@@ -4790,11 +4166,9 @@ fn checkpoint_reserve_factor(env: &Env) -> Result<(), LendingError> {
     let rate = cached_borrow_rate(env);
     touch_borrow_index(env, now, rate);
 
-    let borrowers: Vec<Address> = env
-        .storage()
-        .instance()
-        .get(&DataKey::BorrowerList)
-        .unwrap_or_else(|| soroban_sdk::vec![env]);
+    let page = env.storage().instance().get(&DataKey::BorrowerCheckpointPage).unwrap_or(0u32);
+    let page_count = borrower_index::page_count(env);
+    let borrowers: Vec<Address> = borrower_index::read_page(env, page);
     let mut accrued_total = 0i128;
 
     for i in 0..borrowers.len() {
@@ -4831,6 +4205,9 @@ fn checkpoint_reserve_factor(env: &Env) -> Result<(), LendingError> {
             .persistent()
             .set(&DataKey::TotalDebt, &new_total_debt);
         crate::ttl::bump_global(env, &DataKey::TotalDebt);
+    }
+    if page_count > 0 {
+        env.storage().instance().set(&DataKey::BorrowerCheckpointPage, &((page + 1) % page_count));
     }
     Ok(())
 }
@@ -4924,7 +4301,7 @@ fn check_isolation_ceiling_internal(
 
     let cfg = match config {
         Some(c) if c.isolated => c,
-        // Not isolated — nothing to enforce.
+        // Not isolated â€” nothing to enforce.
         _ => return Ok(()),
     };
 
@@ -5027,80 +4404,13 @@ fn extend_debt_ttl(env: &Env, user: &Address) {
 // over all debt records. Also used by the reserve-factor checkpoint, so it
 // must run in production borrow paths.
 fn register_borrower(env: &Env, user: &Address) {
-    let mut list: soroban_sdk::Vec<Address> = env
-        .storage()
-        .instance()
-        .get(&DataKey::BorrowerList)
-        .unwrap_or_else(|| soroban_sdk::vec![env]);
-
-    // Linear scan is acceptable: the list is bounded by the number of unique
-    // borrowers and is read/written only on borrow (not every tx).
-    for i in 0..list.len() {
-        if list.get(i).unwrap() == *user {
-            return; // already registered
-        }
-    }
-    list.push_back(user.clone());
-    env.storage().instance().set(&DataKey::BorrowerList, &list);
+    borrower_index::register(env, user);
 }
 
 /// Test helper: the registered borrower list (see [`register_borrower`]).
 #[cfg(test)]
 pub(crate) fn get_borrowers(env: &Env) -> soroban_sdk::Vec<Address> {
-    env.storage()
-        .instance()
-        .get(&DataKey::BorrowerList)
-        .unwrap_or_else(|| soroban_sdk::vec![env])
-}
-
-fn pause_is_active(env: &Env, operation: PauseType) -> bool {
-    let key = DataKey::PauseState(operation);
-    env.storage()
-        .instance()
-        .get(&key)
-        .map(|state: PauseState| state.paused && env.ledger().sequence() < state.expires_at_ledger)
-        .unwrap_or(false)
-}
-
-fn check_pause_status(env: &Env, action: ProtocolAction) {
-    if pause_is_active(env, PauseType::All) {
-        panic_with_error!(&env, LendingError::Unauthorized);
-    }
-    let operation = match action {
-        ProtocolAction::Deposit => PauseType::Deposit,
-        ProtocolAction::Withdraw => PauseType::Withdraw,
-        ProtocolAction::Borrow => PauseType::Borrow,
-        ProtocolAction::Repay => PauseType::Repay,
-        ProtocolAction::Liquidate => PauseType::Liquidation,
-        ProtocolAction::FlashLoan => PauseType::FlashLoan,
-    };
-    if pause_is_active(env, operation) {
-        panic_with_error!(&env, LendingError::Unauthorized);
-    }
-}
-
-fn read_emergency_state(env: &Env) -> EmergencyState {
-    env.storage()
-        .instance()
-        .get(&DataKey::EmergencyState)
-        .unwrap_or(EmergencyState::Normal)
-}
-
-fn set_emergency_state_internal(env: &Env, state: EmergencyState) {
-    env.storage()
-        .instance()
-        .set(&DataKey::EmergencyState, &state);
-}
-
-fn check_emergency_status(env: &Env, action: ProtocolAction) {
-    match read_emergency_state(env) {
-        EmergencyState::Normal => {}
-        EmergencyState::Shutdown => panic!("OperationDisabledDuringShutdown"),
-        EmergencyState::Recovery => match action {
-            ProtocolAction::Repay | ProtocolAction::Withdraw | ProtocolAction::Liquidate => {}
-            _ => panic!("ActionBlockedInRecovery"),
-        },
-    }
+    borrower_index::all_borrowers(env)
 }
 
 // Guard that every state-mutating entry point calls first.
@@ -5117,7 +4427,7 @@ fn check_emergency_status(env: &Env, action: ProtocolAction) {
 // ```rust,ignore
 // pub fn deposit(env: Env, user: Address, amount: i128) -> Result<i128, LendingError> {
 //     require_initialized(&env)?;
-//     // … rest of deposit logic
+//     // â€¦ rest of deposit logic
 // }
 // ```
 #[inline(never)]
@@ -5140,79 +4450,6 @@ fn require_stored_admin(env: &Env) -> Result<Address, LendingError> {
         .ok_or(LendingError::NotInitialized)?;
     admin.require_auth();
     Ok(admin)
-}
-
-#[inline(never)]
-fn record_liquidation_shortfall(
-    env: &Env,
-    borrower: &Address,
-    seized_collateral: i128,
-    available_collateral: i128,
-    use_increased_event: bool,
-) -> Result<i128, LendingError> {
-    if seized_collateral <= available_collateral {
-        return Ok(seized_collateral);
-    }
-    let shortfall = seized_collateral
-        .checked_sub(available_collateral)
-        .ok_or(LendingError::Overflow)?;
-    let insurance_drawn = draw_insurance(env, shortfall)?;
-    let residual = shortfall
-        .checked_sub(insurance_drawn)
-        .ok_or(LendingError::Overflow)?;
-    if residual > 0 {
-        let current_bad_debt: i128 = env
-            .storage()
-            .persistent()
-            .get(&DataKey::BadDebt)
-            .unwrap_or(0i128);
-        let new_bad_debt = current_bad_debt
-            .checked_add(residual)
-            .ok_or(LendingError::Overflow)?;
-        env.storage()
-            .persistent()
-            .set(&DataKey::BadDebt, &new_bad_debt);
-        crate::ttl::bump_global(env, &DataKey::BadDebt);
-        if use_increased_event {
-            emit_bad_debt_increased(env, borrower, residual, new_bad_debt);
-        } else {
-            BadDebtEvent {
-                borrower: borrower.clone(),
-                amount: residual,
-            }
-            .publish(env);
-        }
-    }
-    Ok(available_collateral)
-}
-
-#[inline(never)]
-fn clear_unhealthy_if_healed(env: &Env, borrower: &Address, hf_after: i128) {
-    if hf_after >= HEALTH_FACTOR_SCALE {
-        let first_unhealthy_key = DataKey::FirstUnhealthyTimestamp(borrower.clone());
-        if env.storage().persistent().has(&first_unhealthy_key) {
-            env.storage().persistent().remove(&first_unhealthy_key);
-        }
-    }
-}
-
-#[inline(never)]
-fn transfer_liquidation_tokens(
-    env: &Env,
-    liquidator: &Address,
-    debt_asset: &Address,
-    collateral_asset: &Address,
-    actual_repay: i128,
-    final_seized: i128,
-) {
-    let debt_token_client = TokenClient::new(env, debt_asset);
-    let collateral_token_client = TokenClient::new(env, collateral_asset);
-    debt_token_client.transfer(liquidator, env.current_contract_address(), &actual_repay);
-    collateral_token_client.transfer(
-        &env.current_contract_address(),
-        liquidator,
-        &final_seized,
-    );
 }
 
 #[inline(never)]
@@ -5272,7 +4509,7 @@ fn record_governance_audit(
         GovernedRiskParameter::LiquidationThresholdBps => "set_liquidation_threshold_bps",
         GovernedRiskParameter::MaxLtvBps => "set_max_ltv_bps",
     };
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testutils"))]
     audit_log::record_audit_entry(env, String::from_str(env, action), caller.clone(), None);
     GovernanceAuditEvent {
         id: audit_log::get_governance_audit_count(env),
@@ -5294,64 +4531,6 @@ pub(crate) fn assert_admin(env: &Env) -> Result<(), LendingError> {
         .ok_or(LendingError::NotInitialized)?;
     admin.require_auth();
     Ok(())
-}
-
-/// Assert that `caller` is either the configured price relayer or the protocol
-/// admin.
-///
-/// The relayer role lets an always-online oracle process submit signed prices
-/// without holding the admin key. The ed25519 signature check in `set_price` is
-/// the independent authenticity boundary. Returns
-/// [`LendingError::Unauthorized`] if `caller` is neither address.
-fn require_price_relayer_or_admin(env: &Env, caller: &Address) -> Result<(), LendingError> {
-    let admin: Address = env
-        .storage()
-        .instance()
-        .get(&DataKey::Admin)
-        .ok_or(LendingError::NotInitialized)?;
-    let relayer: Option<Address> = env.storage().instance().get(&DataKey::PriceRelayer);
-    if *caller == admin || relayer.as_ref() == Some(caller) {
-        caller.require_auth();
-        Ok(())
-    } else {
-        Err(LendingError::Unauthorized)
-    }
-}
-
-/// Resolve the effective max oracle age for `asset`, honouring a per-asset
-/// override and falling back to [`DEFAULT_ORACLE_MAX_AGE_SECS`].
-pub(crate) fn max_age_for(env: &Env, asset: &Address) -> u64 {
-    env.storage()
-        .persistent()
-        .get::<_, u64>(&DataKey::OracleMaxAge(asset.clone()))
-        .unwrap_or(DEFAULT_ORACLE_MAX_AGE_SECS)
-}
-
-/// Resolve the configured windowed-deviation window length, falling back to
-/// [`DEFAULT_MOVE_WINDOW_SECS`].
-fn move_window_secs(env: &Env) -> u64 {
-    env.storage()
-        .instance()
-        .get::<_, u64>(&DataKey::MoveWindowSecs)
-        .unwrap_or(DEFAULT_MOVE_WINDOW_SECS)
-}
-
-/// Return the absolute move from `base` to `price` in basis points:
-/// `|price - base| * 10_000 / base`.
-///
-/// Returns [`LendingError::Overflow`] if any intermediate step overflows
-/// `i128`. `base` is assumed positive (prices are validated `> 0`).
-fn bps_move(price: i128, base: i128) -> Result<i128, LendingError> {
-    let delta_abs = if price >= base {
-        price.checked_sub(base).ok_or(LendingError::Overflow)?
-    } else {
-        base.checked_sub(price).ok_or(LendingError::Overflow)?
-    };
-    delta_abs
-        .checked_mul(BPS_DENOM)
-        .ok_or(LendingError::Overflow)?
-        .checked_div(base)
-        .ok_or(LendingError::Overflow)
 }
 
 fn check_and_clear_unhealthy_timestamp(env: &Env, user: &Address) {
@@ -5395,21 +4574,6 @@ fn check_and_clear_unhealthy_timestamp(env: &Env, user: &Address) {
     }
 }
 
-// For Shutdown, allow the guardian (if set) or admin; for Recovery/Normal, admin only.
-fn is_admin(env: &Env, caller: &Address) -> bool {
-    env.storage()
-        .instance()
-        .get::<_, Address>(&DataKey::Admin)
-        .is_some_and(|admin| admin == *caller)
-}
-
-fn is_guardian(env: &Env, caller: &Address) -> bool {
-    env.storage()
-        .instance()
-        .get::<_, Address>(&DataKey::Guardian)
-        .is_some_and(|guardian| guardian == *caller)
-}
-
 #[cfg(test)]
 fn load_rate_snapshot(env: &Env) -> debt::RateSnapshot {
     debt::load_rate_snapshot(env)
@@ -5448,14 +4612,10 @@ fn assert_position_within_bps(
     if debt > 0 {
         let collateral_value = value_collateral(env, collateral)?;
         let debt_value = value_debt(env, debt)?;
-        let weighted_collateral = collateral_value
-            .checked_mul(threshold)
-            .ok_or(LendingError::Overflow)?;
-        let required_collateral = HEALTH_FACTOR_SCALE
-            .checked_mul(debt_value)
-            .ok_or(LendingError::Overflow)?;
+        let max_debt_value = math::compute_max_borrow(collateral_value, threshold)
+            .map_err(|_| LendingError::Overflow)?;
 
-        if weighted_collateral < required_collateral {
+        if debt_value > max_debt_value {
             return Err(LendingError::InsufficientCollateral);
         }
     }
@@ -5467,7 +4627,7 @@ fn assert_position_within_bps(
 //
 // The helper performs the complete *validation and calculation* phase of a
 // borrow and returns the post-borrow debt position together with the
-// **principal delta** — the amount by which the stored principal grew.
+// **principal delta** â€” the amount by which the stored principal grew.
 //
 // The principal delta is *not* simply the requested amount: it also contains
 // the interest that was settled during this call
@@ -5480,20 +4640,20 @@ fn assert_position_within_bps(
 // The helper deliberately performs **no** write to `DataKey::Debt` or
 // `DataKey::TotalDebt`, does not extend the debt TTL and emits no event.
 // Callers apply those effects with [`commit_borrow`] only after every check
-// has passed — including the isolation-mode ceiling check that
+// has passed â€” including the isolation-mode ceiling check that
 // `borrow_against_collateral` performs *after* this helper returns. A
 // rejected borrow therefore leaves no partial debt, isolation accounting,
 // TTL or event effect behind.
 //
 // # Errors
-// - `InvalidAmount` — `amount <= 0`.
-// - `BelowMinimumBorrow` — `amount` is below the configured minimum.
-// - `PriceUnavailable` / `StaleOracleTimestamp` — the valuation price is
+// - `InvalidAmount` â€” `amount <= 0`.
+// - `BelowMinimumBorrow` â€” `amount` is below the configured minimum.
+// - `PriceUnavailable` / `StaleOracleTimestamp` â€” the valuation price is
 //   missing or stale.
-// - `InsufficientCollateral` — the post-borrow position would be
+// - `InsufficientCollateral` â€” the post-borrow position would be
 //   undercollateralised.
-// - `DebtCeilingExceeded` — protocol `TotalDebt` would exceed the ceiling.
-// - `Overflow` — arithmetic overflow while computing the new position.
+// - `DebtCeilingExceeded` â€” protocol `TotalDebt` would exceed the ceiling.
+// - `Overflow` â€” arithmetic overflow while computing the new position.
 fn borrow_internal(
     env: &Env,
     user: &Address,
@@ -5676,7 +4836,7 @@ pub(crate) fn read_utilization_sample_at(
 }
 
 // Load utilization samples in view order, newest-first.
-#[cfg(test)]
+#[cfg(any(test, feature = "testutils"))]
 fn utilization_history_newest_first(env: &Env) -> Vec<UtilizationSample> {
     let samples = utilization_history_oldest_first(env);
     let mut newest_first = Vec::new(env);
@@ -6537,7 +5697,7 @@ pub(crate) mod test {
     }
 
     #[test]
-    #[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
+    #[ignore = "TODO(ci): re-enable â€” fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
     fn test_health_factor_exactly_one() {
         let (_env, client, _admin, user) = setup();
         let col: i128 = 100;
@@ -6603,7 +5763,7 @@ pub(crate) mod test {
 
     #[test]
     #[should_panic(expected = "Unauthorized")]
-    #[ignore = "TODO(ci): re-enable — fails on main with LendingError::Unauthorized (#1003); fixture out of date"]
+    #[ignore = "TODO(ci): re-enable â€” fails on main with LendingError::Unauthorized (#1003); fixture out of date"]
     fn test_random_caller_cannot_set_emergency_state() {
         let env2 = Env::default();
         let id2 = env2.register(LendingContract, ());
@@ -6625,45 +5785,55 @@ pub(crate) mod test {
     }
 
     #[test]
-    #[should_panic(expected = "OperationDisabledDuringShutdown")]
     fn test_shutdown_blocks_deposit() {
         let (_env, client, _admin, user) = setup();
         client.set_emergency_state(&client.get_admin().unwrap(), &EmergencyState::Shutdown);
-        client.deposit(&user, &10);
+        assert_eq!(
+            client.try_deposit(&user, &10),
+            Err(Ok(LendingError::OperationDisabledDuringShutdown))
+        );
     }
 
     #[test]
-    #[should_panic(expected = "OperationDisabledDuringShutdown")]
     fn test_shutdown_blocks_borrow() {
         let (_env, client, _admin, user) = setup();
         client.set_emergency_state(&client.get_admin().unwrap(), &EmergencyState::Shutdown);
-        client.borrow(&user, &5);
+        assert_eq!(
+            client.try_borrow(&user, &5),
+            Err(Ok(LendingError::OperationDisabledDuringShutdown))
+        );
     }
 
     #[test]
-    #[should_panic(expected = "OperationDisabledDuringShutdown")]
     fn test_shutdown_blocks_repay() {
         let (_env, client, _admin, user) = setup();
         client.deposit(&user, &250);
         client.borrow(&user, &100);
         client.set_emergency_state(&client.get_admin().unwrap(), &EmergencyState::Shutdown);
-        client.repay(&user, &10);
+        assert_eq!(
+            client.try_repay(&user, &10),
+            Err(Ok(LendingError::OperationDisabledDuringShutdown))
+        );
     }
 
     #[test]
-    #[should_panic(expected = "ActionBlockedInRecovery")]
     fn test_recovery_blocks_deposit() {
         let (_env, client, _admin, user) = setup();
         client.set_emergency_state(&client.get_admin().unwrap(), &EmergencyState::Recovery);
-        client.deposit(&user, &10);
+        assert_eq!(
+            client.try_deposit(&user, &10),
+            Err(Ok(LendingError::ActionBlockedInRecovery))
+        );
     }
 
     #[test]
-    #[should_panic(expected = "ActionBlockedInRecovery")]
     fn test_recovery_blocks_borrow() {
         let (_env, client, _admin, user) = setup();
         client.set_emergency_state(&client.get_admin().unwrap(), &EmergencyState::Recovery);
-        client.borrow(&user, &10);
+        assert_eq!(
+            client.try_borrow(&user, &10),
+            Err(Ok(LendingError::ActionBlockedInRecovery))
+        );
     }
 
     #[test]

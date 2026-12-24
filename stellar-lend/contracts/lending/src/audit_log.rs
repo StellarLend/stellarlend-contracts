@@ -51,11 +51,11 @@ pub const DEFAULT_MAX_AUDIT_LOG_SIZE: u64 = 100;
 /// * `action` - Short description of the action (e.g. "set_admin", "pause")
 /// * `actor` - Address that performed the action
 /// * `details` - Optional additional context
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "testutils")))]
 #[inline(always)]
 pub fn record_audit_entry(_env: &Env, _action: String, _actor: Address, _details: Option<String>) {}
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testutils"))]
 #[inline(never)]
 pub fn record_audit_entry(env: &Env, action: String, actor: Address, details: Option<String>) {
     let max_size: u64 = env

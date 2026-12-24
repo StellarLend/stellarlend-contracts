@@ -347,6 +347,20 @@ describe('Oracle Configuration Management', () => {
                 buildService({ ...baseConfig, redisUrl: 'rediss://user:pass@cache:6380' }),
             ).toBeDefined();
         });
+
+        it('requires redisUrl when recovery state persistence uses Redis', () => {
+            expect(() => new OracleService({
+                ...baseConfig,
+                recoveryPolicy: {
+                    enabled: true,
+                    preserveUserIntent: true,
+                    idempotentRetries: true,
+                    resumeFromPersistedState: true,
+                    statePersistence: 'redis',
+                    timeoutSeconds: 60,
+                },
+            })).toThrow(/redisUrl is required/);
+        });
     });
 
     /* ------------------------------------------------------------------ */
@@ -1671,7 +1685,10 @@ describe('validateOracleServiceConfig', () => {
 
         const sendReload = async (payload: unknown) => {
             const body = Buffer.from(JSON.stringify(payload));
-            const signature = crypto.createHmac('sha256', secret).update(body).digest('hex');
+            const timestamp = Date.now();
+            const signature = crypto.createHmac('sha256', secret)
+                .update(`${timestamp}.${body.toString('utf8')}`)
+                .digest('hex');
             return new Promise<{ status: number; body: any }>((resolve, reject) => {
                 const req = http.request(
                     {
@@ -1681,6 +1698,7 @@ describe('validateOracleServiceConfig', () => {
                         method: 'POST',
                         headers: {
                             'Content-Type': 'application/json',
+                            'x-timestamp': String(timestamp),
                             'x-signature': signature,
                             'Content-Length': body.length,
                         },

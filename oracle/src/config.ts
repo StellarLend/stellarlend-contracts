@@ -48,6 +48,37 @@ const optionalPort = z.preprocess(
     z.coerce.number().int().min(1).max(65535).optional(),
 );
 
+const boundedInteger = (
+    label: string,
+    min: number,
+    max: number,
+    defaultValue: number,
+) =>
+    z.preprocess(
+        (value) => {
+            if (value === '' || value === undefined) return undefined;
+            if (typeof value === 'string' && !/^\d+$/.test(value)) return Number.NaN;
+            return value;
+        },
+        z.coerce
+            .number()
+            .int(`${label} must be an integer`)
+            .min(min, `${label} must be >= ${min}`)
+            .max(max, `${label} must be <= ${max}`)
+            .default(defaultValue),
+    );
+
+const optionalBoolean = (defaultValue: boolean) =>
+    z.preprocess(
+        (value) => {
+            if (value === '' || value === undefined) return undefined;
+            if (value === 'true' || value === '1') return true;
+            if (value === 'false' || value === '0') return false;
+            return value;
+        },
+        z.boolean().default(defaultValue),
+    );
+
 /**
  * Environment variable validation schema
  *
@@ -76,8 +107,89 @@ const envSchema = z.object({
     ADMIN_API_PORT: z.coerce.number().int().min(1).max(65535).optional(),
     ADMIN_HOST: z.string().trim().min(1).default('127.0.0.1'),
     ADMIN_HMAC_SECRET: z.string().min(1).optional(),
-
+    METRICS_ENABLED: optionalBoolean(true),
+    ORACLE_MAX_RETRIES: boundedInteger('ORACLE_MAX_RETRIES', 0, 10, 3),
+    ORACLE_RETRY_BASE_MS: boundedInteger(
+        'ORACLE_RETRY_BASE_MS',
+        1,
+        MAX_SAFE_INTEGER,
+        1000,
+    ),
+    ORACLE_REQUIRE_ASSET_ADDRESSES: optionalBoolean(false),
 });
+
+const ASSET_ADDRESSES_ENV = 'ASSET_ADDRESSES';
+const ASSET_ADDRESS_ENTRY_PREFIX = 'ASSET_ADDRESS_';
+
+function envValidationError(issues: string[]): Error {
+    console.error('❌ Environment validation failed:');
+    issues.forEach((line) => console.error(`\t- ${line}`));
+    const error = new Error('Invalid environment configuration');
+    // Attach machine-readable issues for testing and observability.
+    (error as Error & { code?: string; issues?: string[] }).code = 'ENV_VALIDATION_FAILED';
+    (error as Error & { code?: string; issues?: string[] }).issues = issues;
+    return error;
+}
+
+/**
+ * Parse symbol-to-contract address mappings from either ASSET_ADDRESSES
+ * (JSON object) or per-symbol ASSET_ADDRESS_<SYMBOL> variables.
+ */
+function parseAssetAddresses(env: NodeJS.ProcessEnv): {
+    addresses: Record<string, string>;
+    issues: string[];
+} {
+    const issues: string[] = [];
+    const addresses: Record<string, string> = {};
+
+    const record = (symbol: string, value: unknown, label: string): void => {
+        const normalized = symbol.trim().toUpperCase();
+        if (normalized.length === 0) {
+            issues.push(`${label}: asset symbol must be non-empty`);
+            return;
+        }
+        if (typeof value !== 'string' || !StrKey.isValidContract(value)) {
+            issues.push(
+                `${label}: must be a valid Stellar contract address (StrKey.isValidContract)`,
+            );
+            return;
+        }
+        addresses[normalized] = value;
+    };
+
+    const rawJson = env[ASSET_ADDRESSES_ENV];
+    if (rawJson !== undefined && rawJson !== '') {
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(rawJson);
+        } catch {
+            issues.push(`${ASSET_ADDRESSES_ENV}: must be a valid JSON object`);
+            parsed = undefined;
+        }
+        if (parsed !== undefined) {
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                issues.push(`${ASSET_ADDRESSES_ENV}: must be a JSON object mapping symbols to contract addresses`);
+            } else {
+                for (const [symbol, value] of Object.entries(parsed)) {
+                    record(
+                        symbol,
+                        value,
+                        `${ASSET_ADDRESSES_ENV}.${symbol.trim().toUpperCase()}`,
+                    );
+                }
+            }
+        }
+    }
+
+    for (const [key, value] of Object.entries(env)) {
+        if (!key.startsWith(ASSET_ADDRESS_ENTRY_PREFIX)) continue;
+        if (value === undefined || value === '') continue;
+        const symbol = key.slice(ASSET_ADDRESS_ENTRY_PREFIX.length);
+        record(symbol, value, key);
+    }
+
+    return { addresses, issues };
+}
 
 /**
  * Parse and validate environment variables.
@@ -87,21 +199,24 @@ const envSchema = z.object({
  */
 export function parseEnv(env: NodeJS.ProcessEnv = process.env) {
     const result = envSchema.safeParse(env);
+    const assetAddresses = parseAssetAddresses(env);
 
-    if (!result.success) {
-        const issues = result.error.issues.map(
-            (issue) => `${issue.path.join('.')}: ${issue.message}`,
-        );
-        console.error('❌ Environment validation failed:');
-        issues.forEach((line) => console.error(`\t- ${line}`));
-        const error = new Error('Invalid environment configuration');
-        // Attach machine-readable issues for testing and observability.
-        (error as Error & { code?: string; issues?: string[] }).code = 'ENV_VALIDATION_FAILED';
-        (error as Error & { code?: string; issues?: string[] }).issues = issues;
-        throw error;
+    if (!result.success || assetAddresses.issues.length > 0) {
+        const issues = [
+            ...(result.success
+                ? []
+                : result.error.issues.map(
+                      (issue) => `${issue.path.join('.')}: ${issue.message}`,
+                  )),
+            ...assetAddresses.issues,
+        ];
+        throw envValidationError(issues);
     }
 
-    return result.data;
+    return {
+        ...result.data,
+        ASSET_ADDRESSES: assetAddresses.addresses,
+    };
 }
 
 /**
@@ -218,6 +333,14 @@ export function isSupportedAsset(symbol: string): symbol is SupportedAsset {
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): OracleServiceConfig {
     const parsed = parseEnv(env);
 
+    const missingAssetAddresses = ASSET_MAPPINGS.map((mapping) => mapping.symbol)
+        .filter((symbol) => !parsed.ASSET_ADDRESSES[symbol]);
+    if (parsed.ORACLE_REQUIRE_ASSET_ADDRESSES && missingAssetAddresses.length > 0) {
+        throw envValidationError([
+            `ASSET_ADDRESSES: missing contract addresses for enabled assets: ${missingAssetAddresses.join(', ')}`,
+        ]);
+    }
+
     return {
         stellarNetwork: parsed.STELLAR_NETWORK,
         stellarRpcUrl: parsed.STELLAR_RPC_URL,
@@ -232,7 +355,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): OracleServiceC
         adminApiPort: parsed.ADMIN_API_PORT,
         adminHost: parsed.ADMIN_HOST,
         adminHmacSecret: parsed.ADMIN_HMAC_SECRET,
+        metricsEnabled: parsed.METRICS_ENABLED,
         logLevel: parsed.LOG_LEVEL,
+        maxRetries: parsed.ORACLE_MAX_RETRIES,
+        retryDelayMs: parsed.ORACLE_RETRY_BASE_MS,
+        assetAddresses: parsed.ASSET_ADDRESSES,
+        requireAssetAddresses: parsed.ORACLE_REQUIRE_ASSET_ADDRESSES,
         providers: getProviderConfigs(parsed),
     };
 }

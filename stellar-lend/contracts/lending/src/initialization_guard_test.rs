@@ -185,14 +185,13 @@ fn test_liquidate_before_init_returns_not_initialized() {
 // ─── flash_loan / repay_flash_loan ───────────────────────────────────────────
 
 #[test]
-#[should_panic(expected = "NotInitialized")]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::NotInitialized (#1009); fixture out of date"]
-fn test_flash_loan_before_init_panics_not_initialized() {
+fn test_flash_loan_before_init_returns_not_initialized() {
     let (env, client, _admin) = uninit_client();
     let initiator = Address::generate(&env);
     let receiver = Address::generate(&env);
     let asset = Address::generate(&env);
-    client.flash_loan(&initiator, &receiver, &asset, &100, &Bytes::new(&env));
+    let result = client.try_flash_loan(&initiator, &receiver, &asset, &100, &Bytes::new(&env));
+    assert_eq!(result, Err(Ok(LendingError::NotInitialized)));
 }
 
 #[test]

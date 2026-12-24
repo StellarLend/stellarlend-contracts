@@ -367,7 +367,10 @@ pub fn compute_smoothed_rate(
     }
 }
 
-pub fn update_and_get_rate(env: &Env, target_rate: i128, params: &RateParams) -> i128 {
+/// Smoothed and clamped rate for the current ledger, without persisting it.
+///
+/// Returns `(rate, previous_rate, last_update_ledger)`.
+pub(crate) fn project_rate(env: &Env, target_rate: i128, params: &RateParams) -> (i128, i128, u32) {
     let current_ledger = env.ledger().sequence();
     let last_ledger = env
         .storage()
@@ -397,6 +400,12 @@ pub fn update_and_get_rate(env: &Env, target_rate: i128, params: &RateParams) ->
     let clamped_rate = new_rate
         .max(params.rate_floor_bps)
         .min(params.rate_ceiling_bps);
+    (clamped_rate, last_rate, last_ledger)
+}
+
+pub fn update_and_get_rate(env: &Env, target_rate: i128, params: &RateParams) -> i128 {
+    let current_ledger = env.ledger().sequence();
+    let (clamped_rate, last_rate, last_ledger) = project_rate(env, target_rate, params);
 
     // Persist the latest smoothing state regardless of whether the applied rate
     // moved, but only rewrite the applied rate when it actually changed — this
