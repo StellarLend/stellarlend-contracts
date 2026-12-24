@@ -41,6 +41,7 @@ cp .env.example .env
 | `ADMIN_API_PORT` | Optional port for the admin API | No |
 | `ADMIN_HOST` | Host address for the admin API (default: `127.0.0.1`) | No |
 | `ADMIN_HMAC_SECRET` | HMAC-SHA256 secret for the admin API; required and at least 32 characters when the API is enabled | No |
+| `METRICS_ENABLED` | Serve Prometheus metrics at `GET /metrics` on the admin server (default: `true`) | No |
 | `COINGECKO_API_KEY` | CoinGecko Pro API key | No |
 | `CACHE_TTL_SECONDS` | Cache TTL in seconds (default: 30) | No |
 | `UPDATE_INTERVAL_MS` | Price update interval (default: 60000) | No |
@@ -174,6 +175,27 @@ curl -X POST "http://127.0.0.1:${ADMIN_API_PORT:-8080}/reload-config" \
 ```
 
 This endpoint is intended for emergency tightening of bounds without restarting the service.
+
+### Metrics endpoint
+
+When `ADMIN_API_PORT` is set, the admin server exposes Prometheus metrics at `GET /metrics`. Set `METRICS_ENABLED=false` to stop collecting them and return 404.
+
+| Metric | Type | Labels |
+|--------|------|--------|
+| `oracle_provider_requests_total` | counter | `provider`, `outcome` (`success`, `error`, `skipped`) |
+| `oracle_provider_latency_seconds` | histogram | `provider` |
+| `oracle_price_rejected_total` | counter | `asset`, `reason` |
+| `oracle_submissions_total` | counter | `asset`, `outcome` (`confirmed`, `unchanged`, `timeout`, `rejected`, `failed`) |
+| `oracle_submission_latency_seconds` | histogram | none |
+| `oracle_last_success_timestamp` | gauge (Unix seconds) | `asset` |
+
+- Provider requests count every retry. `skipped` means the provider was in cooldown and was not called, so alert on `error` and `skipped` together.
+- `reason` is one of `price_zero`, `price_stale`, `price_deviation_too_high`, `price_below_min`, `price_above_max`, `source_unavailable`, `mad_outlier`, or `other`. A price rejected for several reasons counts once under each.
+- Submissions count the final outcome after retries, while submission latency covers each on-chain attempt. `unchanged` means the price matched the last confirmed one, so nothing was sent.
+- `oracle_last_success_timestamp` moves only on `confirmed`, and is absent until an asset's first confirmed submission. It can therefore age while a price stays `unchanged`.
+- Assets and providers outside the configuration are reported as `other`, which keeps label values bounded.
+
+**Authentication:** `/metrics` is unauthenticated only when the admin server is bound to a loopback address, which is the default (`ADMIN_HOST=127.0.0.1`). Prometheus cannot sign requests, and loopback limits access to processes on the same host. On any other interface, including `0.0.0.0` in a container, requests need an `x-timestamp` header (Unix milliseconds, within 5 minutes) and an `x-signature` header with the hex HMAC-SHA256 of `${timestamp}.GET /metrics`, keyed with `ADMIN_HMAC_SECRET`. To scrape remotely, run a local agent beside the oracle or a proxy that signs requests. A reverse proxy in front of a loopback-bound server must add its own access control.
 
 ### Testing
 
