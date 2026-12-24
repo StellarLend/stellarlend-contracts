@@ -21,7 +21,7 @@ fn assert_health_factor_consistency(
     expected: i128,
 ) {
     let position = client.get_position(user);
-    let user_position = client.get_user_position(user);
+    let user_position = client.get_position(user);
     let health_factor = client.get_health_factor(user);
 
     assert_eq!(position.collateral, user_position.collateral);

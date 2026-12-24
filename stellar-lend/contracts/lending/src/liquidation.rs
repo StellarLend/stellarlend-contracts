@@ -167,6 +167,7 @@ pub(crate) fn compute_seize(
 /// Cap seized collateral to `available_collateral`, draw any shortfall from the
 /// insurance fund first, record any residual as protocol `DataKey::BadDebt`,
 /// and emit the path's bad-debt event. Returns `final_seized`.
+#[inline(never)]
 pub(crate) fn recognize_shortfall_and_bad_debt(
     env: &Env,
     borrower: &Address,
@@ -217,6 +218,7 @@ pub(crate) fn recognize_shortfall_and_bad_debt(
 
 /// Clear `DataKey::FirstUnhealthyTimestamp(borrower)` when the post-liquidation
 /// health factor is restored to `>= HEALTH_FACTOR_SCALE`.
+#[inline(never)]
 pub(crate) fn clear_first_unhealthy_if_healed(env: &Env, borrower: &Address, hf_after: i128) {
     if hf_after >= HEALTH_FACTOR_SCALE {
         let first_unhealthy_key = DataKey::FirstUnhealthyTimestamp(borrower.clone());
@@ -230,6 +232,7 @@ pub(crate) fn clear_first_unhealthy_if_healed(env: &Env, borrower: &Address, hf_
 /// transfer `actual_repay` of `debt_asset` from `liquidator` into the contract,
 /// then transfer `final_seized` of `collateral_asset` from the contract to
 /// `liquidator`.
+#[inline(never)]
 pub(crate) fn settle_transfers(
     env: &Env,
     liquidator: &Address,

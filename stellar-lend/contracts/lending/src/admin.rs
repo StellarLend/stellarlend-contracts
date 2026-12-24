@@ -1,9 +1,12 @@
-use soroban_sdk::{panic_with_error, Address, Env, String};
+use soroban_sdk::{panic_with_error, Address, Env};
+#[cfg(any(test, feature = "testutils"))]
+use soroban_sdk::String;
 
+#[cfg(any(test, feature = "testutils"))]
 use crate::audit_log;
 use crate::events::{emit_admin_accepted, emit_admin_proposed};
 use crate::{
-    require_initialized, DataKey, EmergencyState, EmergencyStateChangedEvent, GuardianSetEvent,
+    require_initialized, require_stored_admin, DataKey, EmergencyState, EmergencyStateChangedEvent, GuardianSetEvent,
     LendingError, PauseState, PauseStateChangedEvent, PauseType, ProtocolAction,
 };
 
@@ -100,6 +103,7 @@ pub(crate) fn accept_admin(env: &Env) -> Result<(), LendingError> {
     env.storage().instance().remove(&DataKey::PendingAdmin);
 
     // Record audit entry
+    #[cfg(any(test, feature = "testutils"))]
     audit_log::record_audit_entry(
         env,
         String::from_str(env, "accept_admin"),
@@ -112,13 +116,7 @@ pub(crate) fn accept_admin(env: &Env) -> Result<(), LendingError> {
 }
 
 pub(crate) fn set_guardian(env: &Env, guardian: Address) -> Result<(), LendingError> {
-    require_initialized(env)?;
-    let admin: Address = env
-        .storage()
-        .instance()
-        .get(&DataKey::Admin)
-        .ok_or(LendingError::NotInitialized)?;
-    admin.require_auth();
+    let admin = require_stored_admin(env)?;
 
     let old_guardian: Option<Address> = env.storage().instance().get(&DataKey::Guardian);
     env.storage().instance().set(&DataKey::Guardian, &guardian);
@@ -130,6 +128,7 @@ pub(crate) fn set_guardian(env: &Env, guardian: Address) -> Result<(), LendingEr
     .publish(env);
 
     // Record audit entry
+    #[cfg(any(test, feature = "testutils"))]
     audit_log::record_audit_entry(
         env,
         String::from_str(env, "set_guardian"),
@@ -141,13 +140,7 @@ pub(crate) fn set_guardian(env: &Env, guardian: Address) -> Result<(), LendingEr
 }
 
 pub(crate) fn clear_guardian(env: &Env) -> Result<(), LendingError> {
-    require_initialized(env)?;
-    let admin: Address = env
-        .storage()
-        .instance()
-        .get(&DataKey::Admin)
-        .ok_or(LendingError::NotInitialized)?;
-    admin.require_auth();
+    let admin = require_stored_admin(env)?;
 
     let old_guardian: Option<Address> = env.storage().instance().get(&DataKey::Guardian);
     env.storage().instance().remove(&DataKey::Guardian);
@@ -157,6 +150,7 @@ pub(crate) fn clear_guardian(env: &Env) -> Result<(), LendingError> {
         new_guardian: None,
     }
     .publish(env);
+    #[cfg(any(test, feature = "testutils"))]
     audit_log::record_audit_entry(env, String::from_str(env, "clear_guardian"), admin, None);
     Ok(())
 }
@@ -196,11 +190,13 @@ pub(crate) fn set_emergency_state(
     .publish(env);
 
     // Record audit entry
+    #[cfg(any(test, feature = "testutils"))]
     let state_name = match new_state {
         EmergencyState::Normal => "set_state_normal",
         EmergencyState::Shutdown => "set_state_shutdown",
         EmergencyState::Recovery => "set_state_recovery",
     };
+    #[cfg(any(test, feature = "testutils"))]
     audit_log::record_audit_entry(env, String::from_str(env, state_name), caller, None);
 
     Ok(())
@@ -245,7 +241,9 @@ pub(crate) fn set_pause(
     .publish(env);
 
     // Record audit entry
+    #[cfg(any(test, feature = "testutils"))]
     let action_name = if paused { "set_pause" } else { "unset_pause" };
+    #[cfg(any(test, feature = "testutils"))]
     audit_log::record_audit_entry(env, String::from_str(env, action_name), caller, None);
 
     Ok(())
