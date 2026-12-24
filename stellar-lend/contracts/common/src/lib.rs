@@ -102,6 +102,12 @@ pub enum LendingError {
     MaxMoveBpsExceeded = 5004,
     /// Oracle price replay detected.
     OracleReplay = 5005,
+    /// `set_prices` was called with an empty batch.
+    BatchEmpty = 5006,
+    /// `set_prices` batch exceeds `MAX_PRICE_BATCH`.
+    BatchTooLarge = 5007,
+    /// `set_prices` batch contains duplicate asset entries.
+    DuplicateAssetInBatch = 5008,
     /// No bad debt to write off.
     NoBadDebt = 6001,
     /// Write-off amount exceeds recorded bad debt.
@@ -492,6 +498,9 @@ mod tests {
         assert_eq!(LendingError::OraclePubkeyNotSet as u32, 5003);
         assert_eq!(LendingError::MaxMoveBpsExceeded as u32, 5004);
         assert_eq!(LendingError::OracleReplay as u32, 5005);
+        assert_eq!(LendingError::BatchEmpty as u32, 5006);
+        assert_eq!(LendingError::BatchTooLarge as u32, 5007);
+        assert_eq!(LendingError::DuplicateAssetInBatch as u32, 5008);
         assert_eq!(LendingError::NoBadDebt as u32, 6001);
         assert_eq!(LendingError::WriteOffExceedsBadDebt as u32, 6002);
         assert_eq!(LendingError::InvalidLiquidationThresholdBps as u32, 7000);

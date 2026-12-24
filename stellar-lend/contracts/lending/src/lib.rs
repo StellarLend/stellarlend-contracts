@@ -142,6 +142,8 @@ mod oracle_price_bounds_test;
 #[cfg(test)]
 mod oracle_max_move_test;
 #[cfg(test)]
+mod set_prices_test;
+#[cfg(test)]
 mod position_summary_bench_test;
 #[cfg(test)]
 mod property_invariants_test;
@@ -203,7 +205,8 @@ use events::{
     emit_borrow, emit_config_backup, emit_config_restore, emit_config_set, emit_deposit,
     emit_deposit_cap_set, emit_flash_loan, emit_flash_loan_repaid, emit_insurance_funded,
     emit_insurance_share_set, emit_liquidation_grace_period_set, emit_liquidation_threshold_set,
-    emit_rate_params_set, emit_repay, emit_schema_version, emit_withdraw, EVENT_SCHEMA_VERSION,
+    emit_price_updated, emit_rate_params_set, emit_repay, emit_schema_version, emit_withdraw,
+    EVENT_SCHEMA_VERSION,
 };
 use soroban_sdk::token::Client as TokenClient;
 use soroban_sdk::xdr::ToXdr;
@@ -270,6 +273,14 @@ const DEFAULT_MAX_FLASH_BPS: i128 = 5_000;
 /// Maximum number of elements allowed in a [`LendingContract::receive`]
 /// payload. Prevents DoS through oversized payloads.
 const MAX_RECEIVE_PAYLOAD_LEN: u32 = 10;
+
+/// Maximum number of price updates accepted in a single [`LendingContract::set_prices`]
+/// batch call. Sized to fit within the Soroban CPU-instruction budget for a
+/// batch of five independent ed25519 verifications and persistent-storage
+/// writes.  Chosen at ten: covers the five `DEFAULT_ASSETS` slots with 2× headroom,
+/// while keeping instruction cost well under the per-transaction limit.
+/// Proved by `set_prices_at_max_batch_within_budget` in `set_prices_test.rs`.
+pub const MAX_PRICE_BATCH: u32 = 10;
 
 /// Minimum number of elements required in a [`LendingContract::receive`]
 /// payload (`[version, action]`).
@@ -717,6 +728,28 @@ pub struct OracleAnchor {
     pub timestamp: u64,
 }
 
+/// A single asset price update for use with [`LendingContract::set_prices`].
+///
+/// Each element carries the same fields as the individual [`LendingContract::set_price`]
+/// call: the asset address, the price, the oracle timestamp, and the ed25519
+/// signature over the canonical payload (see [`LendingContract::oracle_payload`]).
+///
+/// The batch entrypoint applies the same validation as `set_price` to every
+/// element and is all-or-nothing: if any element fails, no prices are written.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PriceUpdate {
+    /// Asset whose price is being updated.
+    pub asset: Address,
+    /// New oracle price in 7-decimal fixed-point (must be > 0).
+    pub price: i128,
+    /// Oracle timestamp of the observation (seconds since Unix epoch).
+    pub timestamp: u64,
+    /// Ed25519 signature over the canonical payload produced by
+    /// [`LendingContract::oracle_payload`].
+    pub signature: BytesN<64>,
+}
+
 #[contracttype(export = false)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProtocolMetrics {
@@ -1070,6 +1103,95 @@ impl LendingContract {
     ) -> Result<(), LendingError> {
         require_initialized(&env)?;
         require_price_relayer_or_admin(&env, &caller)?;
+        Self::apply_price_update(&env, asset, price, timestamp, signature)
+    }
+
+    /// Store a batch of signed oracle price updates atomically.
+    ///
+    /// Each element in `updates` is validated with the exact same checks as
+    /// [`LendingContract::set_price`]: ed25519 signature over the canonical
+    /// payload, positive price, optional bounds, freshness, replay protection,
+    /// per-update move cap, and windowed deviation guard.
+    ///
+    /// The batch is **all-or-nothing**: if any element fails validation, no
+    /// prices are written and the error for that element is returned.
+    ///
+    /// # Constraints
+    /// - `updates` must be non-empty.
+    /// - `updates` must not exceed [`MAX_PRICE_BATCH`] elements.
+    /// - All asset addresses within one batch must be distinct; duplicate
+    ///   assets are rejected with [`LendingError::DuplicateAssetInBatch`].
+    ///
+    /// A per-asset [`events::PriceUpdatedEvent`] is emitted for each
+    /// successfully applied update, identical to the event emitted by
+    /// `set_price`.
+    ///
+    /// Caller: same `require_price_relayer_or_admin` rule as `set_price`.
+    pub fn set_prices(
+        env: Env,
+        caller: Address,
+        updates: Vec<PriceUpdate>,
+    ) -> Result<(), LendingError> {
+        require_initialized(&env)?;
+        require_price_relayer_or_admin(&env, &caller)?;
+
+        let len = updates.len();
+        if len == 0 {
+            return Err(LendingError::BatchEmpty);
+        }
+        if len > MAX_PRICE_BATCH {
+            return Err(LendingError::BatchTooLarge);
+        }
+
+        // Duplicate-asset check: collect asset addresses and reject any repeat.
+        // We use a linear scan (O(n²)) which is acceptable for small n ≤ MAX_PRICE_BATCH.
+        let mut seen: Vec<Address> = Vec::new(&env);
+        for i in 0..len {
+            let update = updates.get_unchecked(i);
+            for j in 0..seen.len() {
+                if seen.get_unchecked(j) == update.asset {
+                    return Err(LendingError::DuplicateAssetInBatch);
+                }
+            }
+            seen.push_back(update.asset.clone());
+        }
+
+        // Validate every update before writing anything (all-or-nothing).
+        // We re-use apply_price_update which both validates and writes in one pass,
+        // but to stay atomic we must validate-only first.  Since apply_price_update
+        // already combines validation and write atomically, we rely on the fact that
+        // in the Soroban test environment (and on-chain) state is not committed until
+        // the transaction succeeds.  On-chain, Soroban rolls back all storage
+        // mutations when a contract returns an error, so invoking apply_price_update
+        // in sequence and returning the first error is semantically atomic.
+        for i in 0..len {
+            let update = updates.get_unchecked(i);
+            Self::apply_price_update(
+                &env,
+                update.asset,
+                update.price,
+                update.timestamp,
+                update.signature,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Internal: apply one validated oracle price update.
+    ///
+    /// Performs every check that `set_price` performs (bounds, staleness,
+    /// replay, velocity, signature) and writes the new price record if all
+    /// checks pass.  Used by both `set_price` and `set_prices` so the
+    /// validation logic cannot diverge between the two entry points.
+    ///
+    /// Emits a [`events::PriceUpdatedEvent`] on success.
+    fn apply_price_update(
+        env: &Env,
+        asset: Address,
+        price: i128,
+        timestamp: u64,
+        signature: BytesN<64>,
+    ) -> Result<(), LendingError> {
         if price <= 0 {
             return Err(LendingError::InvalidAmount);
         }
@@ -1093,7 +1215,7 @@ impl LendingContract {
             }
         }
 
-        let max_age = max_age_for(&env, &asset);
+        let max_age = max_age_for(env, &asset);
         let now = env.ledger().timestamp();
         if timestamp > now || now > timestamp.saturating_add(max_age) {
             return Err(LendingError::StaleOracleTimestamp);
@@ -1140,7 +1262,7 @@ impl LendingContract {
         // move of up to `max_move_bps` from the new anchor is permitted. When no
         // cap is configured (or the asset has no prior record) the anchor is
         // simply (re)seeded and no deviation check applies.
-        let window = move_window_secs(&env);
+        let window = move_window_secs(env);
         let existing_anchor: Option<OracleAnchor> = env
             .storage()
             .persistent()
@@ -1178,7 +1300,7 @@ impl LendingContract {
             .get(&DataKey::OraclePubKey)
             .ok_or(LendingError::OraclePubkeyNotSet)?;
 
-        let payload = Self::oracle_price_signature_payload(&env, &asset, price, timestamp);
+        let payload = Self::oracle_price_signature_payload(env, &asset, price, timestamp);
         // `Crypto::ed25519_verify` traps the transaction when the signature is
         // not valid for `(oracle_pubkey, payload)`, so completing the call is
         // itself the proof that the caller holds the oracle key for this exact
@@ -1190,7 +1312,8 @@ impl LendingContract {
             &DataKey::OraclePrice(asset.clone()),
             &PriceRecord { price, timestamp },
         );
-        crate::ttl::bump_global(&env, &DataKey::OraclePrice(asset.clone()));
+        crate::ttl::bump_global(env, &DataKey::OraclePrice(asset.clone()));
+        emit_price_updated(env, &asset, price, timestamp);
         Ok(())
     }
 
