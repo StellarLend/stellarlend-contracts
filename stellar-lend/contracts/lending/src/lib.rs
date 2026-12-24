@@ -10,7 +10,7 @@ pub mod authorization;
 mod cross_asset;
 pub mod oracle;
 pub mod debt;
-mod events;
+pub mod events;
 #[cfg(test)]
 pub mod flash_loan_state;
 #[cfg(test)]
@@ -28,12 +28,9 @@ pub mod upgrade;
 #[cfg(test)]
 pub mod validation;
 
-// TODO(ci): re-enable â€” event_schema_versioning_test targets an older event
-// schema (`timestamp` fields, `to_xdr` on contracttype events) that no longer
-// matches `events.rs`; it does not compile against the current structs.
 #[cfg(test)]
 mod adversarial_scenarios_test;
-#[cfg(all(test, any()))]
+#[cfg(test)]
 mod event_schema_versioning_test;
 #[cfg(test)]
 mod governance_audit_test;

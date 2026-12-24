@@ -115,20 +115,13 @@
     "stellar-lend/contracts/lending/src/test_token_receiver.rs::failed_deposit_rolls_back_token_pull_and_can_be_retried",
     "stellar-lend/contracts/lending/src/test_token_receiver.rs::receive_deposit_transfers_tokens_and_updates_accounting",
     "stellar-lend/contracts/lending/tests/cross_asset_liquidation_test.rs::price_drop_enables_liquidation",
-    "stellar-lend/contracts/lending/tests/flash_loan_repayment.rs::test_compliant_receiver_fee_accounting_matches_bps",
-    "stellar-lend/contracts/lending/tests/flash_loan_repayment.rs::test_compliant_receiver_over_repays",
-    "stellar-lend/contracts/lending/tests/flash_loan_repayment.rs::test_compliant_receiver_repays_exact",
-    "stellar-lend/contracts/lending/tests/flash_loan_repayment.rs::test_compliant_receiver_zero_fee",
-    "stellar-lend/contracts/lending/tests/flash_loan_repayment.rs::test_consecutive_flash_loans_succeed",
-    "stellar-lend/contracts/lending/tests/flash_loan_repayment.rs::test_flash_active_cleared_after_success",
-    "stellar-lend/contracts/lending/tests/flash_loan_repayment.rs::test_malicious_receiver_repays_zero",
-    "stellar-lend/contracts/lending/tests/flash_loan_repayment.rs::test_malicious_receiver_under_repays_by_one",
     "stellar-lend/contracts/lending/tests/liquidation_accounting_test.rs::liquidate_uses_live_rate",
     "stellar-lend/contracts/lending/tests/liquidation_accounting_test.rs::shortfall_path_totals_consistent",
     "stellar-lend/contracts/lending/tests/liquidation_math_proptest.rs::liquidation_math_properties",
     "stellar-lend/contracts/lending/tests/oracle_hardening_test.rs::relayer_still_requires_valid_signature",
     "stellar-lend/contracts/lending/tests/oracle_valued_hf_test.rs::cross_token_borrow_limit",
     "stellar-lend/contracts/lending/tests/oracle_valued_hf_test.rs::single_asset_mode_unchanged",
-    "stellar-lend/contracts/lending/tests/oracle_valued_hf_test.rs::view_hf_matches_borrow_and_liquidation_predicates"
+    "stellar-lend/contracts/lending/tests/oracle_valued_hf_test.rs::view_hf_matches_borrow_and_liquidation_predicates",
+    "stellar-lend/contracts/vesting/src/upgrade_test.rs::release_wasm_state_survives_upgrade"
   ]
 }
