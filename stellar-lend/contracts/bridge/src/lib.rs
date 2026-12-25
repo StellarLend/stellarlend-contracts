@@ -1,7 +1,7 @@
 #![no_std]
 use soroban_sdk::{
-    contract, contracterror, contractevent, contractimpl, contracttype, symbol_short, xdr::ToXdr,
-    Address, Bytes, BytesN, Env, Map, Vec,
+    contract, contracterror, contractevent, contractimpl, contracttype, xdr::ToXdr, Address,
+    Bytes, BytesN, Env, Map, Vec,
 };
 use stellar_lend_common::ttl;
 
@@ -197,10 +197,23 @@ pub enum BridgeDataKey {
     PendingAdmin,
 }
 
-#[contracttype]
+/// Current event schema version for all bridge contract events.
+/// Increment when making breaking changes to versioned event structs.
+pub const BRIDGE_EVENT_SCHEMA_VERSION: u32 = 1;
+
+/// Event emitted when an outbound nonce is allocated via `next_outbound_nonce`.
+///
+/// Topics: `("outbound", "nonce", dest, nonce)`.
+#[contractevent(topics = ["outbound", "nonce"])]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OutboundMessageEvent {
+    /// Schema version for safe decoding across upgrades.
+    pub schema_version: u32,
+    /// Destination chain identifier.
+    #[topic]
     pub dest: u32,
+    /// Monotonic nonce allocated for this destination.
+    #[topic]
     pub nonce: u64,
 }
 
@@ -213,10 +226,16 @@ pub const OUTBOUND_MSG_DOMAIN: &[u8] = b"stellarlend::bridge::outbound_msg::v1";
 /// Event emitted when an outbound send succeeds.
 ///
 /// Topics: `("outbound", dest_chain, nonce)`.
-#[contracttype]
+#[contractevent(topics = ["outbound"])]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct OutboundSentEvent {
+    /// Schema version for safe decoding across upgrades.
+    pub schema_version: u32,
+    /// Destination chain identifier.
+    #[topic]
     pub dest_chain: u32,
+    /// Per-destination monotonic nonce.
+    #[topic]
     pub nonce: u64,
     pub sender: Address,
     pub recipient: Bytes,
@@ -227,16 +246,65 @@ pub struct OutboundSentEvent {
 
 /// Event emitted when an inbound message is successfully consumed.
 ///
-/// Topics: `("inbound_msg", "consumed")`.
-#[contracttype]
+/// Topics: `("in_msg", "consumed", message_id, nonce)`.
+#[contractevent(topics = ["in_msg", "consumed"])]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InboundMessageConsumedEvent {
+    /// Schema version for safe decoding across upgrades.
+    pub schema_version: u32,
     /// Domain-separated message ID that was consumed.
+    #[topic]
     pub message_id: BytesN<32>,
+    /// The nonce consumed from that source.
+    #[topic]
+    pub nonce: u64,
     /// The source domain that sent the message.
     pub source: SourceDomain,
-    /// The nonce consumed from that source.
+}
+
+/// Event emitted when the guardian pauses a validator.
+///
+/// Topics: `("validator", "paused", validator, nonce)`.
+#[contractevent(topics = ["validator", "paused"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ValidatorPausedEvent {
+    /// Schema version for safe decoding across upgrades.
+    pub schema_version: u32,
+    /// Public key of the paused validator.
+    #[topic]
+    pub validator: BytesN<32>,
+    /// Guardian action nonce consumed by this pause.
+    #[topic]
     pub nonce: u64,
+}
+
+/// Event emitted when the guardian unpauses a validator.
+///
+/// Topics: `("validator", "unpaused", validator, nonce)`.
+#[contractevent(topics = ["validator", "unpaused"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ValidatorUnpausedEvent {
+    /// Schema version for safe decoding across upgrades.
+    pub schema_version: u32,
+    /// Public key of the unpaused validator.
+    #[topic]
+    pub validator: BytesN<32>,
+    /// Guardian action nonce consumed by this unpause.
+    #[topic]
+    pub nonce: u64,
+}
+
+/// Event emitted when the admin configures or rotates the guardian key.
+///
+/// Topics: `("grd_set", guardian)`.
+#[contractevent(topics = ["grd_set"])]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GuardianSetEvent {
+    /// Schema version for safe decoding across upgrades.
+    pub schema_version: u32,
+    /// Ed25519 public key of the newly configured guardian.
+    #[topic]
+    pub guardian: BytesN<32>,
 }
 
 #[contract]
@@ -663,13 +731,12 @@ impl Bridge {
         nonces.set(dest, next);
         Self::save_nonces(&env, &nonces);
 
-        env.events().publish(
-            (soroban_sdk::symbol_short!("outbound"),),
-            OutboundMessageEvent {
-                dest,
-                nonce: current,
-            },
-        );
+        OutboundMessageEvent {
+            schema_version: BRIDGE_EVENT_SCHEMA_VERSION,
+            dest,
+            nonce: current,
+        }
+        .publish(&env);
         Ok(current)
     }
 
@@ -756,18 +823,17 @@ impl Bridge {
         );
 
         // Emit event
-        env.events().publish(
-            (symbol_short!("outbound"), dest_chain, nonce),
-            OutboundSentEvent {
-                dest_chain,
-                nonce,
-                sender: sender.clone(),
-                recipient: recipient.clone(),
-                token: token.clone(),
-                amount,
-                message_hash: message_hash.clone(),
-            },
-        );
+        OutboundSentEvent {
+            schema_version: BRIDGE_EVENT_SCHEMA_VERSION,
+            dest_chain,
+            nonce,
+            sender,
+            recipient,
+            token,
+            amount,
+            message_hash: message_hash.clone(),
+        }
+        .publish(&env);
 
         Ok((nonce, message_hash))
     }
@@ -804,8 +870,11 @@ impl Bridge {
     ) -> Result<(), BridgeError> {
         Self::require_admin(&env, &caller)?;
         Self::save_guardian(&env, &guardian);
-        env.events()
-            .publish((soroban_sdk::symbol_short!("grd_set"),), guardian);
+        GuardianSetEvent {
+            schema_version: BRIDGE_EVENT_SCHEMA_VERSION,
+            guardian,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1122,14 +1191,13 @@ impl Bridge {
         ttl::set_persistent(&env, &BridgeDataKey::InboundNonce(source_hash), &next_nonce);
 
         // 8. Emit event.
-        env.events().publish(
-            (symbol_short!("in_msg"), symbol_short!("consumed")),
-            InboundMessageConsumedEvent {
-                message_id: message_id.clone(),
-                source,
-                nonce,
-            },
-        );
+        InboundMessageConsumedEvent {
+            schema_version: BRIDGE_EVENT_SCHEMA_VERSION,
+            message_id: message_id.clone(),
+            nonce,
+            source,
+        }
+        .publish(&env);
 
         Ok(message_id)
     }
@@ -1516,10 +1584,12 @@ impl Bridge {
         paused.set(validator.clone(), true);
         Self::save_paused(&env, &paused);
 
-        env.events().publish(
-            (symbol_short!("validator"), symbol_short!("paused")),
-            (validator, nonce),
-        );
+        ValidatorPausedEvent {
+            schema_version: BRIDGE_EVENT_SCHEMA_VERSION,
+            validator,
+            nonce,
+        }
+        .publish(&env);
         Ok(())
     }
 
@@ -1562,10 +1632,12 @@ impl Bridge {
         paused.remove(validator.clone());
         Self::save_paused(&env, &paused);
 
-        env.events().publish(
-            (symbol_short!("validator"), symbol_short!("unpaused")),
-            (validator, nonce),
-        );
+        ValidatorUnpausedEvent {
+            schema_version: BRIDGE_EVENT_SCHEMA_VERSION,
+            validator,
+            nonce,
+        }
+        .publish(&env);
         Ok(())
     }
     // -----------------------------------------------------------------------
@@ -1754,6 +1826,9 @@ mod outbound_nonce_test;
 
 #[cfg(test)]
 mod outbound_send_test;
+
+#[cfg(test)]
+mod events_test;
 
 #[cfg(test)]
 mod inbound_window_integration_test;

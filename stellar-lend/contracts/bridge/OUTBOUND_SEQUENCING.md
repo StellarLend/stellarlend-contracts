@@ -44,13 +44,21 @@ pub fn peek_outbound_nonce(env: Env, dest: u32) -> u64;
 
 ## Events
 
-Each call to `next_outbound_nonce` emits an `OutboundMessageEvent`:
+Each call to `next_outbound_nonce` emits a versioned `OutboundMessageEvent`
+(`#[contractevent(topics = ["outbound", "nonce"])]`):
 
 ```rust
+#[contractevent(topics = ["outbound", "nonce"])]
 pub struct OutboundMessageEvent {
-    pub dest: u32,   // destination network ID
-    pub nonce: u64,  // nonce assigned to this message
+    pub schema_version: u32, // BRIDGE_EVENT_SCHEMA_VERSION (1)
+    #[topic]
+    pub dest: u32,           // destination network ID
+    #[topic]
+    pub nonce: u64,          // nonce assigned to this message
 }
 ```
 
-Relayers subscribe to these events to build an ordered delivery queue per destination.
+Topics are `("outbound", "nonce", dest, nonce)` and the data map contains
+`schema_version`. Relayers subscribe to these events to build an ordered
+delivery queue per destination. See [EVENTS.md](EVENTS.md) for all bridge
+events and the migration from legacy topic tuples.
