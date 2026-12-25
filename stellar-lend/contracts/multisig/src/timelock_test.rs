@@ -107,6 +107,40 @@ fn test_create_proposal_ttl_must_exceed_delay() {
     assert!(res_ok.is_ok());
 }
 
+#[test]
+fn test_create_proposal_ttl_at_maximum_succeeds() {
+    let env = make_env();
+    let (contract_id, signers) = setup_multisig_with_delay(&env, 0);
+    let client = MultisigContractClient::new(&env, &contract_id);
+    let hash = make_payload_hash(&env, b"maximum_ttl");
+
+    let result = client.try_create_proposal(
+        &signers.get(0).unwrap(),
+        &ProposalAction::SetThreshold(3),
+        &hash,
+        &MAX_TTL_LEDGERS,
+    );
+    assert!(result.is_ok());
+}
+
+#[test]
+fn test_create_proposal_ttl_over_maximum_rejected() {
+    let env = make_env();
+    let (contract_id, signers) = setup_multisig_with_delay(&env, 0);
+    let client = MultisigContractClient::new(&env, &contract_id);
+    let hash = make_payload_hash(&env, b"ttl_over_maximum");
+
+    assert_eq!(
+        client.try_create_proposal(
+            &signers.get(0).unwrap(),
+            &ProposalAction::SetThreshold(3),
+            &hash,
+            &(MAX_TTL_LEDGERS + 1),
+        ),
+        Err(Ok(MultisigError::InvalidTtl))
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 3. Execution timelock boundaries: D - 1, D, D + 1
 // ---------------------------------------------------------------------------

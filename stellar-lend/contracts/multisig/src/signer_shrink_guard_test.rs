@@ -56,6 +56,22 @@ fn make_signers(env: &Env, n: usize) -> Vec<Address> {
     v
 }
 
+#[test]
+fn test_initialize_over_max_signers_rejected() {
+    let env = make_env();
+    let contract_id = env.register(MultisigContract, ());
+    let client = MultisigContractClient::new(&env, &contract_id);
+    let mut signers = make_signers(&env, crate::bounds::MAX_SIGNERS as usize + 1);
+
+    assert_eq!(
+        client.try_initialize(&signers, &1u32),
+        Err(Ok(MultisigError::InvalidSigners))
+    );
+    signers.pop_back();
+    assert_eq!(signers.len(), crate::bounds::MAX_SIGNERS);
+    assert!(client.try_initialize(&signers, &1u32).is_ok());
+}
+
 /// Create a proposal, gather enough approvals to pass it, then return the id.
 fn create_and_pass(
     env: &Env,

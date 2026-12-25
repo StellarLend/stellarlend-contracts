@@ -446,7 +446,7 @@ All invariants are verified through:
    - Coverage: Combined invariants under realistic scenarios
 
 3. **Boundary Tests**: Edge cases at invariant limits
-   - Files: `boundary_conditions_test.rs`
+   - Files: `bounds.rs`, `batch_execute_test.rs`, `timelock_test.rs`, `signer_shrink_guard_test.rs`
    - Coverage: Max batch size, max signer set, max TTL, threshold edges
 
 4. **Adversarial Tests**: Attempts to violate invariants
