@@ -8,7 +8,7 @@ use soroban_sdk::{
     Address, Env, IntoVal,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Action {
     Pause,
     Unpause,
@@ -69,14 +69,19 @@ fn invoke(client: &LendingContractClient<'static>, caller: &Address, action: Act
 }
 
 fn authorized(with_guardian: bool, role: usize, action: Action) -> bool {
-    (match action {
-        Action::Pause | Action::Shutdown => role < 2,
-        Action::Unpause | Action::Recovery | Action::Normal => role == 0,
-    }) && (with_guardian || role != 1)
+    // Policy from `set_emergency_state`, `set_pause` and docs/AUTHORIZATION_DESIGN.md:
+    // - Admin may take every action.
+    // - A configured guardian may pause and may trigger Shutdown only.
+    // - Any other caller (including the guardian slot when no guardian is set) is denied.
+    let is_admin = role == 0;
+    let is_guardian = with_guardian && role == 1;
+    match action {
+        Action::Pause | Action::Shutdown => is_admin || is_guardian,
+        Action::Unpause | Action::Recovery | Action::Normal => is_admin,
+    }
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main"]
 fn explicit_role_policy_matrix() {
     let actions = [
         Action::Pause,
@@ -141,17 +146,23 @@ fn explicit_role_policy_matrix() {
                 }]);
 
                 if allowed {
+                    let cell = (with_guardian, role, action);
                     invoke(&client, &caller, action);
+                    let all_events = env.events().all();
+                    let event = all_events
+                        .events()
+                        .last()
+                        .unwrap_or_else(|| panic!("no event emitted for cell {cell:?}"))
+                        .clone();
                     assert_eq!(
                         client
                             .get_governance_audit_entries(&1)
                             .get(0)
                             .unwrap()
                             .actor,
-                        caller
+                        caller,
+                        "audit actor mismatch for cell {cell:?}"
                     );
-                    let all_events = env.events().all();
-                    let event = all_events.events().last().unwrap().clone();
                     match action {
                         Action::Pause | Action::Unpause => {
                             let expected = PauseStateChangedEvent {
@@ -180,7 +191,12 @@ fn explicit_role_policy_matrix() {
                                     }
                                 },
                             };
-                            assert_eq!(event, expected.to_xdr(&env, &contract_id));
+                            assert_eq!(
+                                event,
+                                expected.to_xdr(&env, &contract_id),
+                                "event mismatch for cell {:?}",
+                                (with_guardian, role, action)
+                            );
                         }
                         _ => {
                             let expected = EmergencyStateChangedEvent {
@@ -198,7 +214,12 @@ fn explicit_role_policy_matrix() {
                                     _ => unreachable!(),
                                 },
                             };
-                            assert_eq!(event, expected.to_xdr(&env, &contract_id));
+                            assert_eq!(
+                                event,
+                                expected.to_xdr(&env, &contract_id),
+                                "event mismatch for cell {:?}",
+                                (with_guardian, role, action)
+                            );
                         }
                     }
                 } else {
@@ -221,9 +242,24 @@ fn explicit_role_policy_matrix() {
                             client.try_set_emergency_state(&caller, &EmergencyState::Normal)
                         }
                     };
-                    assert_eq!(result, Err(Ok(LendingError::Unauthorized)));
-                    assert_eq!(client.get_governance_audit_count(), audit_count);
-                    assert_eq!(env.events().all().events().len(), event_count);
+                    assert_eq!(
+                        result,
+                        Err(Ok(LendingError::Unauthorized)),
+                        "expected Unauthorized for cell {:?}",
+                        (with_guardian, role, action)
+                    );
+                    assert_eq!(
+                        client.get_governance_audit_count(),
+                        audit_count,
+                        "audit count changed for cell {:?}",
+                        (with_guardian, role, action)
+                    );
+                    assert_eq!(
+                        env.events().all().events().len(),
+                        event_count,
+                        "events emitted for cell {:?}",
+                        (with_guardian, role, action)
+                    );
                 }
             }
         }

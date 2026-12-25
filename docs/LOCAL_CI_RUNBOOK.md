@@ -73,6 +73,20 @@ job name to the equivalent manual command(s).
 
 ## Running individual checks manually
 
+## Interface documentation sync check
+
+`scripts/check_interface_sync.py` (also invocable via the wrapper `docs/scripts/check_interface_sync.sh`) compares the `#[contractimpl] impl LendingContract` `pub fn` surface in `stellar-lend/contracts/lending/src/lib.rs` against the implemented and Planned markdown tables in `stellar-lend/contracts/lending/README.md` and `docs/interface_quick_reference.md`.
+
+Run it locally from the repo root:
+
+    python3 scripts/check_interface_sync.py
+    # or via the compatibility wrapper:
+    bash docs/scripts/check_interface_sync.sh
+
+Run its unit tests:
+
+    python3 scripts/tests/test_check_interface_sync.py
+
 ## Snapshot drift check
 
 `scripts/check-snapshots.sh` compares the committed
