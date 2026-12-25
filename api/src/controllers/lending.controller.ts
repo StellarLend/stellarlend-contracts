@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { config } from '../config';
 import { StellarService } from '../services/stellar.service';
 import {
   DepositRequest,
@@ -7,7 +8,7 @@ import {
   WithdrawRequest,
   SubmitTransactionRequest,
 } from '../types';
-import { AuthRequest } from '../middleware/auth';
+import { AuthRequest } from '../middleware/authorization';
 import { UnauthorizedError } from '../utils/errors';
 import logger from '../utils/logger';
 import {
@@ -21,8 +22,8 @@ import {
 
 // Module-level singleton used by the standalone route handlers
 const stellarService = new StellarService(
-  process.env.SOROBAN_RPC_URL || '',
-  process.env.LENDING_CONTRACT_ID || ''
+  config.stellar.sorobanRpcUrl,
+  config.stellar.contractId
 );
 
 // ---------------------------------------------------------------------------
@@ -230,6 +231,16 @@ const lendingController = new LendingController(stellarService);
  */
 export const getActivity = lendingController.getActivity.bind(lendingController);
 
+export const getPosition = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { address } = req.params;
+    const position = await stellarService.getPosition(address);
+    return res.status(200).json(position);
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const deposit = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { userAddress, assetAddress, amount }: DepositRequest = req.body;
@@ -316,8 +327,8 @@ export const submit = async (req: AuthRequest, res: Response, next: NextFunction
     const result = await stellarService.submitSignedTransaction(signedXdr, tokenAddress);
 
     if (result.success && result.transactionHash) {
-      const monitorResult = await stellarService.monitorTransaction(result.transactionHash);
-      return res.status(200).json(monitorResult);
+      const confirmed = await stellarService.waitForTransaction(result.transactionHash);
+      return res.status(200).json(confirmed);
     }
 
     return res.status(400).json({

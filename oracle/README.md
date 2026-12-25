@@ -38,8 +38,10 @@ cp .env.example .env
 | `STELLAR_RPC_URL` | Soroban RPC endpoint | Yes |
 | `CONTRACT_ID` | StellarLend contract address | Yes |
 | `ADMIN_SECRET_KEY` | Secret key for signing transactions | Yes |
-| `ADMIN_API_PORT` | Optional port for the authenticated admin reload API | No |
+| `ADMIN_API_PORT` | Optional port for the admin API | No |
+| `ADMIN_HOST` | Host address for the admin API (default: `127.0.0.1`) | No |
 | `ADMIN_HMAC_SECRET` | HMAC-SHA256 secret for the admin API; required and at least 32 characters when the API is enabled | No |
+| `METRICS_ENABLED` | Serve Prometheus metrics at `GET /metrics` on the admin server (default: `true`) | No |
 | `COINGECKO_API_KEY` | CoinGecko Pro API key | No |
 | `CACHE_TTL_SECONDS` | Cache TTL in seconds (default: 30) | No |
 | `UPDATE_INTERVAL_MS` | Price update interval (default: 60000) | No |
@@ -62,18 +64,65 @@ npm run build
 npm start
 ```
 
-### Admin reload endpoint
+### Docker
 
-The oracle service can expose a secure admin endpoint when `ADMIN_API_PORT` is configured.
+The multi-stage `Dockerfile` compiles the service and ships only `dist/` and
+production dependencies, running as the non-root `node` user. From the
+repository root:
 
-Requests to `POST /reload-config` must include two headers:
+```bash
+docker build -t stellarlend-oracle oracle/
+docker run -d --name stellarlend-oracle --env-file oracle/.env stellarlend-oracle
+docker logs -f stellarlend-oracle
+docker stop stellarlend-oracle   # logs "Received SIGTERM, shutting down..."
+```
+
+No configuration or secrets are baked into the image, and `.dockerignore` keeps
+`.env*` files out of the build context. Supply everything at run time:
+
+| Variable | In the container |
+|----------|------------------|
+| `CONTRACT_ID` | Required |
+| `ADMIN_SECRET_KEY` | Required; never pass it as a build argument |
+| `STELLAR_NETWORK` | Set explicitly; falls back to `testnet` |
+| `STELLAR_RPC_URL` | Set explicitly; falls back to the public testnet RPC |
+| `ADMIN_API_PORT` | Optional; enables the admin API |
+| `ADMIN_HMAC_SECRET` | Required when `ADMIN_API_PORT` is set |
+| `ADMIN_HOST` | Set to `0.0.0.0` to reach the admin API through a published port (default: `127.0.0.1`) |
+
+The other [environment variables](#environment-variables) are optional.
+`docker --env-file` passes values literally: do not quote them, and delete unused
+`ADMIN_API_PORT=` / `ADMIN_HMAC_SECRET=` lines and the placeholder
+`ASSET_ADDRESSES` from a copied `.env.example`, because they fail validation.
+
+The image declares no `EXPOSE`, since the admin API is disabled by default. When
+you enable it, publish the port yourself, preferably on loopback only:
+
+```bash
+docker run -d --name stellarlend-oracle --env-file oracle/.env \
+  -e ADMIN_API_PORT=8080 -e ADMIN_HOST=0.0.0.0 \
+  -p 127.0.0.1:8080:8080 stellarlend-oracle
+```
+
+There is no `HEALTHCHECK` because `GET /health` is only served when the admin API is
+enabled; without it, use the container's running state and logs for monitoring.
+
+### Admin API
+
+The oracle service exposes its admin API when `ADMIN_API_PORT` is configured. The server binds to `ADMIN_HOST`.
+
+`GET /health` is unauthenticated and returns an empty `200` response when the last update cycle completed within twice `UPDATE_INTERVAL_MS`; otherwise it returns an empty `503`. It does not expose configuration or provider details.
+
+`GET /status` returns the oracle status, including provider and update-cycle details, with secret fields redacted. It uses the same authentication headers as `POST /reload-config`, signing an empty request body.
+
+Requests to `GET /status` and `POST /reload-config` must include two headers:
 
 | Header | Description |
 |--------|-------------|
 | `x-timestamp` | Current time in milliseconds since Unix epoch (e.g. `Date.now()`). Requests outside ±5 minutes of server time are rejected with `401`. |
 | `x-signature` | Lowercase hex HMAC-SHA256 of the string `${timestamp}.${rawBody}` using `ADMIN_HMAC_SECRET`. |
 
-The signed message format is `${x-timestamp}.${rawBody}`, matching the pattern used in `api/src/middleware/auth.ts`. The server keeps a bounded in-memory set of recently seen signatures and rejects replays with `409`.
+The signed message format is `${x-timestamp}.${rawBody}`, matching the pattern used in `api/src/middleware/auth.ts`. For `/status`, `rawBody` is empty. The server keeps a bounded in-memory set of recently seen signatures and rejects replays with `409`.
 
 The payload may include `validatorConfig` updates and/or asset-specific `bounds` to tighten min/max price ranges.
 Set `ADMIN_API_PORT` to a value from 1 through 65535 and set `ADMIN_HMAC_SECRET` to a local secret with at least 32 characters. If the port is not set, the admin API remains disabled; a secret by itself does not enable it.
@@ -110,20 +159,43 @@ Example payload:
 }
 ```
 
-The server signs the exact UTF-8 bytes sent in the request body. It does not add a timestamp or nonce. Generate the lowercase hexadecimal HMAC-SHA256 signature and send it in `x-signature`:
+For `POST /reload-config`, sign the timestamp followed by the exact UTF-8 request body. Generate the lowercase hexadecimal HMAC-SHA256 signature and send it with `x-timestamp`:
 
 ```bash
 ADMIN_HMAC_SECRET='replace-with-a-local-secret-at-least-32-characters'
 BODY='{"bounds":{"XLM":{"minPrice":0.1,"maxPrice":1000000}}}'
-SIGNATURE=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$ADMIN_HMAC_SECRET" -hex | awk '{print $2}')
+TIMESTAMP=$(date +%s%3N)
+SIGNATURE=$(printf '%s' "${TIMESTAMP}.${BODY}" | openssl dgst -sha256 -hmac "$ADMIN_HMAC_SECRET" -hex | awk '{print $2}')
 
 curl -X POST "http://127.0.0.1:${ADMIN_API_PORT:-8080}/reload-config" \
   -H 'Content-Type: application/json' \
+  -H "x-timestamp: $TIMESTAMP" \
   -H "x-signature: $SIGNATURE" \
   --data "$BODY"
 ```
 
 This endpoint is intended for emergency tightening of bounds without restarting the service.
+
+### Metrics endpoint
+
+When `ADMIN_API_PORT` is set, the admin server exposes Prometheus metrics at `GET /metrics`. Set `METRICS_ENABLED=false` to stop collecting them and return 404.
+
+| Metric | Type | Labels |
+|--------|------|--------|
+| `oracle_provider_requests_total` | counter | `provider`, `outcome` (`success`, `error`, `skipped`) |
+| `oracle_provider_latency_seconds` | histogram | `provider` |
+| `oracle_price_rejected_total` | counter | `asset`, `reason` |
+| `oracle_submissions_total` | counter | `asset`, `outcome` (`confirmed`, `unchanged`, `timeout`, `rejected`, `failed`) |
+| `oracle_submission_latency_seconds` | histogram | none |
+| `oracle_last_success_timestamp` | gauge (Unix seconds) | `asset` |
+
+- Provider requests count every retry. `skipped` means the provider was in cooldown and was not called, so alert on `error` and `skipped` together.
+- `reason` is one of `price_zero`, `price_stale`, `price_deviation_too_high`, `price_below_min`, `price_above_max`, `source_unavailable`, `mad_outlier`, or `other`. A price rejected for several reasons counts once under each.
+- Submissions count the final outcome after retries, while submission latency covers each on-chain attempt. `unchanged` means the price matched the last confirmed one, so nothing was sent.
+- `oracle_last_success_timestamp` moves only on `confirmed`, and is absent until an asset's first confirmed submission. It can therefore age while a price stays `unchanged`.
+- Assets and providers outside the configuration are reported as `other`, which keeps label values bounded.
+
+**Authentication:** `/metrics` is unauthenticated only when the admin server is bound to a loopback address, which is the default (`ADMIN_HOST=127.0.0.1`). Prometheus cannot sign requests, and loopback limits access to processes on the same host. On any other interface, including `0.0.0.0` in a container, requests need an `x-timestamp` header (Unix milliseconds, within 5 minutes) and an `x-signature` header with the hex HMAC-SHA256 of `${timestamp}.GET /metrics`, keyed with `ADMIN_HMAC_SECRET`. To scrape remotely, run a local agent beside the oracle or a proxy that signs requests. A reverse proxy in front of a loopback-bound server must add its own access control.
 
 ### Testing
 
@@ -133,18 +205,23 @@ npm run test:coverage    # With coverage report
 npm run test:watch       # Watch mode
 ```
 
-## Live Integration Test
+## Live Smoke Check
 
-To verify proper operation with real APIs (CoinGecko, Binance), run the live test script:
+The live smoke check makes real network calls to CoinGecko and Binance, so it
+is not part of the test suite. It lives in `scripts/live-smoke.ts`, is excluded
+from Vitest and the production TypeScript build, and refuses to run unless you
+explicitly opt in:
 
 ```bash
-npx tsx tests/live-test.ts
+ORACLE_LIVE_SMOKE=1 npm run live-smoke
+ORACLE_LIVE_SMOKE=1 npm run live-smoke -- --assets XLM,BTC
 ```
 
-This script will:
-1. Initialize the CoinGecko and Binance providers.
-2. Fetch live prices for XLM and BTC from each.
-3. Aggregate the prices and display the result.
+Without `ORACLE_LIVE_SMOKE=1` it exits non-zero without making network calls.
+With the opt-in it fetches each asset from CoinGecko and Binance, aggregates the
+prices, prints a per-asset table, and exits non-zero if any provider or the
+aggregation fails. `--assets` accepts a comma-separated list (default:
+`XLM,BTC,ETH`).
 
 ## Supported Assets
 
@@ -266,7 +343,8 @@ oracle/
 │   │   └── contract-updater.ts
 │   ├── types/                # TypeScript types
 │   └── utils/                # Utilities
-├── tests/                    # Test suites
+├── scripts/                  # Opt-in live smoke check (not tests/build)
+├── tests/                    # Test suites (no real network calls)
 └── package.json
 ```
 

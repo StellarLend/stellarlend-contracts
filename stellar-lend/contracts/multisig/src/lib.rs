@@ -43,6 +43,8 @@ pub enum ProposalAction {
     InvokeContract(Address, Symbol, Vec<soroban_sdk::Val>),
     /// Update the minimum execution delay (in ledgers) between quorum and execution
     SetExecutionDelay(u32),
+    /// Upgrade this multisig contract's own WASM to the given hash
+    UpgradeSelf(BytesN<32>),
 }
 
 /// Lifecycle state of a proposal.
@@ -121,6 +123,14 @@ pub struct BatchExecutedEvent {
     pub ids: Vec<u64>,
 }
 
+/// Event emitted after the multisig upgrades its own WASM.
+#[contractevent]
+#[derive(Clone, Debug)]
+pub struct Upgraded {
+    pub wasm_hash: BytesN<32>,
+    pub version: u32,
+}
+
 #[contracttype]
 pub enum MultisigDataKey {
     Threshold,
@@ -150,6 +160,8 @@ pub enum MultisigDataKey {
     /// `APPROVAL_DOMAIN_BINDING.md`).
     ApprovalBinding(u64, Address),
     ActionHash(u64),
+    /// Monotonic version of this contract's WASM, incremented by `UpgradeSelf`.
+    ContractVersion,
 }
 
 /// Multisig errors.
@@ -182,15 +194,6 @@ pub enum MultisigError {
     InvalidDelay = 23,
 }
 
-/// Maximum number of proposals that can be executed in a single
-/// `batch_execute` call. This bounds loop iterations and storage
-/// churn in a single contract invocation.
-pub const MAX_BATCH_SIZE: u32 = 32;
-
-/// Maximum `ttl_ledgers` accepted by `create_proposal`. Bounds the
-/// expiry arithmetic so `expires_at` cannot overflow.
-pub const MAX_TTL_LEDGERS: u64 = 3_110_400;
-
 /// Emitted when a signer revokes a previous approval from an open proposal.
 #[contractevent]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,6 +219,7 @@ impl MultisigContract {
             MultisigDataKey::ProposalCount,
             MultisigDataKey::NextNonce,
             MultisigDataKey::SignerSetHash,
+            MultisigDataKey::ContractVersion,
         ] {
             ttl::bump_persistent(&env, &key);
         }
@@ -279,9 +283,7 @@ impl MultisigContract {
         threshold: u32,
         execution_delay: u32,
     ) -> Result<(), MultisigError> {
-        if bounds::validate_execution_delay(execution_delay).is_err() {
-            return Err(MultisigError::InvalidDelay);
-        }
+        bounds::validate_execution_delay(execution_delay)?;
         Self::initialize_internal(env, signers, threshold, execution_delay)
     }
 
@@ -294,12 +296,7 @@ impl MultisigContract {
         if env.storage().persistent().has(&MultisigDataKey::Signers) {
             return Err(MultisigError::AlreadyInitialized);
         }
-        if bounds::validate_signer_set(&signers, threshold).is_err() {
-            if threshold == 0 || threshold as usize > signers.len() as usize {
-                return Err(MultisigError::InvalidThreshold);
-            }
-            return Err(MultisigError::InvalidSigners);
-        }
+        bounds::validate_signer_set(&signers, threshold)?;
         for signer in signers.iter() {
             signer.require_auth();
         }
@@ -308,6 +305,7 @@ impl MultisigContract {
         ttl::set_persistent(&env, &MultisigDataKey::ProposalCount, &0u64);
         ttl::set_persistent(&env, &MultisigDataKey::NextNonce, &0u64);
         ttl::set_persistent(&env, &MultisigDataKey::ExecutionDelay, &execution_delay);
+        ttl::set_persistent(&env, &MultisigDataKey::ContractVersion, &0u32);
         let signer_set_hash = Self::signer_set_hash(&env, &signers);
         ttl::set_persistent(&env, &MultisigDataKey::SignerSetHash, &signer_set_hash);
         Ok(())
@@ -463,6 +461,7 @@ impl MultisigContract {
             ProposalAction::RotateSigners(..) => Symbol::new(env, "RotateSigners"),
             ProposalAction::InvokeContract(..) => Symbol::new(env, "InvokeContract"),
             ProposalAction::SetExecutionDelay(..) => Symbol::new(env, "SetExecutionDelay"),
+            ProposalAction::UpgradeSelf(..) => Symbol::new(env, "UpgradeSelf"),
         }
     }
 
@@ -567,8 +566,16 @@ impl MultisigContract {
         Self::require_signer(&env, &caller)?;
 
         let delay = Self::fetch_execution_delay(&env) as u64;
-        if ttl_ledgers <= delay || ttl_ledgers > MAX_TTL_LEDGERS {
+        if ttl_ledgers <= delay {
             return Err(MultisigError::InvalidTtl);
+        }
+        bounds::validate_ttl(ttl_ledgers)?;
+        // A self-upgrade uses the configured execution delay (the action carries
+        // only the WASM hash) and requires it to meet the upgrade minimum.
+        if matches!(&action, ProposalAction::UpgradeSelf(..))
+            && delay < bounds::MIN_UPGRADE_THRESHOLD_DELAY_LEDGERS as u64
+        {
+            return Err(MultisigError::InvalidDelay);
         }
 
         // Pin the canonical action hash; approvals and execution are bound to
@@ -869,17 +876,14 @@ impl MultisigContract {
                     .persistent()
                     .get(&MultisigDataKey::Signers)
                     .unwrap_or_else(|| Vec::new(env));
-                if bounds::validate_signer_set(&signers, *new_threshold).is_err() {
-                    return Err(MultisigError::InvalidThreshold);
-                }
+                bounds::validate_signer_set(&signers, *new_threshold)?;
                 ttl::set_persistent(env, &MultisigDataKey::Threshold, new_threshold);
                 Ok(())
             }
             ProposalAction::RotateSigners(new_signers) => {
                 let threshold = Self::fetch_threshold(env);
-                if bounds::validate_signer_set(new_signers, threshold).is_err() {
-                    return Err(MultisigError::InvalidSigners);
-                }
+                bounds::validate_signer_set(new_signers, threshold)
+                    .map_err(|_| MultisigError::InvalidSigners)?;
                 ttl::set_persistent(env, &MultisigDataKey::Signers, new_signers);
                 let signer_set_hash = Self::signer_set_hash(env, new_signers);
                 ttl::set_persistent(env, &MultisigDataKey::SignerSetHash, &signer_set_hash);
@@ -893,10 +897,33 @@ impl MultisigContract {
                 Ok(())
             }
             ProposalAction::SetExecutionDelay(new_delay) => {
-                if bounds::validate_execution_delay(*new_delay).is_err() {
+                bounds::validate_execution_delay(*new_delay)?;
+                ttl::set_persistent(env, &MultisigDataKey::ExecutionDelay, new_delay);
+                Ok(())
+            }
+            ProposalAction::UpgradeSelf(new_wasm_hash) => {
+                // Re-check the live delay so a later SetExecutionDelay cannot
+                // bypass the upgrade timelock minimum.
+                if (Self::fetch_execution_delay(env) as u64)
+                    < bounds::MIN_UPGRADE_THRESHOLD_DELAY_LEDGERS as u64
+                {
                     return Err(MultisigError::InvalidDelay);
                 }
-                ttl::set_persistent(env, &MultisigDataKey::ExecutionDelay, new_delay);
+                env.deployer()
+                    .update_current_contract_wasm(new_wasm_hash.clone());
+                let version = env
+                    .storage()
+                    .persistent()
+                    .get(&MultisigDataKey::ContractVersion)
+                    .unwrap_or(0u32)
+                    .checked_add(1)
+                    .ok_or(MultisigError::InvalidAction)?;
+                ttl::set_persistent(env, &MultisigDataKey::ContractVersion, &version);
+                Upgraded {
+                    wasm_hash: new_wasm_hash.clone(),
+                    version,
+                }
+                .publish(env);
                 Ok(())
             }
         }
@@ -991,6 +1018,15 @@ impl MultisigContract {
     /// Return the current execution delay in ledgers.
     pub fn get_execution_delay(env: Env) -> u32 {
         Self::fetch_execution_delay(&env)
+    }
+
+    /// Return the contract's WASM version, incremented by each `UpgradeSelf`.
+    pub fn version(env: Env) -> u32 {
+        ttl::bump_persistent(&env, &MultisigDataKey::ContractVersion);
+        env.storage()
+            .persistent()
+            .get(&MultisigDataKey::ContractVersion)
+            .unwrap_or(0u32)
     }
 
     /// Return the ledger sequence at which a proposal becomes executable.
@@ -1249,9 +1285,7 @@ impl MultisigContract {
         Self::require_signer(&env, &caller)?;
 
         let batch_size = ids.len();
-        if batch_size > MAX_BATCH_SIZE {
-            return Err(MultisigError::BatchSizeExceeded);
-        }
+        bounds::validate_batch_size(batch_size as usize)?;
         if batch_size != payload_hashes.len() {
             return Err(MultisigError::PayloadHashMismatch);
         }
@@ -1280,6 +1314,10 @@ impl MultisigContract {
             }
             if proposal.status == ProposalStatus::Cancelled {
                 return Err(MultisigError::AlreadyCancelled);
+            }
+            // Upgrades must be the last effect of a transaction, never batched.
+            if matches!(&proposal.action, ProposalAction::UpgradeSelf(..)) {
+                return Err(MultisigError::InvalidAction);
             }
             // Timelock guard: proposal cannot be executed before passed_at + execution_delay
             let delay = Self::fetch_execution_delay(&env) as u64;
@@ -1366,11 +1404,17 @@ mod signer_shrink_guard_test;
 #[cfg(test)]
 mod replay_protection_test;
 
+#[cfg(test)]
+mod invoke_contract_with_args_test;
+
 // Pre-existing test modules from an older API version - not wired until
 // updated to match the current contract interface:
 // quorum_edge_test, upgrade_e2e_test, cross_contract_error_test,
 // invoke_contract_with_args_test.
 // bounds.rs contains unit tests for its validation helpers.
+
+#[cfg(test)]
+mod cross_contract_error_test;
 
 #[cfg(test)]
 mod revoke_approval_test;
@@ -1379,7 +1423,16 @@ mod revoke_approval_test;
 mod live_quorum_test;
 
 #[cfg(test)]
+mod quorum_edge_test;
+
+#[cfg(test)]
 mod action_hash_binding_test;
 
 #[cfg(test)]
 mod timelock_test;
+
+#[cfg(test)]
+mod self_upgrade_test;
+
+#[cfg(test)]
+mod upgrade_e2e_test;
