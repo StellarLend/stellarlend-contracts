@@ -62,3 +62,17 @@ export class ServiceUnavailableError extends ApiError {
     Object.setPrototypeOf(this, ServiceUnavailableError.prototype);
   }
 }
+
+export class ContractError extends ApiError {
+  public readonly code = 'CONTRACT_ERROR';
+
+  constructor(
+    public readonly contractError: string,
+    public readonly contractCode: number,
+    statusCode = 400,
+    message?: string
+  ) {
+    super(statusCode, message ?? `Contract error: ${contractError} (#${contractCode})`);
+    Object.setPrototypeOf(this, ContractError.prototype);
+  }
+}
