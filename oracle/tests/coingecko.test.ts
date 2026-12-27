@@ -5,12 +5,13 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { CoinGeckoProvider, createCoinGeckoProvider } from '../src/providers/coingecko.js';
 
+import { createMockAxiosError } from './helpers/axios-mock.js';
+
 // Mock axios
-vi.mock('axios', () => ({
-    default: {
-        get: vi.fn(),
-    },
-}));
+vi.mock('axios', async () => {
+    const { createAxiosMock } = await import('./helpers/axios-mock.js');
+    return { default: createAxiosMock() };
+});
 
 import axios from 'axios';
 const mockedAxios = vi.mocked(axios);
@@ -154,15 +155,6 @@ describe('CoinGeckoProvider', () => {
     });
 
     describe('Rate-limit (429) & Cooldown Handling', () => {
-        const createMockAxiosError = (status: number, headers: Record<string, string> = {}) => {
-            const error = new Error(`Request failed with status code ${status}`);
-            (error as any).response = {
-                status,
-                headers,
-            };
-            return error;
-        };
-
         beforeEach(() => {
             vi.useFakeTimers();
         });

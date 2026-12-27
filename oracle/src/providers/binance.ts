@@ -103,15 +103,22 @@ export class BinanceProvider extends BasePriceProvider {
             throw new Error(`Binance returned stale ticker for ${asset}`);
         }
 
-        const rawVolume = Number.parseFloat(ticker.quoteVolume);
-        const volume = Number.isFinite(rawVolume) && rawVolume > 0 ? rawVolume : 0;
+        const quoteVolumeStr = ticker.quoteVolume?.trim();
+        let volume24h = 0n;
+        if (quoteVolumeStr !== undefined && quoteVolumeStr !== '') {
+            if (!/^\d+(\.\d+)?$/.test(quoteVolumeStr)) {
+                throw new Error(`Binance returned invalid quoteVolume for ${asset}: ${ticker.quoteVolume}`);
+            }
+            const [intPart, fracPart = ''] = quoteVolumeStr.split('.');
+            volume24h = BigInt(intPart) + (fracPart.length > 0 && Number(fracPart[0]) >= 5 ? 1n : 0n);
+        }
 
         return {
             asset: asset.toUpperCase(),
             price,
             timestamp: Math.floor(closeTime / 1000),
             source: 'binance',
-            volume24h: BigInt(Math.round(volume)),
+            volume24h,
         };
     }
 

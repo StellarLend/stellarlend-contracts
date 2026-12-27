@@ -86,7 +86,13 @@ const optionalBoolean = (defaultValue: boolean) =>
  */
 const envSchema = z.object({
     STELLAR_NETWORK: z.enum(['testnet', 'mainnet']).default('testnet'),
-    STELLAR_RPC_URL: z.string().url().default('https://soroban-testnet.stellar.org'),
+    STELLAR_RPC_URL: z
+        .string()
+        .url()
+        .refine((url) => /^https?:\/\//i.test(url), {
+            message: 'STELLAR_RPC_URL must use http or https protocol',
+        })
+        .default('https://soroban-testnet.stellar.org'),
     CONTRACT_ID: z.string().min(1, 'CONTRACT_ID is required').refine(
         (value) => StrKey.isValidContract(value),
         { message: 'CONTRACT_ID must be a valid Stellar contract ID' },
@@ -104,9 +110,9 @@ const envSchema = z.object({
     MAD_Z_SCORE_THRESHOLD: positiveFiniteNumber('MAD_Z_SCORE_THRESHOLD').default(3.5),
     PRICE_STALENESS_THRESHOLD_SECONDS: positiveFiniteNumber('PRICE_STALENESS_THRESHOLD_SECONDS').default(300),
     LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
-    ADMIN_API_PORT: z.coerce.number().int().min(1).max(65535).optional(),
+    ADMIN_API_PORT: optionalPort,
     ADMIN_HOST: z.string().trim().min(1).default('127.0.0.1'),
-    ADMIN_HMAC_SECRET: z.string().min(1).optional(),
+    ADMIN_HMAC_SECRET: optionalEnvString,
     METRICS_ENABLED: optionalBoolean(true),
     ORACLE_MAX_RETRIES: boundedInteger('ORACLE_MAX_RETRIES', 0, 10, 3),
     ORACLE_RETRY_BASE_MS: boundedInteger(
@@ -116,6 +122,16 @@ const envSchema = z.object({
         1000,
     ),
     ORACLE_REQUIRE_ASSET_ADDRESSES: optionalBoolean(false),
+}).superRefine((env, ctx) => {
+    if (env.ADMIN_API_PORT !== undefined) {
+        if (!env.ADMIN_HMAC_SECRET || env.ADMIN_HMAC_SECRET.length < 32) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ['ADMIN_HMAC_SECRET'],
+                message: 'ADMIN_HMAC_SECRET must be at least 32 characters when ADMIN_API_PORT is set',
+            });
+        }
+    }
 });
 
 const ASSET_ADDRESSES_ENV = 'ASSET_ADDRESSES';
