@@ -9,9 +9,10 @@
 //! - Validates inputs (amount, recipient, token allow-list, auth)
 
 use crate::test_util::{register_token, setup_bridge};
-use crate::{BridgeError, OutboundSentEvent, OUTBOUND_MSG_DOMAIN};
+use crate::{AllowedTokenSet, BridgeDataKey, BridgeError, OutboundSentEvent, OUTBOUND_MSG_DOMAIN};
 use soroban_sdk::{
-    testutils::{Address as _, Events, Ledger},
+    events::Event,
+    testutils::{storage::Persistent as _, Address as _, Events, Ledger},
     token::{StellarAssetClient, TokenClient},
     xdr::ToXdr,
     Address, Bytes, BytesN, Env, IntoVal, Symbol,
@@ -604,4 +605,116 @@ fn test_escrow_not_incremented_on_failure() {
         .try_send(&sender, &1u32, &valid_recipient, &allowed_token, &50i128)
         .is_ok());
     assert_eq!(client.get_escrowed(&allowed_token), 150i128);
+}
+
+#[test]
+fn token_not_allowed_by_default() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let (_, client, _admin) = setup_bridge(&env);
+    let token = register_token(&env);
+
+    assert!(!client.is_token_allowed(&token));
+}
+
+#[test]
+fn set_allowed_token_true_then_false_reflected_in_view() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let (bridge_addr, client, admin) = setup_bridge(&env);
+    let token = register_token(&env);
+    let key = BridgeDataKey::AllowedToken(token.clone());
+
+    assert!(!client.is_token_allowed(&token));
+
+    client.set_allowed_token(&admin, &token, &true);
+    assert!(client.is_token_allowed(&token));
+    env.as_contract(&bridge_addr, || {
+        assert!(env.storage().persistent().has(&key));
+        let expected_ttl =
+            stellar_lend_common::ttl::PERSISTENT_BUMP_AMOUNT.min(env.storage().max_ttl());
+        assert!(env.storage().persistent().get_ttl(&key) >= expected_ttl);
+    });
+
+    client.set_allowed_token(&admin, &token, &false);
+    assert!(!client.is_token_allowed(&token));
+    env.as_contract(&bridge_addr, || {
+        assert!(!env.storage().persistent().has(&key));
+    });
+
+    let sender = Address::generate(&env);
+    StellarAssetClient::new(&env, &token).mint(&sender, &1000i128);
+    let recipient = Bytes::from_slice(&env, b"recipient");
+    assert_eq!(
+        client.try_send(&sender, &1u32, &recipient, &token, &100i128),
+        Err(Ok(BridgeError::TokenNotAllowed))
+    );
+}
+
+#[test]
+fn set_allowed_token_emits_event() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let (bridge_addr, client, admin) = setup_bridge(&env);
+    let token = register_token(&env);
+
+    client.set_allowed_token(&admin, &token, &true);
+    let expected_allow = AllowedTokenSet {
+        token: token.clone(),
+        allowed: true,
+    };
+    assert_eq!(
+        env.events().all(),
+        soroban_sdk::vec![
+            &env,
+            (
+                bridge_addr.clone(),
+                expected_allow.topics(&env),
+                expected_allow.data(&env),
+            )
+        ]
+    );
+
+    client.set_allowed_token(&admin, &token, &false);
+    let expected_disallow = AllowedTokenSet {
+        token: token.clone(),
+        allowed: false,
+    };
+    assert_eq!(
+        env.events().all(),
+        soroban_sdk::vec![
+            &env,
+            (
+                bridge_addr,
+                expected_disallow.topics(&env),
+                expected_disallow.data(&env),
+            )
+        ]
+    );
+}
+
+#[test]
+fn non_admin_cannot_set_allowed_token() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let (_, client, admin) = setup_bridge(&env);
+    let token = register_token(&env);
+    let non_admin = Address::generate(&env);
+
+    assert_eq!(
+        client.try_set_allowed_token(&non_admin, &token, &true),
+        Err(Ok(BridgeError::NotAdmin))
+    );
+    assert!(!client.is_token_allowed(&token));
+
+    client.set_allowed_token(&admin, &token, &true);
+    assert_eq!(
+        client.try_set_allowed_token(&non_admin, &token, &false),
+        Err(Ok(BridgeError::NotAdmin))
+    );
+    assert!(client.is_token_allowed(&token));
 }

@@ -122,6 +122,17 @@ pub struct AdminProposalCancelledEvent {
     pub pending_admin: Address,
 }
 
+/// Event emitted when a token's outbound bridge allow-list status is updated.
+///
+/// Topics: `("allowed_token_set", token)`.
+#[contractevent(topics = ["allowed_token_set"])]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AllowedTokenSet {
+    #[topic]
+    pub token: Address,
+    pub allowed: bool,
+}
+
 /// Identifies the origin of an inbound bridge message.
 ///
 /// Composed of three domain fields so that messages from different chains,
@@ -441,7 +452,10 @@ impl Bridge {
     // -----------------------------------------------------------------------
 
     /// Check if a token is allowed for outbound transfers.
-    fn is_token_allowed(env: &Env, token: &Address) -> bool {
+    ///
+    /// Returns `false` if the token has never been configured or was removed
+    /// via `set_allowed_token(caller, token, false)`.
+    fn is_token_allowed_internal(env: &Env, token: &Address) -> bool {
         env.storage()
             .persistent()
             .get::<BridgeDataKey, bool>(&BridgeDataKey::AllowedToken(token.clone()))
@@ -681,6 +695,12 @@ impl Bridge {
     /// Set whether a token is allowed for outbound transfers.
     ///
     /// Admin-only.
+    ///
+    /// When `allowed` is `true`, stores `BridgeDataKey::AllowedToken(token)`
+    /// via [`ttl::set_persistent`]. When `allowed` is `false`, removes the
+    /// persistent key so disallowed and never-configured tokens share the same
+    /// absent state (both return `false` from [`Bridge::is_token_allowed`]).
+    /// Emits [`AllowedTokenSet`] on every update.
     pub fn set_allowed_token(
         env: Env,
         caller: Address,
@@ -688,10 +708,22 @@ impl Bridge {
         allowed: bool,
     ) -> Result<(), BridgeError> {
         Self::require_admin(&env, &caller)?;
-        env.storage()
-            .persistent()
-            .set(&BridgeDataKey::AllowedToken(token), &allowed);
+        let key = BridgeDataKey::AllowedToken(token.clone());
+        if allowed {
+            ttl::set_persistent(&env, &key, &true);
+        } else {
+            env.storage().persistent().remove(&key);
+        }
+        AllowedTokenSet { token, allowed }.publish(&env);
         Ok(())
+    }
+
+    /// Return whether `token` is allowed for outbound transfers.
+    ///
+    /// Returns `false` for tokens that have never been configured or that were
+    /// disallowed via [`Bridge::set_allowed_token`].
+    pub fn is_token_allowed(env: Env, token: Address) -> bool {
+        Self::is_token_allowed_internal(&env, &token)
     }
 
     /// Get the total escrowed amount for a token.
@@ -731,7 +763,7 @@ impl Bridge {
         }
 
         // Check token is allowed
-        if !Self::is_token_allowed(&env, &token) {
+        if !Self::is_token_allowed_internal(&env, &token) {
             return Err(BridgeError::TokenNotAllowed);
         }
 
