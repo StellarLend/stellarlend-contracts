@@ -311,6 +311,78 @@ The middleware rejects requests when:
 4. Validate that hook requests are accepted and monitor for authentication failures.
 5. Remove the previous secret from all systems once the new secret is active.
 
+## Indexer write hook — event ingestion
+
+`POST /api/lending/hooks/indexer` accepts batches of lending events that an external indexer has decoded from the Stellar ledger. Stored events extend the history that `/activity` can serve beyond the Soroban RPC retention window.
+
+### Request body
+
+```json
+[
+  {
+    "id":              "1234:0",
+    "ledgerSequence":  1000000,
+    "eventIndex":      0,
+    "txHash":          "abc123def456...",
+    "topic":           ["deposit"],
+    "value":           "{\"amount\":\"5000000\",\"asset\":\"GABC...\"}",
+    "type":            "deposit",
+    "user":            "GABC...",
+    "amount":          "5000000",
+    "asset":           "GABC...",
+    "timestamp":       "2026-01-01T00:00:00Z"
+  }
+]
+```
+
+| Field             | Type     | Description |
+|-------------------|----------|-------------|
+| `id`              | string   | Globally unique event identifier (e.g. `ledger:index`). Used for deduplication. |
+| `ledgerSequence`  | integer  | Ledger this event was emitted in (≥ 1). |
+| `eventIndex`      | integer  | Position of the event within its ledger (≥ 0). |
+| `txHash`          | string   | Transaction hash. |
+| `topic`           | string[] | Raw topic strings from the contract event. |
+| `value`           | string   | Serialised event value (passed through). |
+| `type`            | string   | One of `borrow`, `repay`, `deposit`, `withdraw`, `liquidate`. |
+| `user`            | string   | Stellar address of the wallet that triggered the event. |
+| `amount`          | string   | Decimal string amount in stroops. |
+| `asset`           | string   | Stellar address of the asset (may be empty for single-asset pools). |
+| `timestamp`       | string   | ISO 8601 ledger close time. |
+
+### Constraints
+
+- Maximum **500 events** per request.
+- Maximum **512 KiB** body.
+- Validation is all-or-nothing: a single invalid event rejects the whole batch with HTTP `400` and nothing is stored.
+- Ingestion is idempotent: replaying a batch returns `stored: 0, duplicates: N` and leaves the store unchanged.
+
+### Successful response
+
+```json
+{ "success": true, "stored": 2, "duplicates": 0 }
+```
+
+| Field        | Description |
+|--------------|-------------|
+| `stored`     | Number of new events written to the store. |
+| `duplicates` | Number of events already present (skipped). |
+
+### Error responses
+
+| Status | Code                | Meaning |
+|--------|---------------------|---------|
+| `400`  | `PAYLOAD_TOO_LARGE` | Body exceeds 512 KiB. |
+| `400`  | `INVALID_PAYLOAD`   | Zod validation failed; `details` contains per-field errors. |
+| `401`  | —                   | HMAC check failed (missing/invalid headers, stale timestamp). |
+
+### How /activity uses the store
+
+`GET /api/lending/activity` reads from the in-memory store first. If the store covers the requested cursor position, it returns stored events and merges in RPC events for any ledgers beyond what the store holds. If the store does not cover the cursor, the request falls back entirely to Soroban RPC. This means:
+
+- Events older than the RPC retention window are available as long as the indexer has pushed them.
+- Cursors produced from a stored page can continue seamlessly into RPC-sourced events.
+- The store is bounded in memory (`DEFAULT_MAX_SIZE = 50 000` events). When full, the oldest complete ledger is evicted first.
+
 ## Production Build
 
 ```bash
