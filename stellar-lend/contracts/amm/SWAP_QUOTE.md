@@ -129,7 +129,7 @@ when the admin has called `set_fee_bps(0)`.
 of the call.  If another transaction changes the pool between the quote and
 the swap, the quoted `amount_out` will differ from the actual result.
 Callers should pass the quote (less their tolerance) as `min_amount_out` to
-the live swap: `swap_a_for_b(trader, amount_in, min_amount_out)` fails with
+the live swap: `swap_a_for_b(trader, amount_in, min_amount_out, deadline)` fails with
 `AmmPoolError::SlippageExceeded` and moves nothing when the output is lower.
 
 Quote and live swap share one math helper (`compute_swap_out`), so on an

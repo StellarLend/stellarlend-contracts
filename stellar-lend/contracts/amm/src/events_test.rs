@@ -53,7 +53,7 @@ fn swap_emits_v1_event() {
 
     // Swap A -> B
     let amount_in_a = 1_000_i128;
-    let amount_out_b = client.swap_a_for_b(&trader, &amount_in_a, &0);
+    let amount_out_b = client.swap_a_for_b(&trader, &amount_in_a, &0, &u64::MAX);
 
     let expected_a_to_b = AmmSwapEventV1 {
         schema_version: AMM_EVENT_SCHEMA_VERSION,
@@ -76,7 +76,7 @@ fn swap_emits_v1_event() {
 
     // Swap B -> A
     let amount_in_b = 2_000_i128;
-    let amount_out_a = client.swap_b_for_a(&trader, &amount_in_b, &0);
+    let amount_out_a = client.swap_b_for_a(&trader, &amount_in_b, &0, &u64::MAX);
 
     let expected_b_to_a = AmmSwapEventV1 {
         schema_version: AMM_EVENT_SCHEMA_VERSION,
@@ -168,7 +168,7 @@ fn failed_swap_emits_no_event() {
     let trader = crate::swap_test_util::new_trader(&env, &token_a, &token_b);
 
     // Slippage too high -> fails before any state commit or event emission
-    let res = client.try_swap_a_for_b(&trader, &1_000, &i128::MAX);
+    let res = client.try_swap_a_for_b(&trader, &1_000, &i128::MAX, &u64::MAX);
     assert_eq!(res, Err(Ok(AmmPoolError::SlippageExceeded)));
 
     // Only events from the failed call are inspected (env.events().all() resets per invocation)
