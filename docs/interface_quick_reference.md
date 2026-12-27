@@ -62,6 +62,7 @@
 | `get_protocol_metrics` | `()` | `ProtocolMetrics { total_borrow: i128, total_supply: i128, utilization_bps: i128, ledger: u32 }` |
 | `get_supply_rate` | `()` | `i128` (depositor supply rate in bps; `0` with no borrow; read-only) |
 | `get_rate_model_diagnostics` | `()` | `RateModelDiagnostics { utilization_bps: i128, target_rate_bps: i128, applied_rate_bps: i128, last_update_ledger: u32 }` |
+| `get_emergency_state` | `()` | `Option<EmergencyState>` — `None` before initialization |
 
 ### Upgrade Governance
 
@@ -171,12 +172,17 @@
 
 ### Cross-Asset User Operations
 
-| Function | Signature | Auth Required | Returns |
-|---|---|---|---|
-| `deposit_collateral_asset` | `(user: Address, asset: Address, amount: i128)` | `user` | `Result<i128, LendingError>` — new collateral balance |
-| `borrow_asset` | `(user: Address, asset: Address, amount: i128)` | `user` | `Result<i128, LendingError>` — debt principal |
-| `repay_asset` | `(user: Address, asset: Address, amount: i128)` | `user` | `Result<i128, LendingError>` — remaining debt principal |
-| `withdraw_asset` | `(user: Address, asset: Address, amount: i128)` | `user` | `Result<i128, LendingError>` — new collateral balance |
+| Function | Signature | Auth Required | Returns | Main Errors |
+|---|---|---|---|---|
+| `deposit_collateral_asset` | `(user: Address, asset: Address, amount: i128)` | `user` | `Result<i128, LendingError>` — new collateral balance | `NotInitialized`, `InvalidAmount`, `AssetNotConfigured`, `SupplyCapExceeded`, `Overflow` |
+| `borrow_asset` | `(user: Address, asset: Address, amount: i128)` | `user` | `Result<i128, LendingError>` — updated debt principal | `NotInitialized`, `InvalidAmount`, `AssetNotConfigured`, `BelowMinimumBorrow`, `PriceFeedNotFound`, `StaleOracleTimestamp`, `LtvExceeded`, `HealthFactorTooLow`, `DebtCeilingExceeded`, `BorrowCapExceeded`, `Overflow` |
+| `repay_asset` | `(user: Address, asset: Address, amount: i128)` | `user` | `Result<i128, LendingError>` — remaining debt principal | `NotInitialized`, `InvalidAmount`, `AssetNotConfigured`, `Overflow` |
+| `withdraw_asset` | `(user: Address, asset: Address, amount: i128)` | `user` | `Result<i128, LendingError>` — new collateral balance | `NotInitialized`, `InvalidAmount`, `AssetNotConfigured`, `PriceFeedNotFound`, `StaleOracleTimestamp`, `HealthFactorTooLow`, `Overflow` |
+
+Each operation is also subject to its applicable pause and emergency-state
+controls. For details on aggregate health-factor checks and per-asset borrowing
+limits, see [Cross-Asset Health Factor](../stellar-lend/contracts/lending/CROSS_ASSET_HEALTH.md)
+and [Cross-Asset Borrow Cap](../stellar-lend/contracts/lending/CROSS_ASSET_BORROW_CAP.md).
 
 ### Cross-Asset View Functions
 
@@ -288,14 +294,17 @@ pub enum EmergencyState {
 | 1011 | `LendingError::PositionHealthy` | Liquidation rejected — position is healthy | "This position cannot be liquidated." |
 | 2001 | `LendingError::DebtCeilingExceeded` | Borrow would exceed global debt ceiling | "Protocol debt limit reached. Try a smaller amount." |
 | 2002 | `LendingError::DepositCapExceeded` | Deposit would exceed total cap | "Deposit cap reached. Try a smaller amount." |
+| 2003 | `LendingError::BorrowCapExceeded` | Cross-asset borrow would exceed the per-asset cap | "Asset borrow cap reached. Try a smaller amount." |
 | 2005 | `LendingError::InvalidFeeBps` | Flash loan fee out of range | "Fee must be between 0 and 10%." |
 | 2007 | `LendingError::InsufficientCollateral` | Collateral too low | "Insufficient collateral for this action." |
-| 5001 | `LendingError::InvalidOracleSignature` | Bad oracle signature | "Oracle signature verification failed." |
-| 5002 | `LendingError::StaleOracleTimestamp` | Oracle update too old | "Oracle price is outdated." |
-| 5003 | `LendingError::OraclePubkeyNotSet` | Oracle key missing | "System error: Oracle key not configured." |
+| 2018 | `LendingError::SupplyCapExceeded` | Cross-asset deposit would exceed the per-asset cap | "Asset supply cap reached." |
+| 2019 | `LendingError::LtvExceeded` | Borrow would exceed the user's loan-to-value capacity | "Borrow exceeds available capacity." |
 | 3001 | `LendingError::AssetNotConfigured` | Asset not registered via `set_asset_params` | "Asset is not configured. Contact the administrator." |
 | 3002 | `LendingError::PriceFeedNotFound` | Oracle price missing for asset | "Price data not available for this asset." |
 | 3003 | `LendingError::HealthFactorTooLow` | Operation would drop HF below 1.0 | "Insufficient collateral for this action." |
+| 5001 | `LendingError::InvalidOracleSignature` | Bad oracle signature | "Oracle signature verification failed." |
+| 5002 | `LendingError::StaleOracleTimestamp` | Oracle update too old | "Oracle price is outdated." |
+| 5003 | `LendingError::OraclePubkeyNotSet` | Oracle key missing | "System error: Oracle key not configured." |
 
 ---
 
@@ -315,11 +324,11 @@ pub enum EmergencyState {
 |---|---|---|
 | `EmergencyStateChanged` | `(old_state: EmergencyState, new_state: EmergencyState)` | `set_emergency_state` completes |
 | `PauseStateChanged` | `(operation: PauseType, old_state: PauseState, new_state: PauseState)` | `set_pause` completes |
-| `AssetParamsSet` | `(asset: Address, ltv_bps: i128, liquidation_threshold_bps: i128, debt_ceiling: i128)` | `set_asset_params` completes |
-| `CrossDeposit` | `(user: Address, asset: Address, amount: i128)` | `deposit_collateral_asset` completes |
-| `CrossBorrow` | `(user: Address, asset: Address, amount: i128)` | `borrow_asset` completes |
-| `CrossRepay` | `(user: Address, asset: Address, amount: i128)` | `repay_asset` completes |
-| `CrossWithdraw` | `(user: Address, asset: Address, amount: i128)` | `withdraw_asset` completes |
+| `AssetParamsSetEvent` | `(asset: Address, ltv_bps: i128, liquidation_threshold_bps: i128, debt_ceiling: i128, borrow_cap: i128, supply_cap: i128)` | `set_asset_params` completes |
+| `CrossDepositEvent` | `(schema_version: u32, user: Address, asset: Address, amount: i128)` | `deposit_collateral_asset` completes |
+| `CrossBorrowEvent` | `(schema_version: u32, user: Address, asset: Address, amount: i128)` | `borrow_asset` completes |
+| `CrossRepayEvent` | `(schema_version: u32, user: Address, asset: Address, amount: i128)` | `repay_asset` completes |
+| `CrossWithdrawEvent` | `(schema_version: u32, user: Address, asset: Address, amount: i128)` | `withdraw_asset` completes |
 
 > Additional events for `deposit`, `borrow`, `repay`, `liquidate`, and `flash_loan` are **planned** but not yet emitted by the current implementation.
 
@@ -331,7 +340,6 @@ The following functions are **not** present in `src/lib.rs` and should not be ca
 
 | Feature | Tracking |
 |---|---|
-| `get_emergency_state()` | Planned public view (state visible via events today) |
 | `set_oracle(admin, oracle)` | Planned external oracle contract adapter |
 | `get_max_liquidatable_amount(user)` | Planned convenience helper |
 | `data_*` functions | Planned persistent data-store management |
