@@ -66,6 +66,9 @@ pub enum VestingError {
     InvalidMilestoneOrder = 21,
     MilestoneTotalMismatch = 22,
     TooManyMilestones = 23,
+    ZeroPeriod = 24,
+    PeriodExceedsDuration = 25,
+    PeriodNotDivisor = 26,
 }
 
 // ── Storage keys ─────────────────────────────────────────────────────────────
@@ -100,6 +103,12 @@ pub enum VestingKey {
 pub enum VestingSchedule {
     Linear,
     Milestone(Vec<(u64, i128)>),
+    /// Step vesting with a fixed period length in seconds.
+    ///
+    /// Vested amount is `total * floor(elapsed / period) / floor(duration / period)`
+    /// after the cliff, with an exact final unlock at `start_ts + duration_secs`.
+    /// Creation validates `period > 0`, `period <= duration` and `duration % period == 0`.
+    Periodic(u64),
 }
 
 // ── On-chain Grant record ────────────────────────────────────────────────────
@@ -177,6 +186,57 @@ impl Grant {
                     v
                 }
             }
+            VestingSchedule::Periodic(period_secs) => {
+                if self.revoked {
+                    // On revoke, `self.total_amount` is clamped to the vested amount at
+                    // revocation time so vested-but-unclaimed tokens remain claimable.
+                    return self.total_amount;
+                }
+                if self.total_amount <= 0 {
+                    return 0;
+                }
+                if *period_secs == 0 {
+                    // Defensive: creation validation rejects a zero period.
+                    return 0;
+                }
+                if now < self.start_ts.saturating_add(self.cliff_secs) {
+                    return 0;
+                }
+                let elapsed = now.saturating_sub(self.start_ts);
+                if elapsed >= self.duration_secs || self.duration_secs == 0 {
+                    return self.total_amount;
+                }
+                let total_periods = self.duration_secs / *period_secs;
+                if total_periods == 0 {
+                    return self.total_amount;
+                }
+                let completed_periods = elapsed / *period_secs;
+                if completed_periods == 0 {
+                    return 0;
+                }
+                if completed_periods >= total_periods {
+                    return self.total_amount;
+                }
+                let principal = self.total_amount;
+                let tp = i128::from(total_periods);
+                let cp = i128::from(completed_periods);
+                // Overflow-safe quotient/remainder form of (principal * cp) / tp.
+                let q = principal / tp;
+                let r = principal % tp;
+                let v = cp
+                    .checked_mul(q)
+                    .and_then(|a| {
+                        cp.checked_mul(r)
+                            .map(|b| b / tp)
+                            .and_then(|b| a.checked_add(b))
+                    })
+                    .unwrap_or(principal);
+                if v > principal || v < 0 {
+                    self.total_amount
+                } else {
+                    v
+                }
+            }
         }
     }
 
@@ -225,6 +285,7 @@ pub const VESTING_EVENT_SCHEMA_VERSION: u32 = 1;
 pub enum ScheduleKind {
     Linear,
     Milestone,
+    Periodic,
 }
 
 // ── Lifecycle events ─────────────────────────────────────────────────────────
@@ -356,6 +417,30 @@ impl VestingContract {
     ///    negative amounts with `InvalidMilestoneOrder`).
     /// 4. The final milestone's cumulative amount must exactly equal `total_amount` (rejects
     ///    under-total and over-total schedules with `MilestoneTotalMismatch`).
+    /// Validate the period of a periodic (step) vesting schedule.
+    ///
+    /// Rules:
+    /// - `period_secs != 0` (`ZeroPeriod`)
+    /// - `duration_secs != 0` (`ZeroDuration`)
+    /// - `period_secs <= duration_secs` (`PeriodExceedsDuration`)
+    /// - `duration_secs % period_secs == 0` (`PeriodNotDivisor`), so the final
+    ///   step lands exactly on `duration` and unlocks the full principal.
+    pub fn validate_periodic(period_secs: u64, duration_secs: u64) -> Result<(), VestingError> {
+        if period_secs == 0 {
+            return Err(VestingError::ZeroPeriod);
+        }
+        if duration_secs == 0 {
+            return Err(VestingError::ZeroDuration);
+        }
+        if period_secs > duration_secs {
+            return Err(VestingError::PeriodExceedsDuration);
+        }
+        if duration_secs % period_secs != 0 {
+            return Err(VestingError::PeriodNotDivisor);
+        }
+        Ok(())
+    }
+
     pub fn validate_milestones(
         milestones: &Vec<(u64, i128)>,
         total_amount: i128,
@@ -540,64 +625,17 @@ impl VestingContract {
             return Err(VestingError::CliffExceedsDuration);
         }
 
-        let token_address: Address = env
-            .storage()
-            .persistent()
-            .get(&VestingKey::TokenAddress)
-            .ok_or(VestingError::InvalidGrant)?;
-        ttl::bump_persistent(&env, &VestingKey::TokenAddress);
-        token::Client::new(&env, &token_address).transfer(
-            &caller,
-            env.current_contract_address(),
-            &total_amount,
-        );
-
-        let grant = Grant {
-            grantee: grantee.clone(),
-            total_amount,
-            claimed_amount: 0,
-            start_ts,
-            cliff_secs,
-            duration_secs,
-            revoked: false,
-            schedule: VestingSchedule::Linear,
-        };
-
-        let key = VestingKey::Grants(grantee.clone());
-        ttl::bump_persistent(&env, &VestingKey::GrantPauseSnapshots(grantee.clone()));
-        let mut grants: Vec<Grant> = env
-            .storage()
-            .persistent()
-            .get(&key)
-            .unwrap_or_else(|| Vec::new(&env));
-        grants.push_back(grant);
-        ttl::set_persistent(&env, &key, &grants);
-        Self::append_pause_snapshot(&env, &grantee, grants.len() - 1);
-
-        let locked: i128 = env
-            .storage()
-            .persistent()
-            .get(&VestingKey::TotalLocked)
-            .unwrap_or(0i128);
-        ttl::set_persistent(
+        Self::escrow_and_store_grant(
             &env,
-            &VestingKey::TotalLocked,
-            &locked
-                .checked_add(total_amount)
-                .ok_or(VestingError::Overflow)?,
-        );
-
-        GrantCreated {
+            &caller,
             grantee,
-            schema_version: VESTING_EVENT_SCHEMA_VERSION,
             total_amount,
             start_ts,
             cliff_secs,
             duration_secs,
-            schedule_kind: ScheduleKind::Linear,
-        }
-        .publish(&env);
-        Ok(())
+            VestingSchedule::Linear,
+            ScheduleKind::Linear,
+        )
     }
 
     /// Legacy alias: `create_grant` = `add_grant` with same parameter order.
@@ -620,6 +658,54 @@ impl VestingContract {
             start_ts,
             cliff_secs,
             duration_secs,
+        )
+    }
+
+    /// Create a periodic (step) vesting grant.
+    ///
+    /// Tokens unlock in equal steps at each `period_secs` boundary after the
+    /// cliff. The final step lands exactly on `start_ts + duration_secs` because
+    /// creation requires `duration_secs % period_secs == 0`.
+    ///
+    /// # Errors
+    /// - `ZeroPeriod` if `period_secs == 0`.
+    /// - `ZeroDuration` if `duration_secs == 0`.
+    /// - `CliffExceedsDuration` if `cliff_secs > duration_secs`.
+    /// - `PeriodExceedsDuration` if `period_secs > duration_secs`.
+    /// - `PeriodNotDivisor` if `duration_secs % period_secs != 0`.
+    /// - `ZeroPrincipal` if `total_amount <= 0`.
+    pub fn create_periodic_grant(
+        env: Env,
+        caller: Address,
+        grantee: Address,
+        total_amount: i128,
+        start_ts: u64,
+        cliff_secs: u64,
+        duration_secs: u64,
+        period_secs: u64,
+    ) -> Result<(), VestingError> {
+        Self::require_admin(&env, &caller)?;
+        if total_amount <= 0 {
+            return Err(VestingError::ZeroPrincipal);
+        }
+        if duration_secs == 0 {
+            return Err(VestingError::ZeroDuration);
+        }
+        if cliff_secs > duration_secs {
+            return Err(VestingError::CliffExceedsDuration);
+        }
+        Self::validate_periodic(period_secs, duration_secs)?;
+
+        Self::escrow_and_store_grant(
+            &env,
+            &caller,
+            grantee,
+            total_amount,
+            start_ts,
+            cliff_secs,
+            duration_secs,
+            VestingSchedule::Periodic(period_secs),
+            ScheduleKind::Periodic,
         )
     }
 
@@ -1466,6 +1552,82 @@ impl VestingContract {
 
     // ── Internal helpers ──────────────────────────────────────────────────
 
+    /// Escrow `total_amount` from `caller` and append a grant with `schedule`.
+    ///
+    /// Shared by `add_grant` and `create_periodic_grant`. Callers must validate
+    /// the terms and authorize `caller` before calling this helper.
+    fn escrow_and_store_grant(
+        env: &Env,
+        caller: &Address,
+        grantee: Address,
+        total_amount: i128,
+        start_ts: u64,
+        cliff_secs: u64,
+        duration_secs: u64,
+        schedule: VestingSchedule,
+        schedule_kind: ScheduleKind,
+    ) -> Result<(), VestingError> {
+        let token_address: Address = env
+            .storage()
+            .persistent()
+            .get(&VestingKey::TokenAddress)
+            .ok_or(VestingError::InvalidGrant)?;
+        ttl::bump_persistent(env, &VestingKey::TokenAddress);
+        token::Client::new(env, &token_address).transfer(
+            caller,
+            env.current_contract_address(),
+            &total_amount,
+        );
+
+        let grant = Grant {
+            grantee: grantee.clone(),
+            total_amount,
+            claimed_amount: 0,
+            start_ts,
+            cliff_secs,
+            duration_secs,
+            revoked: false,
+            schedule,
+        };
+
+        let key = VestingKey::Grants(grantee.clone());
+        ttl::bump_persistent(env, &key);
+        ttl::bump_persistent(env, &VestingKey::GrantPauseSnapshots(grantee.clone()));
+        let mut grants: Vec<Grant> = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .unwrap_or_else(|| Vec::new(env));
+        grants.push_back(grant);
+        ttl::set_persistent(env, &key, &grants);
+        Self::append_pause_snapshot(env, &grantee, grants.len() - 1);
+
+        let locked: i128 = env
+            .storage()
+            .persistent()
+            .get(&VestingKey::TotalLocked)
+            .unwrap_or(0i128);
+        ttl::set_persistent(
+            env,
+            &VestingKey::TotalLocked,
+            &locked
+                .checked_add(total_amount)
+                .ok_or(VestingError::Overflow)?,
+        );
+
+        GrantCreated {
+            grantee,
+            schema_version: VESTING_EVENT_SCHEMA_VERSION,
+            total_amount,
+            start_ts,
+            cliff_secs,
+            duration_secs,
+            schedule_kind,
+        }
+        .publish(env);
+        Ok(())
+    }
+
     fn cumulative_paused_at(env: &Env, timestamp: u64) -> u64 {
         let total_paused: u64 = env
             .storage()
@@ -1708,6 +1870,8 @@ mod pause_test;
 mod revoke_split_test;
 #[cfg(test)]
 mod upgrade_test;
+#[cfg(test)]
+mod periodic_schedule_test;
 #[cfg(test)]
 mod vested_at_overflow_test;
 #[cfg(test)]
