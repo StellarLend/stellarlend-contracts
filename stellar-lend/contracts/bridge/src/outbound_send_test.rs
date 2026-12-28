@@ -9,13 +9,16 @@
 //! - Validates inputs (amount, recipient, token allow-list, auth)
 
 use crate::test_util::{register_token, setup_bridge};
-use crate::{AllowedTokenSet, BridgeDataKey, BridgeError, OutboundSentEvent, OUTBOUND_MSG_DOMAIN};
+use crate::{
+    AllowedTokenSet, BridgeDataKey, BridgeError, OutboundSentEvent, BRIDGE_EVENT_SCHEMA_VERSION,
+    OUTBOUND_MSG_DOMAIN,
+};
 use soroban_sdk::{
     events::Event,
     testutils::{storage::Persistent as _, Address as _, Events, Ledger},
     token::{StellarAssetClient, TokenClient},
     xdr::ToXdr,
-    Address, Bytes, BytesN, Env, IntoVal, Symbol,
+    Address, Bytes, BytesN, Env,
 };
 
 #[test]
@@ -58,12 +61,8 @@ fn happy_path() {
     assert_eq!(bridge_balance, 100, "bridge should hold escrowed tokens");
 
     // Verify event
-    let mut expected_topics = soroban_sdk::Vec::new(&env);
-    expected_topics.push_back(Symbol::new(&env, "outbound").into_val(&env));
-    expected_topics.push_back(dest_chain.into_val(&env));
-    expected_topics.push_back(nonce.into_val(&env));
-
-    let expected_data = OutboundSentEvent {
+    let expected_event = OutboundSentEvent {
+        schema_version: BRIDGE_EVENT_SCHEMA_VERSION,
         dest_chain,
         nonce,
         sender: sender.clone(),
@@ -71,26 +70,15 @@ fn happy_path() {
         token: token.clone(),
         amount,
         message_hash: message_hash.clone(),
-    };
-
-    let expected_events: soroban_sdk::Vec<(
-        Address,
-        soroban_sdk::Vec<soroban_sdk::Val>,
-        soroban_sdk::Val,
-    )> = soroban_sdk::vec![
-        &env,
-        (
-            bridge_addr.clone(),
-            expected_topics,
-            expected_data.into_val(&env)
-        )
-    ];
+    }
+    .to_xdr(&env, &bridge_addr);
 
     // Filter out the SAC token's `transfer` event emitted during escrow so we
     // assert the exact structure of the bridge's own `outbound` event.
+    let bridge_events = events.filter_by_contract(&bridge_addr);
     assert_eq!(
-        events.filter_by_contract(&bridge_addr),
-        expected_events,
+        bridge_events,
+        [expected_event],
         "outbound event should match expected structure"
     );
 }
