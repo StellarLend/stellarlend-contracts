@@ -1,0 +1,21 @@
+{
+  "name": "borrow",
+  "topic": [
+    "AAAADwAAAAZCb3Jyb3cAAA==",
+    "AAAAEgAAAAAAAAAAXcb08il3dkY4wUymu9AhEYEwcy1omj2y0XoPwhNpIdY="
+  ],
+  "value": "AAAAEAAAAAEAAAADAAAAAwAAAAIAAAAKAAAAAAAAAAAAAAAAAAAQkgAAAAoAAAAAAAAAAAAAAAAAABCS",
+  "event": {
+    "id": "fixture-borrow",
+    "ledgerClosedAt": "2026-01-01T00:00:00Z",
+    "txHash": "tx-borrow",
+    "ledger": 12345,
+    "eventIndex": 0
+  },
+  "expected": {
+    "type": "borrow",
+    "user": "GBO4N5HSFF3XMRRYYFGKNO6QEEIYCMDTFVUJUPNS2F5A7QQTNEQ5NWWK",
+    "amount": "4242",
+    "asset": ""
+  }
+}

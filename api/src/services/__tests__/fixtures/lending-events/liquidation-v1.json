@@ -1,0 +1,22 @@
+{
+  "name": "liquidation-v1",
+  "topic": [
+    "AAAADwAAABJMaXF1aWRhdGlvbkV2ZW50VjEAAA==",
+    "AAAAEgAAAAAAAAAA6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=",
+    "AAAAEgAAAAAAAAAAXcb08il3dkY4wUymu9AhEYEwcy1omj2y0XoPwhNpIdY="
+  ],
+  "value": "AAAAEAAAAAEAAAAFAAAAAwAAAAEAAAAKAAAAAAAAAAAAAAAAAAAQkgAAAAoAAAAAAAAAAAAAAAAAABH4AAAACgAAAAAAAAAAAAAAAAAAH0AAAAAKAAAAAAAAAAAAAAAAAAAAAA==",
+  "event": {
+    "id": "fixture-liquidation-v1",
+    "ledgerClosedAt": "2026-01-01T00:00:00Z",
+    "txHash": "tx-liquidation-v1",
+    "ledger": 12345,
+    "eventIndex": 0
+  },
+  "expected": {
+    "type": "liquidate",
+    "user": "GBO4N5HSFF3XMRRYYFGKNO6QEEIYCMDTFVUJUPNS2F5A7QQTNEQ5NWWK",
+    "amount": "4242",
+    "asset": ""
+  }
+}

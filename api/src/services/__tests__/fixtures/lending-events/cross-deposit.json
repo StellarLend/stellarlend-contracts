@@ -1,0 +1,22 @@
+{
+  "name": "cross-deposit",
+  "topic": [
+    "AAAADwAAABFDcm9zc0RlcG9zaXRFdmVudAAAAA==",
+    "AAAAEgAAAAAAAAAAXcb08il3dkY4wUymu9AhEYEwcy1omj2y0XoPwhNpIdY=",
+    "AAAAEgAAAAAAAAAAE5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8o="
+  ],
+  "value": "AAAAEAAAAAEAAAACAAAAAwAAAAIAAAAKAAAAAAAAAAAAAAAAAAAQkg==",
+  "event": {
+    "id": "fixture-cross-deposit",
+    "ledgerClosedAt": "2026-01-01T00:00:00Z",
+    "txHash": "tx-cross-deposit",
+    "ledger": 12345,
+    "eventIndex": 0
+  },
+  "expected": {
+    "type": "deposit",
+    "user": "GBO4N5HSFF3XMRRYYFGKNO6QEEIYCMDTFVUJUPNS2F5A7QQTNEQ5NWWK",
+    "amount": "4242",
+    "asset": "GAJZR5RMNUNEK7CRXJVEWXZ5XUXWT7FJGILCDDOITF7EC26RPWJ4UVOE"
+  }
+}

@@ -42,6 +42,7 @@ import {
 import { rpc } from '@stellar/stellar-sdk';
 import { Cursor } from '../utils/cursor';
 import CircuitBreaker from '../utils/circuitBreaker';
+import { ActivityEvent, decodeLendingActivityEvent } from './lendingEventDecoder';
 
 /**
  * Lending contract entrypoints per operation: `[singleAsset, multiAsset]`.
@@ -59,19 +60,6 @@ export const LENDING_METHODS = {
 export type LendingOperation = keyof typeof LENDING_METHODS;
 
 /** Raw event from Soroban RPC */
-/** Parsed activity event */
-interface ActivityEvent {
-  id: string;
-  type: 'borrow' | 'repay' | 'deposit' | 'withdraw' | 'liquidate';
-  user: string;
-  amount: string;
-  asset: string;
-  ledgerSequence: number;
-  eventIndex: number;
-  timestamp: string;
-  txHash: string;
-}
-
 /** Parameters for ledger-range activity fetch */
 interface FetchActivityParams {
   /** Starting ledger sequence (inclusive). null = from beginning */
@@ -847,99 +835,7 @@ export class StellarService {
     ledgerSequence: number,
     eventIndex: number
   ): ActivityEvent | null {
-    try {
-      // Topic[0] is the event type symbol
-      const eventType = this.parseEventType(event.topic[0]);
-      if (!eventType) return null;
-
-      // Topic[1] is typically the user address
-      const user = this.parseAddress(event.topic[1]);
-
-      // Value contains amount and asset
-      const { amount, asset } = this.parseEventValue(event.value);
-
-      return {
-        id: event.id,
-        type: eventType,
-        user,
-        amount,
-        asset,
-        ledgerSequence,
-        eventIndex,
-        timestamp: event.ledgerClosedAt,
-        txHash: event.txHash,
-      };
-    } catch (error) {
-      logger.warn('Failed to parse event:', event.id, error);
-      return null;
-    }
-  }
-
-  /**
-   * Parse event type from topic ScVal.
-   */
-  private parseEventType(topicVal: xdr.ScVal): ActivityEvent['type'] | null {
-    try {
-      const sym = topicVal.sym().toString();
-      const validTypes: ActivityEvent['type'][] = ['borrow', 'repay', 'deposit', 'withdraw', 'liquidate'];
-      if (validTypes.includes(sym as ActivityEvent['type'])) {
-        return sym as ActivityEvent['type'];
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * Parse address from ScVal.
-   *
-   * `ScAddress` has no meaningful `toString()` override, so calling it
-   * directly yields the literal string "[object Object]". The address must be
-   * converted back to its strkey form via `Address.fromScAddress`, otherwise
-   * every parsed event reports a bogus user and user-scoped activity queries
-   * can never match.
-   */
-  private parseAddress(val: xdr.ScVal | undefined): string {
-    if (!val) return '';
-    try {
-      return Address.fromScAddress(val.address()).toString();
-    } catch {
-      return '';
-    }
-  }
-
-  /**
-   * Parse amount and asset from event value ScVal.
-   */
-  private parseEventValue(val: xdr.ScVal): { amount: string; asset: string } {
-    try {
-      // Assuming value is a Map with 'amount' and 'asset' keys
-      // Adjust based on actual contract event structure
-      const map = val.map();
-      if (!map) {
-        return { amount: '0', asset: '' };
-      }
-      let amount = '0';
-      let asset = '';
-
-      for (const entry of map ?? []) {
-        const key = entry.key().sym().toString();
-        if (key === 'amount') {
-          // An i128 is a two's-complement 128-bit integer split into a signed
-          // high word and an unsigned low word. Reading `lo()` alone silently
-          // saturates at 2^64 - 1, so reassemble the full signed value.
-          const i128 = entry.val().i128();
-          amount = ((BigInt(i128.hi().toString()) << 64n) + BigInt(i128.lo().toString())).toString();
-        } else if (key === 'asset') {
-          asset = Address.fromScAddress(entry.val().address()).toString();
-        }
-      }
-
-      return { amount, asset };
-    } catch {
-      return { amount: '0', asset: '' };
-    }
+    return decodeLendingActivityEvent(event, ledgerSequence, eventIndex);
   }
 
   public parseAmmEventTopic(topics: unknown): AmmEventTopic | null {

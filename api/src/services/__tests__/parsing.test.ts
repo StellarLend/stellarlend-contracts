@@ -7,7 +7,7 @@
  * objects rather than hand-rolled stand-ins.
  */
 
-import { Address, nativeToScVal, xdr } from '@stellar/stellar-sdk';
+import { xdr } from '@stellar/stellar-sdk';
 import axios from 'axios';
 import { StellarService } from '../stellar.service';
 import { AMM_EVENT_TOPIC_MODULE, AMM_EVENT_TOPIC_VERSION } from '../../types';
@@ -16,7 +16,6 @@ jest.mock('axios');
 const mockedAxios = axios as jest.Mocked<typeof axios>;
 
 const CONTRACT_ID = 'CADQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQP5KR';
-const USER = 'GBO4N5HSFF3XMRRYYFGKNO6QEEIYCMDTFVUJUPNS2F5A7QQTNEQ5NWWK';
 
 process.env.CONTRACT_ID = CONTRACT_ID;
 const { StellarService: Service } = require('../stellar.service') as {
@@ -34,67 +33,6 @@ describe('StellarService event parsing guards', () => {
   const parse = (fn: string, ...args: unknown[]) =>
     (service as unknown as Record<string, (...a: unknown[]) => unknown>)[fn](...args);
 
-  describe('parseEventType', () => {
-    it('returns null for a value that is not a symbol', () => {
-      expect(parse('parseEventType', xdr.ScVal.scvU32(1))).toBeNull();
-    });
-
-    it('returns null for a non-lending event name', () => {
-      expect(parse('parseEventType', xdr.ScVal.scvSymbol('transfer'))).toBeNull();
-    });
-
-    it('returns the lending event name', () => {
-      expect(parse('parseEventType', xdr.ScVal.scvSymbol('borrow'))).toBe('borrow');
-    });
-  });
-
-  describe('parseAddress', () => {
-    it('returns an empty string when the topic is absent', () => {
-      expect(parse('parseAddress', undefined)).toBe('');
-    });
-
-    it('returns an empty string for a value that is not an address', () => {
-      expect(parse('parseAddress', xdr.ScVal.scvSymbol('not-an-address'))).toBe('');
-    });
-
-    it('decodes a valid address topic', () => {
-      const val = xdr.ScVal.scvAddress(Address.fromString(USER).toScAddress());
-      expect(parse('parseAddress', val)).toBe(USER);
-    });
-  });
-
-  describe('parseEventValue', () => {
-    it('falls back to zero when the value is not a map', () => {
-      expect(parse('parseEventValue', xdr.ScVal.scvU32(7))).toEqual({ amount: '0', asset: '' });
-    });
-
-    it('reads amount and asset from a map', () => {
-      const value = xdr.ScVal.scvMap([
-        new xdr.ScMapEntry({
-          key: xdr.ScVal.scvSymbol('amount'),
-          val: nativeToScVal('4242', { type: 'i128' }),
-        }),
-        new xdr.ScMapEntry({
-          key: xdr.ScVal.scvSymbol('asset'),
-          val: xdr.ScVal.scvAddress(Address.fromString(USER).toScAddress()),
-        }),
-      ]);
-
-      expect(parse('parseEventValue', value)).toEqual({ amount: '4242', asset: USER });
-    });
-
-    it('falls back to zero when a map entry is the wrong type', () => {
-      const value = xdr.ScVal.scvMap([
-        new xdr.ScMapEntry({
-          key: xdr.ScVal.scvSymbol('amount'),
-          val: xdr.ScVal.scvString('not-an-i128'),
-        }),
-      ]);
-
-      expect(parse('parseEventValue', value)).toEqual({ amount: '0', asset: '' });
-    });
-  });
-
   describe('parseSingleEvent', () => {
     const base = {
       id: 'evt',
@@ -107,19 +45,6 @@ describe('StellarService event parsing guards', () => {
       expect(
         parse('parseSingleEvent', { ...base, topic: [] }, 100, 0)
       ).toBeNull();
-    });
-
-    it('returns null when the value is not a map', () => {
-      const topic = [
-        xdr.ScVal.scvSymbol('deposit'),
-        xdr.ScVal.scvAddress(Address.fromString(USER).toScAddress()),
-      ];
-
-      const result = parse('parseSingleEvent', { ...base, topic, value: xdr.ScVal.scvU32(1) }, 100, 0);
-
-      // The event is still usable: a bad value degrades to a zero amount
-      // rather than dropping the event.
-      expect(result).toEqual(expect.objectContaining({ user: USER, amount: '0', asset: '' }));
     });
   });
 

@@ -1,0 +1,22 @@
+{
+  "name": "cross-repay",
+  "topic": [
+    "AAAADwAAAA9Dcm9zc1JlcGF5RXZlbnQA",
+    "AAAAEgAAAAAAAAAAXcb08il3dkY4wUymu9AhEYEwcy1omj2y0XoPwhNpIdY=",
+    "AAAAEgAAAAAAAAAA/RckOFqgx1tk+3jNYC+h2ZH96/drE8WO1wLqyDXp9hg="
+  ],
+  "value": "AAAAEAAAAAEAAAACAAAAAwAAAAIAAAAKAAAAAAAAAAAAAAAAAAAQkg==",
+  "event": {
+    "id": "fixture-cross-repay",
+    "ledgerClosedAt": "2026-01-01T00:00:00Z",
+    "txHash": "tx-cross-repay",
+    "ledger": 12345,
+    "eventIndex": 0
+  },
+  "expected": {
+    "type": "repay",
+    "user": "GBO4N5HSFF3XMRRYYFGKNO6QEEIYCMDTFVUJUPNS2F5A7QQTNEQ5NWWK",
+    "amount": "4242",
+    "asset": "GD6ROJBYLKQMOW3E7N4M2YBPUHMZD7PL65VRHRMO24BOVSBV5H3BQRSL"
+  }
+}

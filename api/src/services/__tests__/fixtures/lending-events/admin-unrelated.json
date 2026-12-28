@@ -1,0 +1,15 @@
+{
+  "name": "admin-unrelated",
+  "topic": [
+    "AAAADwAAABJBZG1pbkFjY2VwdGVkRXZlbnQAAA=="
+  ],
+  "value": "AAAAEAAAAAEAAAABAAAAAwAAAAI=",
+  "event": {
+    "id": "fixture-admin-unrelated",
+    "ledgerClosedAt": "2026-01-01T00:00:00Z",
+    "txHash": "tx-admin-unrelated",
+    "ledger": 12345,
+    "eventIndex": 0
+  },
+  "expected": null
+}
