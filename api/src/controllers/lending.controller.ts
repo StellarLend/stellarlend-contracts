@@ -19,12 +19,22 @@ import {
   CursorError,
   Cursor,
 } from '../utils/cursor';
+import {
+  hookBatchSchema,
+  InMemoryActivityStore,
+  IActivityStore,
+  StoredActivityEvent,
+  HOOK_MAX_BODY_BYTES,
+} from '../services/activityStore';
 
 // Module-level singleton used by the standalone route handlers
 const stellarService = new StellarService(
   config.stellar.sorobanRpcUrl,
   config.stellar.contractId
 );
+
+// Module-level activity store — shared between processHook and getActivity
+export const activityStore: IActivityStore = new InMemoryActivityStore();
 
 // ---------------------------------------------------------------------------
 // Class-based controller — used for activity / pagination endpoints
@@ -60,15 +70,19 @@ interface PaginatedActivityResponse {
  */
 export class LendingController {
   private stellarService: StellarService;
+  private store: IActivityStore;
 
-  constructor(stellarService: StellarService) {
+  constructor(stellarService: StellarService, store?: IActivityStore) {
     this.stellarService = stellarService;
+    this.store = store ?? activityStore;
   }
 
   /**
    * GET /api/lending/activity
    *
    * Returns paginated lending activity ordered by (ledgerSequence ASC, eventIndex ASC).
+   * Reads from the ActivityStore first; falls back to Soroban RPC for ledgers
+   * the store does not cover.
    * Query params: cursor (opaque base64url), limit (1–100, default 20).
    */
   async getActivity(req: Request, res: Response): Promise<void> {
@@ -90,14 +104,55 @@ export class LendingController {
 
       const pageSize = sanitizePageSize(req.query.limit);
 
-      const { events } = await this.stellarService.fetchActivityByLedgerRange({
+      // --- Store-first read ---
+      const storeResult = this.store.query({
         startLedger: startCursor?.ledgerSequence ?? null,
         startEventIndex: startCursor?.eventIndex ?? null,
         limit: pageSize + 1,
       });
 
-      const hasNextPage = events.length > pageSize;
-      const pageEvents = hasNextPage ? events.slice(0, pageSize) : events;
+      let pageEvents: ActivityEvent[];
+      let hasNextPage: boolean;
+
+      if (storeResult.events.length >= pageSize + 1) {
+        // Store has a full page plus one lookahead.
+        hasNextPage = true;
+        pageEvents = storeResult.events.slice(0, pageSize);
+      } else if (
+        startCursor === null ||
+        this.store.coversLedger(startCursor.ledgerSequence)
+      ) {
+        // Store covers this cursor position but had fewer results than requested.
+        // Try RPC for the remaining ledgers beyond what the store knows.
+        const storeLast =
+          storeResult.events.length > 0
+            ? storeResult.events[storeResult.events.length - 1]
+            : null;
+
+        const rpcStart = storeLast
+          ? { ledgerSequence: storeLast.ledgerSequence, eventIndex: storeLast.eventIndex + 1 }
+          : startCursor;
+
+        const remaining = pageSize - storeResult.events.length + 1;
+        const { events: rpcEvents } = await this.stellarService.fetchActivityByLedgerRange({
+          startLedger: rpcStart?.ledgerSequence ?? null,
+          startEventIndex: rpcStart?.eventIndex ?? null,
+          limit: remaining,
+        });
+
+        const combined = [...storeResult.events, ...rpcEvents];
+        hasNextPage = combined.length > pageSize;
+        pageEvents = hasNextPage ? combined.slice(0, pageSize) : combined;
+      } else {
+        // Store does not cover this cursor; fall back entirely to RPC.
+        const { events: rpcEvents } = await this.stellarService.fetchActivityByLedgerRange({
+          startLedger: startCursor?.ledgerSequence ?? null,
+          startEventIndex: startCursor?.eventIndex ?? null,
+          limit: pageSize + 1,
+        });
+        hasNextPage = rpcEvents.length > pageSize;
+        pageEvents = hasNextPage ? rpcEvents.slice(0, pageSize) : rpcEvents;
+      }
 
       let nextCursorValue: string | null = null;
       if (hasNextPage && pageEvents.length > 0) {
@@ -139,6 +194,8 @@ export class LendingController {
    * GET /api/lending/activity/:userAddress
    *
    * Returns activity for a specific user with cursor pagination.
+   * Reads from the ActivityStore first; falls back to Soroban RPC for ledgers
+   * the store does not cover.
    */
   async getUserActivity(req: Request, res: Response): Promise<void> {
     try {
@@ -170,15 +227,54 @@ export class LendingController {
 
       const pageSize = sanitizePageSize(req.query.limit);
 
-      const { events } = await this.stellarService.fetchUserActivityByLedgerRange({
-        userAddress,
+      // --- Store-first read ---
+      const storeResult = this.store.query({
         startLedger: startCursor?.ledgerSequence ?? null,
         startEventIndex: startCursor?.eventIndex ?? null,
         limit: pageSize + 1,
+        userAddress,
       });
 
-      const hasNextPage = events.length > pageSize;
-      const pageEvents = hasNextPage ? events.slice(0, pageSize) : events;
+      let pageEvents: ActivityEvent[];
+      let hasNextPage: boolean;
+
+      if (storeResult.events.length >= pageSize + 1) {
+        hasNextPage = true;
+        pageEvents = storeResult.events.slice(0, pageSize);
+      } else if (
+        startCursor === null ||
+        this.store.coversLedger(startCursor.ledgerSequence)
+      ) {
+        const storeLast =
+          storeResult.events.length > 0
+            ? storeResult.events[storeResult.events.length - 1]
+            : null;
+
+        const rpcStart = storeLast
+          ? { ledgerSequence: storeLast.ledgerSequence, eventIndex: storeLast.eventIndex + 1 }
+          : startCursor;
+
+        const remaining = pageSize - storeResult.events.length + 1;
+        const { events: rpcEvents } = await this.stellarService.fetchUserActivityByLedgerRange({
+          userAddress,
+          startLedger: rpcStart?.ledgerSequence ?? null,
+          startEventIndex: rpcStart?.eventIndex ?? null,
+          limit: remaining,
+        });
+
+        const combined = [...storeResult.events, ...rpcEvents];
+        hasNextPage = combined.length > pageSize;
+        pageEvents = hasNextPage ? combined.slice(0, pageSize) : combined;
+      } else {
+        const { events: rpcEvents } = await this.stellarService.fetchUserActivityByLedgerRange({
+          userAddress,
+          startLedger: startCursor?.ledgerSequence ?? null,
+          startEventIndex: startCursor?.eventIndex ?? null,
+          limit: pageSize + 1,
+        });
+        hasNextPage = rpcEvents.length > pageSize;
+        pageEvents = hasNextPage ? rpcEvents.slice(0, pageSize) : rpcEvents;
+      }
 
       let nextCursorValue: string | null = null;
       if (hasNextPage && pageEvents.length > 0) {
@@ -370,6 +466,56 @@ export const deepHealthCheck = async (_req: Request, res: Response): Promise<voi
   });
 };
 
-export const processHook = async (_req: Request, res: Response) => {
-  return res.status(200).json({ success: true });
+export const processHook = async (req: Request, res: Response): Promise<void> => {
+  // Guard payload size (raw body is a string captured by the middleware).
+  const rawBody = (req as any).rawBody as string | undefined;
+  if (rawBody !== undefined && Buffer.byteLength(rawBody, 'utf8') > HOOK_MAX_BODY_BYTES) {
+    res.status(400).json({
+      success: false,
+      error: 'Payload too large',
+      code: 'PAYLOAD_TOO_LARGE',
+    });
+    return;
+  }
+
+  // Validate with Zod — all-or-nothing: any failure rejects the whole batch.
+  const parsed = hookBatchSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({
+      success: false,
+      error: 'Invalid hook payload',
+      details: parsed.error.issues,
+      code: 'INVALID_PAYLOAD',
+    });
+    return;
+  }
+
+  const incoming = parsed.data;
+
+  // Map validated events to StoredActivityEvent shape.
+  const toStore: StoredActivityEvent[] = incoming.map((ev) => ({
+    id: ev.id,
+    type: ev.type,
+    user: ev.user,
+    amount: ev.amount,
+    asset: ev.asset,
+    ledgerSequence: ev.ledgerSequence,
+    eventIndex: ev.eventIndex,
+    timestamp: ev.timestamp,
+    txHash: ev.txHash,
+  }));
+
+  const result = activityStore.ingest(toStore);
+
+  logger.info('Indexer hook ingested', {
+    stored: result.stored,
+    duplicates: result.duplicates,
+    batchSize: incoming.length,
+  });
+
+  res.status(200).json({
+    success: true,
+    stored: result.stored,
+    duplicates: result.duplicates,
+  });
 };
