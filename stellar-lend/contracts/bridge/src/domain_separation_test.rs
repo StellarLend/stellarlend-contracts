@@ -1,6 +1,6 @@
 ﻿#[cfg(test)]
 use super::*;
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::Signer;
 use soroban_sdk::{testutils::Address as _, Address, Bytes, BytesN, Env, Vec};
 
 #[test]
@@ -10,17 +10,8 @@ fn domain_separation_test_compile_smoke() {}
 fn inbound_payload_commits_to_amount_and_bridge_id() {
     let env = Env::default();
     env.mock_all_auths();
-    let keys: std::vec::Vec<SigningKey> = (0..3u8)
-        .map(|i| {
-            let mut s = [0u8; 32];
-            s[0] = i + 1;
-            SigningKey::from_bytes(&s)
-        })
-        .collect();
-    let mut vals = Vec::new(&env);
-    for k in &keys {
-        vals.push_back(BytesN::from_array(&env, &k.verifying_key().to_bytes()));
-    }
+    let keys = crate::test_util::validator_keys();
+    let vals = crate::test_util::validator_pubkeys(&env, &keys);
     let admin = Address::generate(&env);
     let src = SourceDomain {
         chain_id: 1,
@@ -29,14 +20,12 @@ fn inbound_payload_commits_to_amount_and_bridge_id() {
     };
 
     let ca = BridgeClient::new(&env, &env.register(Bridge, ()));
-    ca.initialize(&vals, &Bytes::from_slice(&env, b"bridge-A"));
-    ca.set_admin(&admin);
+    ca.initialize(&admin, &vals, &Bytes::from_slice(&env, b"bridge-A"));
     ca.set_inbound_cap(&admin, &1_000_000_i128, &86_400_u64);
     ca.register_source_domain(&admin, &src);
 
     let cb = BridgeClient::new(&env, &env.register(Bridge, ()));
-    cb.initialize(&vals, &Bytes::from_slice(&env, b"bridge-B"));
-    cb.set_admin(&admin);
+    cb.initialize(&admin, &vals, &Bytes::from_slice(&env, b"bridge-B"));
     cb.set_inbound_cap(&admin, &1_000_000_i128, &86_400_u64);
     cb.register_source_domain(&admin, &src);
 

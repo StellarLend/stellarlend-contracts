@@ -184,7 +184,7 @@ fn sandwich_makes_victim_deposit_revert() {
 
     // Attacker front-runs with a large swap that skews the ratio.
     let attacker = crate::swap_test_util::new_trader(&f.env, &f.token_a, &f.token_b);
-    f.client.swap_a_for_b(&attacker, &1_000_000, &0);
+    f.client.swap_a_for_b(&attacker, &1_000_000, &0, &u64::MAX);
 
     let (a0, b0) = (f.bal(&f.token_a, &f.lp), f.bal(&f.token_b, &f.lp));
     let (ra, rb) = f.client.get_reserves();

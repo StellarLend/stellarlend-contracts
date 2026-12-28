@@ -16,7 +16,7 @@
  * Focused coverage for oracle/src/providers/index.ts boundary and failure paths.
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createAggregator } from '../src/services/price-aggregator.js';
 import { createValidator } from '../src/services/price-validator.js';
 import { createPriceCache } from '../src/services/cache.js';
@@ -508,7 +508,7 @@ describe('Failure Scenarios', () => {
 
         it('should reject exactly-boundary prices outside [minPrice, maxPrice]', async () => {
             const boundaryValidator = createValidator({
-                maxDeviationPercent: 100,
+                maxDeviationPercent: 1_000_000_000,
                 maxStalenessSeconds: 300,
                 minPrice: 0.01,
                 maxPrice: 100000,
@@ -667,7 +667,7 @@ describe('Failure Scenarios', () => {
             expect(result).not.toBeNull();
             expect(result).not.toBeUndefined();
             expect(result?.sources).toHaveLength(1);
-            expect(result?.sources[0].source).toBe('fresh');
+            expect(result?.sources[0].source).toBe('provider2');
         });
 
         it('should reject a price exactly at the staleness boundary', async () => {
@@ -836,18 +836,20 @@ describe('Failure Scenarios', () => {
         });
 
         it('should not use expired cache', async () => {
-            const shortCache = createPriceCache(0.01); // 0.01 second TTL
+            const shortCache = createPriceCache(0.01, 0);
+            provider1.setFailure(true);
+            provider2.setFailure(true);
+            provider3.setFailure(true);
 
             const aggregator = createAggregator(
                 [provider1, provider2, provider3],
                 validator,
-                cache,
-                { minSources: 0 }
+                shortCache,
+                { minSources: 1 }
             );
 
             const result = await aggregator.getPrice('XLM');
 
-            // With minSources 0, all failing still returns null since no data
             expect(result).toBeNull();
             expect(result).not.toBeUndefined();
         });
@@ -915,16 +917,43 @@ describe('Failure Scenarios', () => {
                 { minSources: 1 }
             );
 
+            // Alternate between working and failing
+            for (let i = 0; i < 5; i++) {
+                const shouldFail = i % 2 === 0;
+                provider1.setFailure(shouldFail);
+                cache.clear();
+
+                const result = await aggregator.getPrice('XLM');
+
+                // Should always return a result (from other providers or cache)
+                expect(result).not.toBeNull();
+                expect(result).not.toBeUndefined();
+            }
+
             const promises = Array.from({ length: 10 }, () => aggregator.getPrice('XLM'));
             const results = await Promise.all(promises);
 
             // All results should be consistent
             const nonNullResults = results.filter(r => r !== null);
             expect(nonNullResults.length).toBeGreaterThan(0);
+        });
 
-                // Should always return a result (from other providers or cache)
-                expect(result).not.toBeNull();
-                expect(result).not.toBeUndefined();
+        it('should handle provider that throws non-Error values', async () => {
+            class WeirdProvider extends BasePriceProvider {
+                constructor() {
+                    super({
+                        name: 'weird',
+                        enabled: true,
+                        priority: 1,
+                        weight: 1,
+                        baseUrl: 'https://mock.api',
+                        rateLimit: { maxRequests: 1000, windowMs: 60000 },
+                    });
+                }
+
+                async fetchPrice(): Promise<RawPriceData> {
+                    throw 'string error'; // Non-Error throw
+                }
             }
 
             const weirdProvider = new WeirdProvider();

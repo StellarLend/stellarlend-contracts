@@ -49,11 +49,11 @@ fn test_error_paths() {
 
     // Test NonPositiveAmount in swap_a_for_b
     let trader = Address::generate(&env);
-    let res = client.try_swap_a_for_b(&trader, &0, &0);
+    let res = client.try_swap_a_for_b(&trader, &0, &0, &u64::MAX);
     assert_eq!(res, Err(Ok(AmmPoolError::NonPositiveAmount)));
 
     // Test EmptyPool in swap_a_for_b
-    let res = client.try_swap_a_for_b(&trader, &100, &0);
+    let res = client.try_swap_a_for_b(&trader, &100, &0, &u64::MAX);
     assert_eq!(res, Err(Ok(AmmPoolError::EmptyPool)));
 
     soroban_sdk::token::StellarAssetClient::new(&env, &ta).mint(&caller, &1000);
@@ -72,6 +72,6 @@ fn test_error_paths() {
 
     // Test ReentrantFlashSwap
     client.flash_swap_a_for_b(&caller, &100, &Bytes::new(&env));
-    let res = client.try_swap_a_for_b(&trader, &100, &0);
+    let res = client.try_swap_a_for_b(&trader, &100, &0, &u64::MAX);
     assert_eq!(res, Err(Ok(AmmPoolError::ReentrantFlashSwap)));
 }

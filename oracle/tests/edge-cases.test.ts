@@ -20,7 +20,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createAggregator } from '../src/services/price-aggregator.js';
 import { createValidator } from '../src/services/price-validator.js';
 import { createPriceCache } from '../src/services/cache.js';
-import { scalePrice, unscalePrice } from '../src/config.js';
+import { scalePrice, unscalePrice, PRICE_SCALE } from '../src/config.js';
 import { BasePriceProvider } from '../src/providers/base-provider.js';
 import type { RawPriceData } from '../src/types/index.js';
 import { createProviderRegistry, ProviderRegistryError } from '../src/providers/index.js';
@@ -214,7 +214,9 @@ describe('Edge Cases', () => {
         });
 
         it('should handle very small prices', async () => {
-            const smallPrice = 0.0000001;
+            // PRICE_SCALE is 1_000_000n (6 decimal places), so 0.000001 is the
+            // smallest positive representable price.
+            const smallPrice = 0.000001;
             provider.setPrice('XLM', smallPrice);
 
             const aggregator = createAggregator([provider], validator, cache);
@@ -233,12 +235,12 @@ describe('Edge Cases', () => {
         });
 
         it('should handle price scaling for small numbers', () => {
-            const smallPrice = 0.0000001;
+            const smallPrice = 0.000001;
             const scaled = scalePrice(smallPrice);
             const unscaled = unscalePrice(scaled);
 
-            expect(scaled).toBeGreaterThanOrEqual(0n);
-            expect(unscaled).toBeCloseTo(smallPrice, 8);
+            expect(scaled).toBe(1n);
+            expect(unscaled).toBeCloseTo(smallPrice, 6);
         });
 
         it('should handle maximum safe integer', () => {
@@ -256,7 +258,7 @@ describe('Edge Cases', () => {
 
             const result = await aggregator.getPrice('TEST');
             expect(result).not.toBeNull();
-            expect(Number(result?.price)).toBeCloseTo(precisePrice, 8);
+            expect(unscalePrice(result!.price)).toBeCloseTo(precisePrice, 6);
         });
 
         it('should reject NaN prices', async () => {
@@ -453,7 +455,7 @@ describe('Edge Cases', () => {
             results.forEach(result => {
                 expect(result).not.toBeNull();
                 expect(result?.asset).toBe('XLM');
-            }
+            });
         });
 
         it('should produce consistent results for concurrent same-asset calls', async () => {
@@ -465,7 +467,7 @@ describe('Edge Cases', () => {
                 Array(25).fill(null).map(() => aggregator.getPrice('XLM'))
             );
 
-            const prices = new Set(results.map((r) => Number(r?.price)));
+            const prices = new Set(results.map((r) => unscalePrice(r!.price)));
             expect(prices.size).toBe(1);
             expect(prices.has(0.15)).toBe(true);
         });
@@ -483,7 +485,7 @@ describe('Edge Cases', () => {
             const result = await aggregator.getPrice('XLM');
 
             expect(result).not.toBeNull();
-            expect(Number(result?.price)).toBleCloseTo(0.15, 8);
+            expect(unscalePrice(result!.price)).toBeCloseTo(0.15, 6);
         });
 
         it('should not let one failing asset break other assets', async () => {
@@ -513,17 +515,19 @@ describe('Edge Cases', () => {
 
         it('should not cache failed fetches', async () => {
             provider.setError('XLM', new Error('boom'));
-            const aggregator = createAggregator([provider], validator, cache);
+            const aggregator = createAggregator([provider], validator, cache, { providerRetries: 0 });
 
             const first = await aggregator.getPrice('XLM');
             expect(first).toBeNull();
 
             // Recover the provider and retry: a failure must not be cached.
+            provider = new EdgeCaseMockProvider('test-provider');
             provider.setPrice('XLM', 0.15);
-            const second = await aggregator.getPrice('XLM');
+            const recoveredAggregator = createAggregator([provider], validator, cache);
+            const second = await recoveredAggregator.getPrice('XLM');
 
             expect(second).not.toBeNull();
-            expect(Number(second?.price)).toBleCloseTo(0.15, 8);
+            expect(unscalePrice(second!.price)).toBeCloseTo(0.15, 6);
         });
 
         it('should allow a retry after a transient failure', async () => {
@@ -539,7 +543,7 @@ describe('Edge Cases', () => {
             };
             flaky.setPrice('XLM', 0.15);
 
-            const aggregator = createAggregator([flaky], validator, cache);
+            const aggregator = createAggregator([flaky], validator, cache, { providerRetries: 0 });
 
             const first = await aggregator.getPrice('XLM');
             expect(first).toBeNull();
@@ -577,11 +581,13 @@ describe('Edge Cases', () => {
         });
 
         it('should expire cache entries after ttl', async () => {
-            vit.fakeTimers();
+            vi.useFakeTimers();
             try {
                 const shortCache = createPriceCache(1); // 1 second TTL
                 provider.setPrice('XLM', 0.15);
-                const aggregator = createAggregator([provider], validator, shortCache);
+                const aggregator = createAggregator([provider], validator, shortCache, {
+                    maxStalenessMs: 1_000,
+                });
 
                 await aggregator.getPrice('XLM');
                 const afterFirst = provider.fetchCount;
@@ -599,7 +605,9 @@ describe('Edge Cases', () => {
         it('should not serve a stale cache entry as fresh', async () => {
             const shortCache = createPriceCache(1);
             provider.setPrice('XLM', 0.15);
-            const aggregator = createAggregator([provider], validator, shortCache);
+            const aggregator = createAggregator([provider], validator, shortCache, {
+                maxStalenessMs: 1_000,
+            });
 
             const first = await aggregator.getPrice('XLM');
             expect(first).not.toBeNull();
@@ -610,7 +618,7 @@ describe('Edge Cases', () => {
 
             const second = await aggregator.getPrice('XLM');
             expect(second).not.toBeNull();
-            expect(Number(second?.price)).toBeCloseTo(0.25, 8);
+            expect(unscalePrice(second!.price)).toBeCloseTo(0.25, 6);
         }, 10000);
     });
 
@@ -631,7 +639,7 @@ describe('Edge Cases', () => {
 
             // With a strict threshold the outlier must not be silently accepted.
             if (result !== null) {
-                expect(Number(result.price)).toBeCloseTo(0.15, 8);
+                expect(unscalePrice(result.price)).toBeCloseTo(0.15, 6);
             }
         });
 
@@ -677,14 +685,22 @@ describe('Edge Cases', () => {
             p1.setPrice('XLM', 0.15);
             p2.setPrice('XLM', 0.99);
 
-            const aggregator1 = createAggregator([p1], validator, cache1);
-            const aggregator2 = createAggregator([p2], validator, cache2);
+            const validator1 = createValidator({
+                maxDeviationPercent: 100,
+                maxStalenessSeconds: 300,
+            });
+            const validator2 = createValidator({
+                maxDeviationPercent: 100,
+                maxStalenessSeconds: 300,
+            });
+            const aggregator1 = createAggregator([p1], validator1, cache1);
+            const aggregator2 = createAggregator([p2], validator2, cache2);
 
             const r1 = await aggregator1.getPrice('XLM');
             const r2 = await aggregator2.getPrice('XLM');
 
-            expect(Number(r1?.price)).toBleCloseTo(0.15, 8);
-            expect(Number(r2?.price)).toBeCloseTo(0.99, 8);
+            expect(unscalePrice(r1!.price)).toBeCloseTo(0.15, 6);
+            expect(unscalePrice(r2!.price)).toBeCloseTo(0.99, 6);
         });
 
         it('should not mutate the input asset array on getPrices', async () => {
