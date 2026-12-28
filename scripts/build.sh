@@ -10,8 +10,9 @@
 #   --debug    Build with debug profile (no optimisation)
 #
 # Requirements:
-#   - Rust toolchain with wasm32-unknown-unknown target
-#   - Stellar CLI  ≥ v21  (https://developers.stellar.org/docs/tools/cli)
+#   - Rust toolchain with wasm32v1-none target
+#   - Optional: wasm-opt (binaryen) for in-place -Oz optimisation matching CI
+#   - Optional: Stellar CLI ≥ v21 for contract inspection
 #
 # No secrets are required for building.
 # =============================================================================
@@ -23,6 +24,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 STELLAR_LEND_DIR="$REPO_ROOT/stellar-lend"
+
+# Load shared target triple and artefact names
+# shellcheck source=scripts/wasm_artifacts.sh
+source "$SCRIPT_DIR/wasm_artifacts.sh"
 
 # ---------------------------------------------------------------------------
 # Argument parsing
@@ -41,17 +46,16 @@ for arg in "$@"; do
 done
 
 echo "======================================================================"
-echo " StellarLend contract build  (profile: $BUILD_PROFILE)"
+echo " StellarLend contract build  (profile: $BUILD_PROFILE, target: $TARGET)"
 echo "======================================================================"
 
 # ---------------------------------------------------------------------------
 # Pre-flight checks
 # ---------------------------------------------------------------------------
-command -v cargo  >/dev/null 2>&1 || { echo "ERROR: cargo not found. Install Rust from https://rustup.rs" >&2; exit 1; }
-command -v stellar >/dev/null 2>&1 || { echo "ERROR: stellar CLI not found. Install from https://developers.stellar.org/docs/tools/cli" >&2; exit 1; }
+command -v cargo >/dev/null 2>&1 || { echo "ERROR: cargo not found. Install Rust from https://rustup.rs" >&2; exit 1; }
 
 # Ensure wasm target is present
-rustup target add wasm32-unknown-unknown --quiet
+rustup target add "$TARGET" --quiet
 
 # ---------------------------------------------------------------------------
 # Run cargo fmt check (CI-safe, never reformats)
@@ -71,39 +75,52 @@ echo ">>> cargo clippy"
 # Build contracts
 # ---------------------------------------------------------------------------
 echo ""
+PACKAGE_ARGS=()
+for pkg in "${RELEASE_PACKAGES[@]}"; do
+  PACKAGE_ARGS+=(-p "$pkg")
+done
+
 if [ "$BUILD_PROFILE" = "release" ]; then
-  echo ">>> stellar contract build (release)"
-  (cd "$STELLAR_LEND_DIR" && stellar contract build --verbose)
+  echo ">>> cargo build --release --target $TARGET"
+  (cd "$STELLAR_LEND_DIR" && cargo build --release --target "$TARGET" "${PACKAGE_ARGS[@]}")
 else
-  echo ">>> cargo build --target wasm32-unknown-unknown (debug)"
-  (cd "$STELLAR_LEND_DIR" && cargo build --target wasm32-unknown-unknown)
+  echo ">>> cargo build --target $TARGET (debug)"
+  (cd "$STELLAR_LEND_DIR" && cargo build --target "$TARGET" "${PACKAGE_ARGS[@]}")
 fi
 
 # ---------------------------------------------------------------------------
-# Optimise WASM artefacts (release only)
+# Optimise WASM artefacts in-place (release only)
 # ---------------------------------------------------------------------------
 if [ "$BUILD_PROFILE" = "release" ]; then
-  echo ""
-  echo ">>> Optimising WASM artefacts"
-  WASM_DIR="$STELLAR_LEND_DIR/target/wasm32-unknown-unknown/release"
+  WASM_DIR="$STELLAR_LEND_DIR/target/$TARGET/release"
 
-  for wasm_file in "$WASM_DIR"/*.wasm; do
-    # Skip already-optimised files (*.optimized.wasm)
-    [[ "$wasm_file" == *optimized* ]] && continue
-    echo "    Optimising $(basename "$wasm_file") ..."
-    stellar contract optimize --wasm "$wasm_file"
-  done
+  echo ""
+  if command -v wasm-opt >/dev/null 2>&1; then
+    echo ">>> Optimising WASM artefacts with wasm-opt -Oz"
+    for wasm_name in "${RELEASE_WASMS[@]}"; do
+      wasm_file="$WASM_DIR/$wasm_name"
+      [[ -f "$wasm_file" ]] || continue
+      echo "    Optimising $wasm_name ..."
+      wasm-opt -Oz --strip-debug --strip-producers "$wasm_file" -o "$wasm_file.tmp" && mv "$wasm_file.tmp" "$wasm_file"
+    done
+  else
+    echo ">>> wasm-opt not found; skipping in-place WASM optimisation (install binaryen to match CI)"
+  fi
 
   # ---------------------------------------------------------------------------
-  # Inspect optimised contracts and print sizes
+  # Inspect built contracts and print sizes + SHA-256 checksums
   # ---------------------------------------------------------------------------
   echo ""
-  echo ">>> Inspecting optimised contracts"
-  for wasm_file in "$WASM_DIR"/*.optimized.wasm; do
+  echo ">>> Inspecting release contracts"
+  for wasm_name in "${RELEASE_WASMS[@]}"; do
+    wasm_file="$WASM_DIR/$wasm_name"
+    [[ -f "$wasm_file" ]] || continue
     echo ""
-    echo "  Contract: $(basename "$wasm_file")"
+    echo "  Contract: $wasm_name"
     printf "  Size:     %s bytes\n" "$(wc -c < "$wasm_file")"
-    stellar contract inspect --wasm "$wasm_file" --output json 2>/dev/null | head -20 || true
+    if command -v stellar >/dev/null 2>&1; then
+      stellar contract inspect --wasm "$wasm_file" --output json 2>/dev/null | head -20 || true
+    fi
   done
 fi
 
@@ -118,7 +135,7 @@ echo ""
 echo "======================================================================"
 echo " Build complete."
 if [ "$BUILD_PROFILE" = "release" ]; then
-  echo " Optimised WASM files are in:"
-  echo "   $STELLAR_LEND_DIR/target/wasm32-unknown-unknown/release/*.optimized.wasm"
+  echo " Release WASM files are in:"
+  echo "   $STELLAR_LEND_DIR/target/$TARGET/release/stellarlend_*.wasm"
 fi
 echo "======================================================================"

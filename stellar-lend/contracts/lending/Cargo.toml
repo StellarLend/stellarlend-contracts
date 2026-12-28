@@ -14,6 +14,8 @@ soroban-sdk = { workspace = true, features = ["hazmat-address"] }
 stellar-lend-common = { path = "../common" }
 
 [dev-dependencies]
+# Turns on the `testutils` gate for integration tests; not part of release builds.
+stellarlend-lending = { path = ".", features = ["testutils"] }
 soroban-sdk = { workspace = true, features = ["testutils", "hazmat-address"] }
 stellar-lend-common = { path = "../common", features = ["testutils"] }
 proptest = "1.5"

@@ -38,6 +38,10 @@ pub enum VestingError {
     InvalidMilestoneOrder,
     MilestoneTotalMismatch,
     TooManyMilestones,
+    ZeroPeriod,
+    PeriodExceedsDuration,
+    PeriodNotDivisor,
+    TooManyGrants,
 }
 
 // ── Grant ────────────────────────────────────────────────────────────────────
@@ -232,6 +236,10 @@ impl VestingContract {
             crate::VestingError::InvalidMilestoneOrder => VestingError::InvalidMilestoneOrder,
             crate::VestingError::MilestoneTotalMismatch => VestingError::MilestoneTotalMismatch,
             crate::VestingError::TooManyMilestones => VestingError::TooManyMilestones,
+            crate::VestingError::TooManyGrants => VestingError::TooManyGrants,
+            crate::VestingError::ZeroPeriod => VestingError::ZeroPeriod,
+            crate::VestingError::PeriodExceedsDuration => VestingError::PeriodExceedsDuration,
+            crate::VestingError::PeriodNotDivisor => VestingError::PeriodNotDivisor,
         }
     }
 
@@ -406,6 +414,16 @@ impl VestingContract {
             result.push(self.map_grant(g));
         }
         result
+    }
+
+    pub fn get_grant_count(&self, grantee: &str) -> u32 {
+        let grantee_addr = self.get_address(grantee);
+        self.client.get_grant_count(&grantee_addr)
+    }
+
+    pub fn get_grant_at(&self, grantee: &str, index: u32) -> Option<Grant> {
+        let grantee_addr = self.get_address(grantee);
+        self.client.get_grant_at(&grantee_addr, &index).map(|g| self.map_grant(g))
     }
 
     pub fn balance_of(&self, account: &str) -> u128 {

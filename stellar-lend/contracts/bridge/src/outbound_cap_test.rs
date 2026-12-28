@@ -1,7 +1,7 @@
 //! Tests for outbound message capacity / cap enforcement in the bridge contract.
 
 use crate::test_util::{register_token, setup_bridge};
-use crate::BridgeError;
+use crate::{Bridge, BridgeError};
 use soroban_sdk::{
     testutils::{Address as _, Ledger},
     token::StellarAssetClient,
@@ -13,11 +13,17 @@ fn test_outbound_cap_exact_boundary_admitted() {
     let env = Env::default();
     env.mock_all_auths();
 
-    let (_, client, _) = setup_bridge(&env);
-    client.set_outbound_cap(&1000i128, &3600u64, &100u64);
+    let (bridge_id, client, admin) = setup_bridge(&env);
+    env.ledger().set_timestamp(100);
+    client.set_outbound_cap(&admin, &1000i128, &3600u64);
 
     // Admitting exactly the cap boundary succeeds.
-    assert_eq!(client.try_admit_outbound(&1000i128, &100u64), Ok(Ok(())));
+    assert_eq!(
+        env.as_contract(&bridge_id, || Bridge::admit_outbound_internal(
+            &env, 1000i128
+        )),
+        Ok(())
+    );
 }
 
 #[test]
@@ -25,13 +31,16 @@ fn test_outbound_cap_exceeded_rejected() {
     let env = Env::default();
     env.mock_all_auths();
 
-    let (_, client, _) = setup_bridge(&env);
-    client.set_outbound_cap(&1000i128, &3600u64, &100u64);
+    let (bridge_id, client, admin) = setup_bridge(&env);
+    env.ledger().set_timestamp(100);
+    client.set_outbound_cap(&admin, &1000i128, &3600u64);
 
     // Exceeding the cap by 1 is rejected.
     assert_eq!(
-        client.try_admit_outbound(&1001i128, &100u64),
-        Err(Ok(BridgeError::OutboundCapExceeded))
+        env.as_contract(&bridge_id, || Bridge::admit_outbound_internal(
+            &env, 1001i128
+        )),
+        Err(BridgeError::OutboundCapExceeded)
     );
 }
 
@@ -40,14 +49,26 @@ fn test_outbound_cap_accumulates_and_rejects_over() {
     let env = Env::default();
     env.mock_all_auths();
 
-    let (_, client, _) = setup_bridge(&env);
-    client.set_outbound_cap(&1000i128, &3600u64, &100u64);
+    let (bridge_id, client, admin) = setup_bridge(&env);
+    env.ledger().set_timestamp(100);
+    client.set_outbound_cap(&admin, &1000i128, &3600u64);
 
-    assert_eq!(client.try_admit_outbound(&600i128, &100u64), Ok(Ok(())));
-    assert_eq!(client.try_admit_outbound(&400i128, &200u64), Ok(Ok(())));
     assert_eq!(
-        client.try_admit_outbound(&1i128, &200u64),
-        Err(Ok(BridgeError::OutboundCapExceeded))
+        env.as_contract(&bridge_id, || Bridge::admit_outbound_internal(
+            &env, 600i128
+        )),
+        Ok(())
+    );
+    env.ledger().set_timestamp(200);
+    assert_eq!(
+        env.as_contract(&bridge_id, || Bridge::admit_outbound_internal(
+            &env, 400i128
+        )),
+        Ok(())
+    );
+    assert_eq!(
+        env.as_contract(&bridge_id, || Bridge::admit_outbound_internal(&env, 1i128)),
+        Err(BridgeError::OutboundCapExceeded)
     );
 }
 
@@ -56,21 +77,34 @@ fn test_outbound_cap_window_rollover_resets() {
     let env = Env::default();
     env.mock_all_auths();
 
-    let (_, client, _) = setup_bridge(&env);
-    client.set_outbound_cap(&1000i128, &3600u64, &100u64);
+    let (bridge_id, client, admin) = setup_bridge(&env);
+    env.ledger().set_timestamp(100);
+    client.set_outbound_cap(&admin, &1000i128, &3600u64);
 
     // Exhaust cap in window [100, 3700).
-    assert_eq!(client.try_admit_outbound(&1000i128, &100u64), Ok(Ok(())));
     assert_eq!(
-        client.try_admit_outbound(&1i128, &3699u64),
-        Err(Ok(BridgeError::OutboundCapExceeded))
+        env.as_contract(&bridge_id, || Bridge::admit_outbound_internal(
+            &env, 1000i128
+        )),
+        Ok(())
+    );
+    env.ledger().set_timestamp(3699);
+    assert_eq!(
+        env.as_contract(&bridge_id, || Bridge::admit_outbound_internal(&env, 1i128)),
+        Err(BridgeError::OutboundCapExceeded)
     );
 
     // At t = 3700 (window_start + window_size), window rolls and full cap is available again.
-    assert_eq!(client.try_admit_outbound(&1000i128, &3700u64), Ok(Ok(())));
+    env.ledger().set_timestamp(3700);
     assert_eq!(
-        client.try_admit_outbound(&1i128, &3700u64),
-        Err(Ok(BridgeError::OutboundCapExceeded))
+        env.as_contract(&bridge_id, || Bridge::admit_outbound_internal(
+            &env, 1000i128
+        )),
+        Ok(())
+    );
+    assert_eq!(
+        env.as_contract(&bridge_id, || Bridge::admit_outbound_internal(&env, 1i128)),
+        Err(BridgeError::OutboundCapExceeded)
     );
 }
 
@@ -79,16 +113,17 @@ fn test_outbound_cap_fail_closed_when_zero() {
     let env = Env::default();
     env.mock_all_auths();
 
-    let (_, client, _) = setup_bridge(&env);
-    client.set_outbound_cap(&0i128, &3600u64, &0u64);
+    let (bridge_id, client, admin) = setup_bridge(&env);
+    env.ledger().set_timestamp(0);
+    client.set_outbound_cap(&admin, &0i128, &3600u64);
 
     assert_eq!(
-        client.try_admit_outbound(&1i128, &0u64),
-        Err(Ok(BridgeError::OutboundCapExceeded))
+        env.as_contract(&bridge_id, || Bridge::admit_outbound_internal(&env, 1i128)),
+        Err(BridgeError::OutboundCapExceeded)
     );
     assert_eq!(
-        client.try_admit_outbound(&0i128, &0u64),
-        Err(Ok(BridgeError::OutboundCapExceeded))
+        env.as_contract(&bridge_id, || Bridge::admit_outbound_internal(&env, 0i128)),
+        Err(BridgeError::OutboundCapExceeded)
     );
 }
 
@@ -97,17 +132,18 @@ fn test_outbound_cap_negative_max_or_amount_rejected() {
     let env = Env::default();
     env.mock_all_auths();
 
-    let (_, client, _) = setup_bridge(&env);
+    let (bridge_id, client, admin) = setup_bridge(&env);
+    env.ledger().set_timestamp(0);
 
     assert_eq!(
-        client.try_set_outbound_cap(&-1i128, &3600u64, &0u64),
+        client.try_set_outbound_cap(&admin, &-1i128, &3600u64),
         Err(Ok(BridgeError::OutboundCapExceeded))
     );
 
-    client.set_outbound_cap(&1000i128, &3600u64, &0u64);
+    client.set_outbound_cap(&admin, &1000i128, &3600u64);
     assert_eq!(
-        client.try_admit_outbound(&-5i128, &0u64),
-        Err(Ok(BridgeError::OutboundCapExceeded))
+        env.as_contract(&bridge_id, || Bridge::admit_outbound_internal(&env, -5i128)),
+        Err(BridgeError::OutboundCapExceeded)
     );
 }
 
@@ -116,10 +152,11 @@ fn test_outbound_cap_zero_window_size_rejected() {
     let env = Env::default();
     env.mock_all_auths();
 
-    let (_, client, _) = setup_bridge(&env);
+    let (_, client, admin) = setup_bridge(&env);
+    env.ledger().set_timestamp(0);
 
     assert_eq!(
-        client.try_set_outbound_cap(&1000i128, &0u64, &0u64),
+        client.try_set_outbound_cap(&admin, &1000i128, &0u64),
         Err(Ok(BridgeError::InvalidWindowSize))
     );
 }
@@ -129,13 +166,20 @@ fn test_outbound_cap_overflow_rejected() {
     let env = Env::default();
     env.mock_all_auths();
 
-    let (_, client, _) = setup_bridge(&env);
-    client.set_outbound_cap(&i128::MAX, &3600u64, &0u64);
+    let (bridge_id, client, admin) = setup_bridge(&env);
+    env.ledger().set_timestamp(0);
+    client.set_outbound_cap(&admin, &i128::MAX, &3600u64);
 
-    assert_eq!(client.try_admit_outbound(&i128::MAX, &0u64), Ok(Ok(())));
     assert_eq!(
-        client.try_admit_outbound(&1i128, &0u64),
-        Err(Ok(BridgeError::WindowTotalOverflow))
+        env.as_contract(&bridge_id, || Bridge::admit_outbound_internal(
+            &env,
+            i128::MAX
+        )),
+        Ok(())
+    );
+    assert_eq!(
+        env.as_contract(&bridge_id, || Bridge::admit_outbound_internal(&env, 1i128)),
+        Err(BridgeError::WindowTotalOverflow)
     );
 }
 

@@ -12,10 +12,9 @@
 #![cfg(test)]
 
 use soroban_sdk::{
-    contracttype,
     testutils::{Address as _, Events as _},
-    xdr::{ContractEventBody, ToXdr},
-    Address, Env, TryFromVal,
+    xdr::ContractEventBody,
+    Address, Env, IntoVal,
 };
 
 use crate::events::*;
@@ -27,7 +26,9 @@ use crate::events::*;
 #[test]
 fn test_all_events_have_schema_version_field() {
     // This test ensures all event structs include schema_version
-    // by attempting to construct them with the current version
+    // by attempting to construct them with the current version.
+    // Note: timestamp fields were removed from #[contractevent] structs
+    // in soroban-sdk 25 — only plain #[contracttype] structs retain them.
 
     let env = Env::default();
     let user = Address::generate(&env);
@@ -39,7 +40,6 @@ fn test_all_events_have_schema_version_field() {
         user: user.clone(),
         amount: 100,
         new_balance: 100,
-        timestamp: 123456,
     };
     assert_eq!(deposit.schema_version, EVENT_SCHEMA_VERSION);
 
@@ -49,7 +49,6 @@ fn test_all_events_have_schema_version_field() {
         user: user.clone(),
         amount: 50,
         new_balance: 50,
-        timestamp: 123456,
     };
     assert_eq!(withdraw.schema_version, EVENT_SCHEMA_VERSION);
 
@@ -59,7 +58,6 @@ fn test_all_events_have_schema_version_field() {
         user: user.clone(),
         amount: 200,
         new_debt: 200,
-        timestamp: 123456,
     };
     assert_eq!(borrow.schema_version, EVENT_SCHEMA_VERSION);
 
@@ -69,7 +67,6 @@ fn test_all_events_have_schema_version_field() {
         user: user.clone(),
         amount: 100,
         new_debt: 100,
-        timestamp: 123456,
     };
     assert_eq!(repay.schema_version, EVENT_SCHEMA_VERSION);
 
@@ -81,7 +78,6 @@ fn test_all_events_have_schema_version_field() {
         asset: asset.clone(),
         amount: 1000,
         fee: 10,
-        timestamp: 123456,
     };
     assert_eq!(flash_loan.schema_version, EVENT_SCHEMA_VERSION);
 
@@ -91,11 +87,10 @@ fn test_all_events_have_schema_version_field() {
         payer: user.clone(),
         asset: asset.clone(),
         amount: 1010,
-        timestamp: 123456,
     };
     assert_eq!(flash_repaid.schema_version, EVENT_SCHEMA_VERSION);
 
-    // DebtCeilingUpdatedEvent
+    // DebtCeilingUpdatedEvent (plain contracttype retains timestamp)
     let debt_ceiling = DebtCeilingUpdatedEvent {
         schema_version: EVENT_SCHEMA_VERSION,
         ceiling: 1000000,
@@ -103,7 +98,7 @@ fn test_all_events_have_schema_version_field() {
     };
     assert_eq!(debt_ceiling.schema_version, EVENT_SCHEMA_VERSION);
 
-    // FlashFeeUpdatedEvent
+    // FlashFeeUpdatedEvent (plain contracttype retains timestamp)
     let flash_fee = FlashFeeUpdatedEvent {
         schema_version: EVENT_SCHEMA_VERSION,
         fee_bps: 10,
@@ -111,7 +106,7 @@ fn test_all_events_have_schema_version_field() {
     };
     assert_eq!(flash_fee.schema_version, EVENT_SCHEMA_VERSION);
 
-    // CloseFactorBpsSetEvent
+    // CloseFactorBpsSetEvent (plain contracttype retains timestamp)
     let close_factor = CloseFactorBpsSetEvent {
         schema_version: EVENT_SCHEMA_VERSION,
         close_factor_bps: 5000,
@@ -119,7 +114,7 @@ fn test_all_events_have_schema_version_field() {
     };
     assert_eq!(close_factor.schema_version, EVENT_SCHEMA_VERSION);
 
-    // LiquidationIncentiveBpsSetEvent
+    // LiquidationIncentiveBpsSetEvent (plain contracttype retains timestamp)
     let liq_incentive = LiquidationIncentiveBpsSetEvent {
         schema_version: EVENT_SCHEMA_VERSION,
         incentive_bps: 500,
@@ -130,10 +125,10 @@ fn test_all_events_have_schema_version_field() {
 
 #[test]
 fn test_schema_version_is_constant() {
-    // Ensure EVENT_SCHEMA_VERSION is set to 1
-    // If this test fails after changing the version, update migration docs
+    // Ensure EVENT_SCHEMA_VERSION is set to 2 (current value).
+    // If this test fails after changing the version, update migration docs.
     assert_eq!(
-        EVENT_SCHEMA_VERSION, 1,
+        EVENT_SCHEMA_VERSION, 2,
         "Schema version changed! Update migration documentation and indexer compatibility guides."
     );
 }
@@ -144,38 +139,53 @@ fn test_schema_version_is_constant() {
 
 #[test]
 fn test_deposit_event_serialization_deterministic() {
+    use crate::{LendingContract, LendingContractClient};
+    use soroban_sdk::Event as _;
+
     let env = Env::default();
+    env.mock_all_auths();
+    let id = env.register(LendingContract, ());
+    let client = LendingContractClient::new(&env, &id);
+    let admin = Address::generate(&env);
+    client.initialize(&admin);
+
+    // Clear init events so only deposit events remain.
+    // Emit a deposit event twice with identical data via the helper.
     let user = Address::generate(&env);
 
-    // Create two identical events
+    // Build two identical event structs and confirm equality.
     let event1 = DepositEvent {
         schema_version: EVENT_SCHEMA_VERSION,
         user: user.clone(),
         amount: 100,
         new_balance: 100,
-        timestamp: 123456,
     };
-
     let event2 = DepositEvent {
         schema_version: EVENT_SCHEMA_VERSION,
         user: user.clone(),
         amount: 100,
         new_balance: 100,
-        timestamp: 123456,
     };
-
-    // They should be equal
     assert_eq!(event1, event2);
 
-    // Convert to Val and compare (simulating serialization)
-    let xdr1 = event1.to_xdr(&env);
-    let xdr2 = event2.to_xdr(&env);
+    // Serialise via the Event::to_xdr pattern used by liquidation_accounting_test.
+    let xdr1 = event1.to_xdr(&env, &id);
+    let xdr2 = event2.to_xdr(&env, &id);
     assert_eq!(xdr1, xdr2, "Event serialization must be deterministic");
 }
 
 #[test]
 fn test_borrow_event_serialization_deterministic() {
+    use crate::{LendingContract, LendingContractClient};
+    use soroban_sdk::Event as _;
+
     let env = Env::default();
+    env.mock_all_auths();
+    let id = env.register(LendingContract, ());
+    let client = LendingContractClient::new(&env, &id);
+    let admin = Address::generate(&env);
+    client.initialize(&admin);
+
     let user = Address::generate(&env);
 
     let event1 = BorrowEvent {
@@ -183,20 +193,17 @@ fn test_borrow_event_serialization_deterministic() {
         user: user.clone(),
         amount: 200,
         new_debt: 200,
-        timestamp: 123456,
     };
-
     let event2 = BorrowEvent {
         schema_version: EVENT_SCHEMA_VERSION,
         user: user.clone(),
         amount: 200,
         new_debt: 200,
-        timestamp: 123456,
     };
 
     assert_eq!(event1, event2);
-    let xdr1 = event1.to_xdr(&env);
-    let xdr2 = event2.to_xdr(&env);
+    let xdr1 = event1.to_xdr(&env, &id);
+    let xdr2 = event2.to_xdr(&env, &id);
     assert_eq!(xdr1, xdr2, "Event serialization must be deterministic");
 }
 
@@ -206,8 +213,8 @@ fn test_borrow_event_serialization_deterministic() {
 
 #[test]
 fn test_event_field_order_consistent() {
-    // This test ensures field order hasn't changed
-    // Any change in field order is a breaking change requiring version bump
+    // This test ensures field order hasn't changed.
+    // Any change in field order is a breaking change requiring version bump.
 
     let env = Env::default();
     let user = Address::generate(&env);
@@ -217,13 +224,9 @@ fn test_event_field_order_consistent() {
         user: user.clone(),
         amount: 100,
         new_balance: 100,
-        timestamp: 123456,
     };
 
-    // Schema version should always be first field for indexers to read
-    // This is enforced by struct definition order
-    // If this assertion seems strange, it's because we're documenting
-    // the importance of field order for backwards compatibility
+    // Schema version should always be first field for indexers to read.
     assert_eq!(event.schema_version, EVENT_SCHEMA_VERSION);
 }
 
@@ -238,9 +241,9 @@ fn test_event_field_order_consistent() {
 /// 3. Notify indexer maintainers
 #[test]
 fn test_deposit_event_structure_unchanged() {
-    // Current structure hash: DepositEvent { schema_version, user, amount, new_balance, timestamp }
-    // Field count: 5
-    // Field types: u32, Address, i128, i128, u64
+    // Current structure: DepositEvent { schema_version, user, amount, new_balance }
+    // Field count: 4 (timestamp removed in soroban-sdk 25 contractevent migration)
+    // Field types: u32, Address, i128, i128
 
     let env = Env::default();
     let user = Address::generate(&env);
@@ -250,18 +253,13 @@ fn test_deposit_event_structure_unchanged() {
         user: user.clone(),
         amount: 100,
         new_balance: 100,
-        timestamp: 123456,
     };
 
-    // Verify all fields are accessible and correct type
+    // Verify all fields are accessible and correct type.
     let _version: u32 = event.schema_version;
     let _user: Address = event.user;
     let _amount: i128 = event.amount;
     let _balance: i128 = event.new_balance;
-    let _time: u64 = event.timestamp;
-
-    // If you added or removed fields, this test should fail compilation
-    // That's intentional - it forces you to update the version
 }
 
 #[test]
@@ -274,15 +272,12 @@ fn test_withdraw_event_structure_unchanged() {
         user: user.clone(),
         amount: 50,
         new_balance: 50,
-        timestamp: 123456,
     };
 
-    // Verify field types
     let _version: u32 = event.schema_version;
     let _user: Address = event.user;
     let _amount: i128 = event.amount;
     let _balance: i128 = event.new_balance;
-    let _time: u64 = event.timestamp;
 }
 
 #[test]
@@ -295,14 +290,12 @@ fn test_borrow_event_structure_unchanged() {
         user: user.clone(),
         amount: 200,
         new_debt: 200,
-        timestamp: 123456,
     };
 
     let _version: u32 = event.schema_version;
     let _user: Address = event.user;
     let _amount: i128 = event.amount;
     let _debt: i128 = event.new_debt;
-    let _time: u64 = event.timestamp;
 }
 
 #[test]
@@ -315,14 +308,12 @@ fn test_repay_event_structure_unchanged() {
         user: user.clone(),
         amount: 100,
         new_debt: 100,
-        timestamp: 123456,
     };
 
     let _version: u32 = event.schema_version;
     let _user: Address = event.user;
     let _amount: i128 = event.amount;
     let _debt: i128 = event.new_debt;
-    let _time: u64 = event.timestamp;
 }
 
 #[test]
@@ -338,7 +329,6 @@ fn test_flash_loan_event_structure_unchanged() {
         asset: asset.clone(),
         amount: 1000,
         fee: 10,
-        timestamp: 123456,
     };
 
     let _version: u32 = event.schema_version;
@@ -347,7 +337,6 @@ fn test_flash_loan_event_structure_unchanged() {
     let _asset: Address = event.asset;
     let _amount: i128 = event.amount;
     let _fee: i128 = event.fee;
-    let _time: u64 = event.timestamp;
 }
 
 // ============================================================================
@@ -368,14 +357,20 @@ fn test_schema_version_event_emitted_on_init() {
     // path, which is where off-chain indexers look for it.
     client.initialize(&admin);
 
-    // Verify event was published
+    // Verify event was published.
     let events = env.events().all();
     let has_schema_event = events.events().iter().any(|event| match &event.body {
-        ContractEventBody::V0(v0) => v0.topics.iter().any(|topic| {
-            soroban_sdk::Symbol::try_from_val(&env, topic)
-                .map(|sym| sym == soroban_sdk::Symbol::new(&env, "SchemaVersionEvent"))
-                .unwrap_or(false)
-        }),
+        ContractEventBody::V0(v0) => {
+            if v0.topics.len() == 0 {
+                return false;
+            }
+            // The topic is a Symbol("SchemaVersionEvent") — compare against
+            // the XDR encoding of that symbol.
+            let expected_sym = soroban_sdk::Symbol::new(&env, "SchemaVersionEvent");
+            let expected_val: soroban_sdk::xdr::ScVal =
+                expected_sym.into_val(&env);
+            v0.topics.iter().any(|topic| topic == &expected_val)
+        }
     });
 
     assert!(
@@ -386,17 +381,21 @@ fn test_schema_version_event_emitted_on_init() {
 
 #[test]
 fn test_event_emission_functions_use_current_version() {
+    use crate::LendingContract;
     let env = Env::default();
+    let id = env.register(LendingContract, ());
     let user = Address::generate(&env);
 
-    // Emit events using the helper functions
-    emit_deposit(&env, &user, 100, 100);
-    emit_withdraw(&env, &user, 50, 50);
-    emit_borrow(&env, &user, 200, 200);
-    emit_repay(&env, &user, 100, 100);
+    // Emit events using the helper functions inside a contract context.
+    env.as_contract(&id, || {
+        emit_deposit(&env, &user, 100, 100);
+        emit_withdraw(&env, &user, 50, 50);
+        emit_borrow(&env, &user, 200, 200);
+        emit_repay(&env, &user, 100, 100);
+    });
 
-    // All events should use EVENT_SCHEMA_VERSION
-    // This is guaranteed by the emit functions, but we verify the pattern exists
+    // All four events should be present.
+    assert_eq!(env.events().all().events().len(), 4);
 }
 
 // ============================================================================
@@ -406,7 +405,8 @@ fn test_event_emission_functions_use_current_version() {
 /// This test serves as living documentation for event schema changes.
 ///
 /// ## Schema Version History:
-/// - v1 (current): Initial event schema with all core events
+/// - v1: Initial event schema with all core events (timestamp fields)
+/// - v2 (current): timestamp removed from #[contractevent] structs (soroban-sdk 25)
 ///
 /// ## Migration Guide for Indexers:
 /// 1. Always read `schema_version` field first
@@ -424,7 +424,7 @@ fn test_event_emission_functions_use_current_version() {
 #[test]
 fn test_schema_version_documentation() {
     assert_eq!(
-        EVENT_SCHEMA_VERSION, 1,
+        EVENT_SCHEMA_VERSION, 2,
         "If incrementing version, update migration documentation above"
     );
 }
@@ -435,8 +435,8 @@ fn test_schema_version_documentation() {
 
 #[test]
 fn test_schema_version_field_is_u32() {
-    // Indexers expect schema_version to be u32
-    // Changing this type is a breaking change
+    // Indexers expect schema_version to be u32.
+    // Changing this type is a breaking change.
     let env = Env::default();
     let user = Address::generate(&env);
 
@@ -445,36 +445,15 @@ fn test_schema_version_field_is_u32() {
         user,
         amount: 100,
         new_balance: 100,
-        timestamp: 123456,
     };
 
-    // Compile-time check that schema_version is u32
     let version: u32 = event.schema_version;
     assert!(version > 0, "Schema version must be positive");
 }
 
 #[test]
-fn test_timestamp_field_is_u64() {
-    // Indexers expect timestamp to be u64 (seconds since epoch)
-    let env = Env::default();
-    let user = Address::generate(&env);
-
-    let event = DepositEvent {
-        schema_version: EVENT_SCHEMA_VERSION,
-        user,
-        amount: 100,
-        new_balance: 100,
-        timestamp: 123456,
-    };
-
-    // Compile-time check that timestamp is u64
-    let ts: u64 = event.timestamp;
-    assert!(ts > 0, "Timestamp must be positive");
-}
-
-#[test]
 fn test_amount_fields_are_i128() {
-    // Indexers expect amount fields to be i128 for Stellar compatibility
+    // Indexers expect amount fields to be i128 for Stellar compatibility.
     let env = Env::default();
     let user = Address::generate(&env);
 
@@ -483,10 +462,8 @@ fn test_amount_fields_are_i128() {
         user,
         amount: 100,
         new_balance: 100,
-        timestamp: 123456,
     };
 
-    // Compile-time check that amounts are i128
     let amt: i128 = event.amount;
     let bal: i128 = event.new_balance;
     assert!(
@@ -503,11 +480,10 @@ fn test_amount_fields_are_i128() {
 ///
 /// ## Rules for Adding New Events:
 /// 1. Always include `schema_version: u32` as the first field
-/// 2. Always include `timestamp: u64` as the last field
-/// 3. Use `#[contracttype]` and `#[derive(Clone, Debug, PartialEq, Eq)]`
-/// 4. Document the purpose and fields in the struct comment
-/// 5. Add a corresponding `emit_*` helper function
-/// 6. Add structure tests in this file
+/// 2. Use `#[contractevent]` and `#[derive(Clone, Debug, PartialEq, Eq)]`
+/// 3. Document the purpose and fields in the struct comment
+/// 4. Add a corresponding `emit_*` helper function
+/// 5. Add structure tests in this file
 ///
 /// ## Rules for Modifying Existing Events:
 /// 1. DON'T modify existing events - create a new version instead
@@ -517,6 +493,5 @@ fn test_amount_fields_are_i128() {
 /// 5. Support both versions during migration window
 #[test]
 fn test_forward_compatibility_guidelines() {
-    // This test passes to confirm you've read the guidelines above
-    // When adding/modifying events, update this test with new rules
+    // This test passes to confirm you've read the guidelines above.
 }

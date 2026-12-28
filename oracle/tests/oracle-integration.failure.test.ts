@@ -250,7 +250,7 @@ describe('OracleService failure paths and boundaries', () => {
         it('handles an empty asset list without submitting', async () => {
             service = new OracleService(baseConfig());
 
-            await expect(service.updatePrices([])).resolves.toBeUndefined();
+            await expect(service.updatePrices([])).resolves.toEqual([]);
             expect(h.updaterCalls).toBe(0);
         });
     });
@@ -491,7 +491,7 @@ describe('OracleService failure paths and boundaries', () => {
             h.updaterShouldThrow = true;
             service = new OracleService(baseConfig());
 
-            await expect(service.updatePrices(['XLM'])).resolves.toBeUndefined();
+            await expect(service.updatePrices(['XLM'])).resolves.toEqual([]);
             expect(service.getStatus().isRunning).toBe(false);
         });
 

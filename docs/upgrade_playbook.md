@@ -2,7 +2,7 @@
 
 ## Implementation status
 
-The canonical lending contract (`stellar-lend/contracts/lending/src/upgrade.rs`) implements `upgrade_init`, `upgrade_propose`, `upgrade_approve`, and `upgrade_execute` with the same timelock / multisig approval model described below. Governance tests live in `src/upgrade_governance_test.rs`.
+The canonical lending contract (`stellar-lend/contracts/lending/src/upgrade.rs`) implements `upgrade_init`, `upgrade_propose`, `upgrade_approve`, and `upgrade_execute` with the same timelock / multisig approval model described below. Governance tests live in `src/upgrade_governance_test.rs`, and the end-to-end multisig-governed upgrade integration test lives in `stellar-lend/contracts/multisig/tests/lending_upgrade_e2e.rs`.
 
 ## Overview
 

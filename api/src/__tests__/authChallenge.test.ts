@@ -13,6 +13,8 @@ jest.mock('../controllers/lending.controller', () => ({
   healthCheck: jest.fn(),
   deepHealthCheck: jest.fn(),
   getActivity: jest.fn(),
+  getPosition: jest.fn(),
+  submit: jest.fn(),
 }));
 
 process.env.SOROBAN_RPC_URL = 'https://soroban-testnet.stellar.org';

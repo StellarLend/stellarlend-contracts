@@ -18,7 +18,15 @@ import { Server as SorobanServer, Api } from '@stellar/stellar-sdk/rpc';
 import axios from 'axios';
 import { config } from '../config';
 import logger from '../utils/logger';
-import { ApiError, ForbiddenError, InternalServerError, ValidationError } from '../utils/errors';
+import {
+  ApiError,
+  ContractError,
+  ForbiddenError,
+  InternalServerError,
+  ServiceUnavailableError,
+  ValidationError,
+} from '../utils/errors';
+import { parseContractError } from '../utils/contractErrors';
 import {
   PreparedTransactionResponse,
   PositionResponse,
@@ -142,7 +150,7 @@ export class StellarService {
    * The lending `/submit` endpoint no longer uses this path; Soroban contract
    * invocations go through `sendSorobanTransaction` / `waitForTransaction`.
    */
-  async simulateView(method: string, params: Array<bigint | boolean> = []): Promise<unknown> {
+  async simulateAmmView(method: string, params: Array<bigint | boolean> = []): Promise<unknown> {
     const contractId = config.stellar.ammContractId;
     if (!contractId) throw new Error('AMM_CONTRACT_ID is not configured');
 
@@ -169,9 +177,9 @@ export class StellarService {
   }
 
   async getAmmQuote(amountIn: string, direction: 'a_for_b' | 'b_for_a') {
-    const fee = await this.simulateView('get_fee_bps');
+    const fee = await this.simulateAmmView('get_fee_bps');
     const feeBps = typeof fee === 'bigint' ? fee : BigInt(String(fee));
-    let quote: any = await this.simulateView(
+    let quote: any = await this.simulateAmmView(
       'get_swap_quote',
       [BigInt(amountIn), feeBps, direction === 'a_for_b']
     );
@@ -191,8 +199,8 @@ export class StellarService {
     const contractId = config.stellar.ammContractId;
     if (!contractId) throw new Error('AMM_CONTRACT_ID is not configured');
     const [reserves, fee] = await Promise.all([
-      this.simulateView('get_reserves'),
-      this.simulateView('get_fee_bps'),
+      this.simulateAmmView('get_reserves'),
+      this.simulateAmmView('get_fee_bps'),
     ]);
     const reserveValues = reserves as unknown[];
     const tokenKey = (name: 'token_a' | 'token_b') =>
@@ -465,9 +473,30 @@ export class StellarService {
       .setTimeout(30)
       .build();
 
-    const preparedTx = await this.sorobanBreaker.exec(() =>
-      this.sorobanServer.prepareTransaction(transaction)
-    );
+    let preparedTx: Transaction | FeeBumpTransaction;
+    try {
+      preparedTx = await this.sorobanBreaker.exec(
+        () => this.sorobanServer.prepareTransaction(transaction),
+        { isFailure: (err) => parseContractError(err) === null }
+      );
+    } catch (error) {
+      const parsed = parseContractError(error);
+      if (parsed) {
+        throw new ContractError(
+          parsed.contractError,
+          parsed.contractCode,
+          parsed.statusCode,
+          parsed.message
+        );
+      }
+      if (error instanceof ApiError) {
+        throw error;
+      }
+      if ((error as Error)?.message === 'Circuit is open') {
+        throw new ServiceUnavailableError('Soroban RPC circuit breaker is open');
+      }
+      throw new ServiceUnavailableError('Soroban RPC request failed');
+    }
 
     return {
       xdr: preparedTx.toXDR(),
@@ -510,6 +539,9 @@ export class StellarService {
         amount
       );
     } catch (error) {
+      if (error instanceof ContractError || error instanceof ServiceUnavailableError) {
+        throw error;
+      }
       logger.error('Failed to build deposit transaction:', error);
       throw new InternalServerError('Failed to build deposit transaction');
     }
@@ -528,6 +560,9 @@ export class StellarService {
         amount
       );
     } catch (error) {
+      if (error instanceof ContractError || error instanceof ServiceUnavailableError) {
+        throw error;
+      }
       logger.error('Failed to build borrow transaction:', error);
       throw new InternalServerError('Failed to build borrow transaction');
     }
@@ -546,6 +581,9 @@ export class StellarService {
         amount
       );
     } catch (error) {
+      if (error instanceof ContractError || error instanceof ServiceUnavailableError) {
+        throw error;
+      }
       logger.error('Failed to build repay transaction:', error);
       throw new InternalServerError('Failed to build repay transaction');
     }
@@ -564,6 +602,9 @@ export class StellarService {
         amount
       );
     } catch (error) {
+      if (error instanceof ContractError || error instanceof ServiceUnavailableError) {
+        throw error;
+      }
       logger.error('Failed to build withdraw transaction:', error);
       throw new InternalServerError('Failed to build withdraw transaction');
     }
@@ -1222,4 +1263,3 @@ export class StellarService {
     return status;
   }
 }
-

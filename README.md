@@ -446,3 +446,10 @@ For questions, issues, or contributions:
 - Open an issue on GitHub for bug reports or feature requests
 - Check the [documentation](docs/README.md) for detailed protocol information
 - Review [CI documentation](docs/CI_OVERVIEW.md) for build and test issues
+
+### Bridge admin handover
+
+The bridge supports authenticated two-step admin rotation with a seven-day
+acceptance deadline, cancellation, and typed audit events. See the
+[bridge handover guide](stellar-lend/contracts/bridge/README.md#two-step-bridge-admin-rotation)
+and [roles table](stellar-lend/contracts/bridge/SECURITY_NOTES.md#roles-and-authorization).

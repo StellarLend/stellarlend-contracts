@@ -207,3 +207,14 @@ the same invariants programmatically.
   `upgrade_migration_safety_test.rs` as a release-blocker.
 - New storage namespaces must not collide with legacy namespaces by symbol or
   by enum discriminant. Add a regression test alongside any new storage key.
+
+## Bridge admin handover storage
+
+`BridgeDataKey::PendingAdmin` is a new persistent key containing
+`(pending_address: Address, expires_at: u64)` for the two-step admin handover.
+`propose_admin` writes it using the shared common-crate `ttl::set_persistent`
+policy (30-day ledger TTL, capped at the network maximum), replacing prior
+proposals. Acceptance/cancellation remove it. The existing `Admin` key is
+updated through `save_admin` only on successful acceptance. No existing keys or
+error numbers are changed; absent pending state requires no migration.
+The seven-day timestamp deadline is checked separately from storage TTL.

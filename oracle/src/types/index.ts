@@ -165,6 +165,8 @@ export interface OracleServiceConfig {
     adminApiPort?: number;
     adminHost?: string;
     adminHmacSecret?: string;
+    /** Serve `GET /metrics` on the admin server (default: true). */
+    metricsEnabled?: boolean;
     updateIntervalMs: number;
     maxPriceDeviationPercent: number;
     madZScoreThreshold: number;

@@ -18,6 +18,7 @@ import { Keypair } from '@stellar/stellar-sdk';
 
 import { scalePrice } from '../config.js';
 import { logger } from '../utils/logger.js';
+import { NOOP_METRICS, OTHER_LABEL, type MetricsRecorder } from '../utils/metrics.js';
 
 export interface ValidatorConfig {
     maxDeviationPercent: number;
@@ -81,6 +82,7 @@ export class PriceValidator {
         assetBounds: Record<string, AssetPriceBounds> = {},
         trustedSigners: Record<string, string[]> = {},
         signatureDomain: string = 'StellarLendOracle',
+        private readonly metrics: MetricsRecorder = NOOP_METRICS,
     ) {
         const mergedConfig = { ...DEFAULT_CONFIG, ...config };
         const maxStalenessSeconds = mergedConfig.maxStalenessSeconds;
@@ -107,6 +109,20 @@ export class PriceValidator {
      */
     validate(raw: RawPriceData): ValidationResult {
         const errors: ValidationError[] = [];
+
+        if (typeof raw.asset !== 'string' || raw.asset.trim().length === 0) {
+            errors.push({
+                code: 'INVALID_ASSET' as ValidationErrorCode,
+                message: 'Asset identifier must be a non-empty string',
+            });
+        }
+
+        if (typeof raw.source !== 'string' || raw.source.trim().length === 0) {
+            errors.push({
+                code: 'SOURCE_UNAVAILABLE' as ValidationErrorCode,
+                message: 'Source identifier must be a non-empty string',
+            });
+        }
 
         if (!Number.isFinite(raw.price) || raw.price <= 0) {
             errors.push({
@@ -227,7 +243,17 @@ export class PriceValidator {
             }
         }
 
-        const scaledPrice = scalePrice(raw.price);
+        let scaledPrice: bigint;
+        try {
+            scaledPrice = scalePrice(raw.price);
+        } catch (error) {
+            // Unscalable prices (non-finite or too large) are rejected by throwing.
+            this.metrics.recordPriceRejected(
+                asset,
+                errors.length > 0 ? errors.map((e) => e.code) : [OTHER_LABEL],
+            );
+            throw error;
+        }
         if (Number.isFinite(raw.price) && !isRepresentableScaledPrice(scaledPrice)) {
             errors.push({
                 code: 'PRICE_DEVIATION_TOO_HIGH' as ValidationErrorCode,
@@ -253,6 +279,7 @@ export class PriceValidator {
             if (trusted && trusted.length > 0) {
                 const sigErr = this.verifySignatureIfPresent(raw, trusted);
                 if (sigErr) {
+                    this.metrics.recordPriceRejected(asset, [sigErr.code]);
                     return {
                         isValid: false,
                         errors: [sigErr],
@@ -274,6 +301,7 @@ export class PriceValidator {
         }
 
         logger.warn(`Price validation failed for ${raw.asset}`, { errors });
+        this.metrics.recordPriceRejected(asset, errors.map((e) => e.code));
 
         return {
             isValid: false,
@@ -715,6 +743,7 @@ export function createValidator(
     assetBounds: Record<string, AssetPriceBounds> = {},
     trustedSigners: Record<string, string[]> = {},
     signatureDomain?: string,
+    metrics?: MetricsRecorder,
 ): PriceValidator {
-    return new PriceValidator(config, assetBounds, trustedSigners, signatureDomain);
+    return new PriceValidator(config, assetBounds, trustedSigners, signatureDomain, metrics);
 }

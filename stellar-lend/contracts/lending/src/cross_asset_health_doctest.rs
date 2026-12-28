@@ -270,7 +270,6 @@ mod cross_asset_health_doctest {
     /// division would produce (36_626), demonstrating that the protocol always
     /// rounds in its own favour (lower HF → more conservative).
     #[test]
-    #[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
     fn test_floor_rounding_direction() {
         let (_env, client, _id, _admin, user, asset_a, asset_b) = setup_two_asset();
 

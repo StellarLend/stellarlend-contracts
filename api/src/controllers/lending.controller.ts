@@ -8,6 +8,8 @@ import {
   WithdrawRequest,
   SubmitTransactionRequest,
 } from '../types';
+import { AuthRequest } from '../middleware/authorization';
+import { UnauthorizedError } from '../utils/errors';
 import logger from '../utils/logger';
 import {
   decodeCursor,
@@ -24,8 +26,6 @@ import {
   StoredActivityEvent,
   HOOK_MAX_BODY_BYTES,
 } from '../services/activityStore';
-import { AuthRequest } from '../middleware/authorization';
-import { UnauthorizedError } from '../utils/errors';
 
 // Module-level singleton used by the standalone route handlers
 const stellarService = new StellarService(

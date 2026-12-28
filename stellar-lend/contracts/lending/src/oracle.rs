@@ -1,7 +1,7 @@
 //! Oracle entrypoint logic extracted from `lib.rs`.
 //!
 //! This module holds the full implementation bodies for all oracle-related
-//! contract entrypoints (`set_oracle_pubkey`, `set_price`, `get_price_record`,
+//! contract entrypoints (`set_oracle_pubkey`, `set_price`, `set_prices`, `get_price_record`,
 //! `oracle_payload`, `set_max_move_bps`, `set_oracle_max_age`,
 //! `set_move_window_secs`, `set_price_relayer`, `set_price_bounds`) and their
 //! private helpers (`require_price_relayer_or_admin`, `bps_move`,
@@ -11,12 +11,18 @@
 //! delegations into these `pub(crate)` functions.  No contract interface,
 //! behaviour, or error code is changed.
 
-use soroban_sdk::{Address, Bytes, BytesN, Env, String};
+use soroban_sdk::{Address, Bytes, BytesN, Env, Vec};
+#[cfg(any(test, feature = "testutils"))]
+use soroban_sdk::String;
 use soroban_sdk::xdr::ToXdr;
 
+#[cfg(any(test, feature = "testutils"))]
+use crate::audit_log;
+use crate::events::emit_price_updated;
 use crate::{
-    audit_log, assert_admin, require_initialized,
-    DataKey, LendingError, OracleAnchor, OraclePubKeySetEvent, PriceRecord,
+    assert_admin, require_initialized, require_stored_admin,
+    DataKey, LendingError, OracleAnchor, OraclePubKeySetEvent, PriceRecord, PriceUpdate,
+    MAX_PRICE_BATCH,
     MaxMoveBpsSetEvent, MoveWindowSetEvent, OracleMaxAgeSetEvent, PriceBoundsSetEvent,
     PriceRelayerSetEvent,
     DEFAULT_ORACLE_MAX_AGE_SECS, MIN_ORACLE_MAX_AGE_SECS, MAX_ORACLE_MAX_AGE_SECS,
@@ -138,6 +144,66 @@ pub(crate) fn set_price(
 ) -> Result<(), LendingError> {
     require_initialized(env)?;
     require_price_relayer_or_admin(env, &caller)?;
+    apply_price_update(env, asset, price, timestamp, signature)
+}
+
+/// Store a batch of signed oracle price updates atomically.
+///
+/// Every element goes through [`apply_price_update`], the same checks as
+/// [`set_price`]. The batch is all-or-nothing: the first failing element
+/// returns its error and the host rolls back every write of the call.
+///
+/// The batch must hold between 1 and [`MAX_PRICE_BATCH`] updates, each for a
+/// distinct asset.
+pub(crate) fn set_prices(
+    env: &Env,
+    caller: Address,
+    updates: Vec<PriceUpdate>,
+) -> Result<(), LendingError> {
+    require_initialized(env)?;
+    require_price_relayer_or_admin(env, &caller)?;
+
+    let len = updates.len();
+    if len == 0 {
+        return Err(LendingError::BatchEmpty);
+    }
+    if len > MAX_PRICE_BATCH {
+        return Err(LendingError::BatchTooLarge);
+    }
+
+    // Reject repeated assets. The O(n^2) scan is fine for n <= MAX_PRICE_BATCH.
+    for i in 1..len {
+        let asset = updates.get_unchecked(i).asset;
+        for j in 0..i {
+            if updates.get_unchecked(j).asset == asset {
+                return Err(LendingError::DuplicateAssetInBatch);
+            }
+        }
+    }
+
+    for update in updates.iter() {
+        apply_price_update(
+            env,
+            update.asset,
+            update.price,
+            update.timestamp,
+            update.signature,
+        )?;
+    }
+    Ok(())
+}
+
+/// Validate and store one signed price update, then emit `PriceUpdated`.
+///
+/// Shared by [`set_price`] and [`set_prices`] so their checks cannot diverge.
+/// Callers must check initialization and authorize the relayer first.
+fn apply_price_update(
+    env: &Env,
+    asset: Address,
+    price: i128,
+    timestamp: u64,
+    signature: BytesN<64>,
+) -> Result<(), LendingError> {
     if price <= 0 {
         return Err(LendingError::InvalidAmount);
     }
@@ -260,6 +326,7 @@ pub(crate) fn set_price(
         &PriceRecord { price, timestamp },
     );
     crate::ttl::bump_global(env, &DataKey::OraclePrice(asset.clone()));
+    emit_price_updated(env, &asset, price, timestamp);
     Ok(())
 }
 
@@ -269,6 +336,7 @@ pub(crate) fn get_price_record(env: &Env, asset: Address) -> Option<PriceRecord>
 }
 
 /// Return the ed25519 signing payload for a price update.
+#[cfg(any(test, feature = "testutils"))]
 pub(crate) fn oracle_payload(env: &Env, asset: Address, price: i128, timestamp: u64) -> Bytes {
     oracle_price_signature_payload(env, &asset, price, timestamp)
 }
@@ -317,13 +385,7 @@ pub(crate) fn oracle_price_signature_payload(
 
 /// Set the global maximum per-update price move in basis points (admin-only).
 pub(crate) fn set_max_move_bps(env: &Env, max_move_bps: i128) -> Result<(), LendingError> {
-    require_initialized(env)?;
-    let admin: Address = env
-        .storage()
-        .instance()
-        .get(&DataKey::Admin)
-        .ok_or(LendingError::NotInitialized)?;
-    admin.require_auth();
+    let admin = require_stored_admin(env)?;
 
     if !(0..=BPS_DENOM).contains(&max_move_bps) {
         return Err(LendingError::InvalidAmount);
@@ -334,6 +396,7 @@ pub(crate) fn set_max_move_bps(env: &Env, max_move_bps: i128) -> Result<(), Lend
     MaxMoveBpsSetEvent { max_move_bps }.publish(env);
 
     // Record audit entry
+    #[cfg(any(test, feature = "testutils"))]
     audit_log::record_audit_entry(
         env,
         String::from_str(env, "set_max_move_bps"),
@@ -358,13 +421,7 @@ pub(crate) fn set_oracle_max_age(
     asset: Address,
     secs: u64,
 ) -> Result<(), LendingError> {
-    require_initialized(env)?;
-    let admin: Address = env
-        .storage()
-        .instance()
-        .get(&DataKey::Admin)
-        .ok_or(LendingError::NotInitialized)?;
-    admin.require_auth();
+    let admin = require_stored_admin(env)?;
 
     if !(MIN_ORACLE_MAX_AGE_SECS..=MAX_ORACLE_MAX_AGE_SECS).contains(&secs) {
         return Err(LendingError::InvalidAmount);
@@ -378,6 +435,7 @@ pub(crate) fn set_oracle_max_age(
     }
     .publish(env);
 
+    #[cfg(any(test, feature = "testutils"))]
     audit_log::record_audit_entry(
         env,
         String::from_str(env, "set_oracle_max_age"),
@@ -394,13 +452,7 @@ pub(crate) fn set_oracle_max_age(
 /// within this window; the anchor resets once the window elapses. Bounds are
 /// `[MIN_MOVE_WINDOW_SECS, MAX_MOVE_WINDOW_SECS]` (1 s to 24 h).
 pub(crate) fn set_move_window_secs(env: &Env, secs: u64) -> Result<(), LendingError> {
-    require_initialized(env)?;
-    let admin: Address = env
-        .storage()
-        .instance()
-        .get(&DataKey::Admin)
-        .ok_or(LendingError::NotInitialized)?;
-    admin.require_auth();
+    let admin = require_stored_admin(env)?;
 
     if !(MIN_MOVE_WINDOW_SECS..=MAX_MOVE_WINDOW_SECS).contains(&secs) {
         return Err(LendingError::InvalidAmount);
@@ -413,6 +465,7 @@ pub(crate) fn set_move_window_secs(env: &Env, secs: u64) -> Result<(), LendingEr
     }
     .publish(env);
 
+    #[cfg(any(test, feature = "testutils"))]
     audit_log::record_audit_entry(
         env,
         String::from_str(env, "set_move_window_secs"),
@@ -429,13 +482,7 @@ pub(crate) fn set_move_window_secs(env: &Env, secs: u64) -> Result<(), LendingEr
 /// relayer still must supply a valid ed25519 signature over the price
 /// payload; the role only gates who may submit an otherwise-valid update.
 pub(crate) fn set_price_relayer(env: &Env, relayer: Address) -> Result<(), LendingError> {
-    require_initialized(env)?;
-    let admin: Address = env
-        .storage()
-        .instance()
-        .get(&DataKey::Admin)
-        .ok_or(LendingError::NotInitialized)?;
-    admin.require_auth();
+    let admin = require_stored_admin(env)?;
 
     env.storage()
         .instance()
@@ -445,6 +492,7 @@ pub(crate) fn set_price_relayer(env: &Env, relayer: Address) -> Result<(), Lendi
     }
     .publish(env);
 
+    #[cfg(any(test, feature = "testutils"))]
     audit_log::record_audit_entry(
         env,
         String::from_str(env, "set_price_relayer"),
@@ -472,13 +520,7 @@ pub(crate) fn set_price_bounds(
     max_price: i128,
     force: bool,
 ) -> Result<(), LendingError> {
-    require_initialized(env)?;
-    let admin: Address = env
-        .storage()
-        .instance()
-        .get(&DataKey::Admin)
-        .ok_or(LendingError::NotInitialized)?;
-    admin.require_auth();
+    let admin = require_stored_admin(env)?;
 
     if min_price <= 0 || max_price <= 0 || min_price >= max_price {
         return Err(LendingError::InvalidAmount);
@@ -512,6 +554,7 @@ pub(crate) fn set_price_bounds(
     .publish(env);
 
     // Record audit entry
+    #[cfg(any(test, feature = "testutils"))]
     audit_log::record_audit_entry(
         env,
         String::from_str(env, "set_price_bounds"),

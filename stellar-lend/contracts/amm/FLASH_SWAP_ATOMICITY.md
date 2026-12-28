@@ -1,6 +1,117 @@
 # Flash-Swap Atomicity
 
 > **Scope** `stellar-lend/contracts/amm` — the `flash_swap_a_for_b` /
+> `flash_swap_b_for_a` / `repay_flash_swap` trio and the `FlashActive`
+> reentrancy guard.
+
+---
+
+## Rationale
+
+A flash swap lets a caller receive one asset from the pool *before* paying
+the other back, as long as the constant-product invariant `k = reserve_a × reserve_b`
+is non-decreasing by the end of the same transaction.
+
+The atomicity guarantee is: **either the borrower repays enough to keep k
+non-decreasing, or every storage change — including the optimistic debit —
+is reverted as if the swap never happened.**
+
+---
+
+## Supported Directions
+
+| Direction | Borrowed | Repaid | Key debited | Key credited |
+|---|---|---|---|---|
+| A→B (`flash_swap_a_for_b`) | asset B | asset A | `KEY_RES_B` | `KEY_RES_A` |
+| B→A (`flash_swap_b_for_a`) | asset A | asset B | `KEY_RES_A` | `KEY_RES_B` |
+
+Both directions share the same reentrancy guard (`KEY_FLASH_ACTIVE`), caller
+binding (`KEY_FLASH_INITIATOR`), k-snapshot (`KEY_K_BEFORE`), and TWAP
+protection (`KEY_FLASH_PRE_RESERVES`). `KEY_FLASH_DIR` records the direction
+(`true` = A→B, `false` = B→A) so `repay_flash_swap` credits the correct
+reserve.
+
+---
+
+## How it works
+
+```text
+Multi-operation transaction
+───────────────────────────────────────────────────────────────
+Op 1  AMM.flash_swap_a_for_b(amount_out)   OR
+      AMM.flash_swap_b_for_a(amount_out)
+        • Checks FlashActive == false (reentrancy guard)
+        • Sets FlashActive = true, records direction in KEY_FLASH_DIR
+        • Snapshots k_before = reserve_a × reserve_b
+        • Debits the outgoing reserve by amount_out
+        • Returns amount_out to caller
+
+Op 2  <arbitrary caller logic — use the received asset>
+
+Op 3  AMM.repay_flash_swap(amount_in)
+        • Checks FlashActive == true
+        • Reads KEY_FLASH_DIR to determine which reserve to credit
+        • Credits the incoming reserve by amount_in
+        • Verifies: new_ra × new_rb ≥ k_before
+          → if this fails: returns Err(AmmPoolError::InvariantViolation)
+            AND Soroban rolls back the whole top-level invocation (Ops 1-3)
+        • Clears FlashActive, KEY_FLASH_INITIATOR, KEY_FLASH_DIR
+
+───────────────────────────────────────────────────────────────
+```
+
+---
+
+## Minimum repayment formulas
+
+**A→B** (borrowed `amount_out` of asset B):
+
+```text
+amount_in_min_a = ⌈ ra × amount_out / (rb − amount_out) ⌉
+```
+
+**B→A** (borrowed `amount_out` of asset A):
+
+```text
+amount_in_min_b = ⌈ rb × amount_out / (ra − amount_out) ⌉
+```
+
+Both are computed by `inverse_swap_in` with the reserve arguments in the
+appropriate order. The verify-k check is fee-independent in both directions.
+
+---
+
+## Reentrancy guard
+
+`FlashActive` gates every state-mutating entry point while a flash swap is
+in flight, regardless of direction:
+
+| Attempted call while `FlashActive == true` | Result |
+|--------------------------------------------|--------|
+| `flash_swap_a_for_b` (any direction) | `ReentrantFlashSwap` |
+| `flash_swap_b_for_a` (any direction) | `ReentrantFlashSwap` |
+| `add_liquidity` | `ReentrantFlashSwap` |
+| `remove_liquidity` | `ReentrantFlashSwap` |
+| `swap_a_for_b` / `swap_b_for_a` | `ReentrantFlashSwap` |
+| `repay_flash_swap` | allowed (clears flag) |
+| `get_reserves` / `is_flash_active` | always allowed (reads) |
+
+---
+
+## Test coverage (`flash_swap_atomicity_test.rs`, `flash_swap_reverse_test.rs`)
+
+| Test | Scenario |
+|---|---|
+| `test_correct_repay_clears_flag_and_k_ok` | A→B correct repay → k ≥ k_before, flag cleared |
+| `test_under_repay_reverts_k_violation` | A→B under-repay → `Err`, reserves rolled back |
+| `flash_b_for_a_happy_path` | B→A correct repay → k ≥ k_before, flag cleared |
+| `flash_b_for_a_underpay_reverts` | B→A under-repay → `Err`, reserves rolled back |
+| `nested_flash_any_direction_rejected` | A→B then B→A nested → `ReentrantFlashSwap` |
+| `nested_flash_b_then_a_rejected` | B→A then A→B nested → `ReentrantFlashSwap` |
+| `proptest_flash_both_directions_preserve_k` | Proptest: k ≥ k_before for both directions |
+
+
+> **Scope** `stellar-lend/contracts/amm` — the `flash_swap_a_for_b` /
 > `repay_flash_swap` pair and the `FlashActive` reentrancy guard.
 
 ---

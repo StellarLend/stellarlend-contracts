@@ -20,6 +20,11 @@ import {
   type SorobanAdapterConfig,
   type SorobanRpcServerLike,
 } from './soroban-adapter.js';
+import {
+  NOOP_METRICS,
+  type MetricsRecorder,
+  type SubmissionOutcome,
+} from '../utils/metrics.js';
 
 export {
   DEFAULT_TX_POLL_TIMEOUT_MS,
@@ -82,6 +87,7 @@ export interface ContractUpdaterConfig extends ContractUpdaterOptions {
   pollIntervalMs?: number;
   assetAddresses?: Record<string, string>;
   server?: SorobanRpcServerLike;
+  metrics?: MetricsRecorder;
 }
 
 export function calculateJitterDelay(
@@ -106,6 +112,14 @@ function isRetryable(error: unknown): boolean {
     typeof code !== 'string' ||
     !NON_RETRYABLE_CODES.includes(code as (typeof NON_RETRYABLE_CODES)[number])
   );
+}
+
+function failureOutcome(error: unknown, expiresAt: number): SubmissionOutcome {
+  if (!isRetryable(error)) return 'rejected';
+  const code = (error as { code?: unknown } | null | undefined)?.code;
+  return code === 'TX_POLL_TIMEOUT' || Date.now() >= expiresAt
+    ? 'timeout'
+    : 'failed';
 }
 
 export function idFor(request: UpdateRequest): string {
@@ -187,8 +201,13 @@ export class ContractUpdater {
   readonly maxRetries: number;
   readonly retryDelayMs: number;
   readonly retryCapMs: number;
+  private readonly metrics: MetricsRecorder;
 
-  constructor(adapter?: ContractUpdaterAdapter, options: RetryOptions = {}) {
+  constructor(
+    adapter?: ContractUpdaterAdapter,
+    options: RetryOptions & { metrics?: MetricsRecorder } = {},
+  ) {
+    this.metrics = options.metrics ?? NOOP_METRICS;
     const retry = resolveRetryOptions(options);
     this.maxRetries = retry.maxRetries;
     this.retryDelayMs = retry.retryDelayMs;
@@ -254,14 +273,20 @@ export class ContractUpdater {
   }
 
   async submitPriceUpdate(input: UpdateRequest): Promise<UpdateSubmission> {
-    validateInput(input);
-    const request = normalizeRequest(input);
-    const now = Date.now();
-    if (request.observedAt > now + FUTURE_SKEW_MS) {
-      throw new Error('PRICE_STALE: observedAt is in the future (stale)');
-    }
-    if (request.observedAt < now - STALE_MS) {
-      throw new Error('PRICE_STALE: observedAt is too old (stale)');
+    let request: NormalizedRequest;
+    try {
+      validateInput(input);
+      request = normalizeRequest(input);
+      const now = Date.now();
+      if (request.observedAt > now + FUTURE_SKEW_MS) {
+        throw new Error('PRICE_STALE: observedAt is in the future (stale)');
+      }
+      if (request.observedAt < now - STALE_MS) {
+        throw new Error('PRICE_STALE: observedAt is too old (stale)');
+      }
+    } catch (error) {
+      this.metrics.recordSubmission(input?.asset, 'rejected');
+      throw error;
     }
     return this.enqueue(request.asset, () => this.process(request));
   }
@@ -291,6 +316,7 @@ export class ContractUpdater {
         existing.status as (typeof TERMINAL_STATUSES)[number],
       )
     ) {
+      this.metrics.recordSubmission(request.asset, 'unchanged');
       return existing;
     }
 
@@ -300,6 +326,7 @@ export class ContractUpdater {
       last.status === 'CONFIRMED' &&
       last.price === request.price
     ) {
+      this.metrics.recordSubmission(request.asset, 'unchanged');
       return last;
     }
 
@@ -318,6 +345,7 @@ export class ContractUpdater {
     try {
       await this.execute(submission);
       this.latest.set(request.asset, submission);
+      this.metrics.recordSubmission(request.asset, 'confirmed');
       return submission;
     } catch (error) {
       const current = this.latest.get(request.asset);
@@ -364,6 +392,10 @@ export class ContractUpdater {
           Date.now() >= submission.expiresAt
         ) {
           submission.status = retry ? 'FAILED' : 'REJECTED';
+          this.metrics.recordSubmission(
+            submission.asset,
+            failureOutcome(error, submission.expiresAt),
+          );
           throw new Error(submission.error);
         }
         await sleep(
@@ -377,6 +409,10 @@ export class ContractUpdater {
     }
 
     submission.status = 'FAILED';
+    this.metrics.recordSubmission(
+      submission.asset,
+      Date.now() >= submission.expiresAt ? 'timeout' : 'failed',
+    );
     throw new Error(submission.error ?? 'timeout');
   }
 }
@@ -392,5 +428,8 @@ export function createContractUpdater(
   }
   const retryOptions = resolveRetryOptions(optionsOrAdapter as RetryOptions);
   const adapter = new SorobanAdapter(optionsOrAdapter as SorobanAdapterConfig);
-  return new ContractUpdater(adapter, retryOptions);
+  return new ContractUpdater(adapter, {
+    ...retryOptions,
+    metrics: (optionsOrAdapter as ContractUpdaterConfig).metrics,
+  });
 }

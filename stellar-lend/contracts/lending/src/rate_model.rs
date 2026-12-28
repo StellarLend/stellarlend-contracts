@@ -9,73 +9,73 @@ pub const MAX_RATE_CEILING_BPS: i128 = 100_000;
 /// Maximum value for each rate-curve slope coefficient.
 pub const MAX_RATE_SLOPE_BPS: i128 = 100_000;
 
-/// Configuration parameters for the two-slope kink interest-rate model with
-/// an optional emergency surcharge band at high utilization.
-///
-/// See [`RATE_MODEL.md`](./RATE_MODEL.md) for the base piecewise formula and
-/// [`RATE_SURCHARGE.md`](./RATE_SURCHARGE.md) for the surcharge band behaviour,
-/// rationale, and a worked example.
-///
-/// All fields are expressed in basis points (bps), where `100 bps = 1%` and
-/// `10,000 bps = 100%`.
+// Configuration parameters for the two-slope kink interest-rate model with
+// an optional emergency surcharge band at high utilization.
+//
+// See [`RATE_MODEL.md`](./RATE_MODEL.md) for the base piecewise formula and
+// [`RATE_SURCHARGE.md`](./RATE_SURCHARGE.md) for the surcharge band behaviour,
+// rationale, and a worked example.
+//
+// All fields are expressed in basis points (bps), where `100 bps = 1%` and
+// `10,000 bps = 100%`.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RateParams {
-    /// Base rate (bps) applied at zero utilization. Always added to the computed rate
-    /// before applying floor/ceiling clamping.
+    // Base rate (bps) applied at zero utilization. Always added to the computed rate
+    // before applying floor/ceiling clamping.
     pub base_rate_bps: i128,
 
-    /// Utilization threshold (bps) where the slope changes. Below this point, the
-    /// multiplier is [`multiplier_bps`](Self::multiplier_bps); above, it is
-    /// [`jump_multiplier_bps`](Self::jump_multiplier_bps).
+    // Utilization threshold (bps) where the slope changes. Below this point, the
+    // multiplier is [`multiplier_bps`](Self::multiplier_bps); above, it is
+    // [`jump_multiplier_bps`](Self::jump_multiplier_bps).
     pub kink_utilization_bps: i128,
 
-    /// Slope (rate per bps of utilization) below the kink. Multiplied by utilization
-    /// and divided by `BPS_DENOM = 10_000` to compute the pre-kink rate component.
+    // Slope (rate per bps of utilization) below the kink. Multiplied by utilization
+    // and divided by `BPS_DENOM = 10_000` to compute the pre-kink rate component.
     pub multiplier_bps: i128,
 
-    /// Slope (rate per bps of utilization) above the kink. Multiplied by the excess
-    /// utilization above [`kink_utilization_bps`](Self::kink_utilization_bps) and
-    /// divided by `BPS_DENOM = 10_000` to compute the post-kink jump component.
+    // Slope (rate per bps of utilization) above the kink. Multiplied by the excess
+    // utilization above [`kink_utilization_bps`](Self::kink_utilization_bps) and
+    // divided by `BPS_DENOM = 10_000` to compute the post-kink jump component.
     pub jump_multiplier_bps: i128,
 
-    /// Minimum effective borrow rate (bps). Applied as a floor after raw rate computation.
+    // Minimum effective borrow rate (bps). Applied as a floor after raw rate computation.
     pub rate_floor_bps: i128,
 
-    /// Maximum effective borrow rate (bps). Applied as a ceiling after raw rate computation.
+    // Maximum effective borrow rate (bps). Applied as a ceiling after raw rate computation.
     pub rate_ceiling_bps: i128,
 
-    /// Maximum allowed rate change per ledger (bps). When combined with elapsed ledgers,
-    /// caps the per-ledger rate change. Set to `i128::MAX` to disable per-ledger smoothing.
+    // Maximum allowed rate change per ledger (bps). When combined with elapsed ledgers,
+    // caps the per-ledger rate change. Set to `i128::MAX` to disable per-ledger smoothing.
     pub max_rate_change_per_ledger_bps: i128,
 
-    /// Hysteresis band (bps). When the target rate differs from the current rate by less
-    /// than this band, the current rate is held steady. Set to `0` to disable hysteresis.
+    // Hysteresis band (bps). When the target rate differs from the current rate by less
+    // than this band, the current rate is held steady. Set to `0` to disable hysteresis.
     pub hysteresis_bps: i128,
 
-    /// Utilization threshold (bps) that activates the emergency surcharge band.
-    ///
-    /// When `utilization_bps > surcharge_kink_bps`, an additional linear surcharge
-    /// is computed on top of the base two-slope rate:
-    ///
-    /// ```text
-    /// surcharge = (utilization - surcharge_kink) × surcharge_slope / BPS_DENOM
-    /// ```
-    ///
-    /// The surcharge is applied **before** the ceiling clamp, so it can push the rate
-    /// up to [`rate_ceiling_bps`](Self::rate_ceiling_bps) but not beyond. Set to
-    /// `10_000` (or higher) with [`surcharge_slope`](Self::surcharge_slope)` = 0` to
-    /// disable the surcharge (preserving the legacy two-slope behaviour).
-    ///
-    /// See [`RATE_SURCHARGE.md`](./RATE_SURCHARGE.md) for rationale and a worked example.
+    // Utilization threshold (bps) that activates the emergency surcharge band.
+    //
+    // When `utilization_bps > surcharge_kink_bps`, an additional linear surcharge
+    // is computed on top of the base two-slope rate:
+    //
+    // ```text
+    // surcharge = (utilization - surcharge_kink) × surcharge_slope / BPS_DENOM
+    // ```
+    //
+    // The surcharge is applied **before** the ceiling clamp, so it can push the rate
+    // up to [`rate_ceiling_bps`](Self::rate_ceiling_bps) but not beyond. Set to
+    // `10_000` (or higher) with [`surcharge_slope`](Self::surcharge_slope)` = 0` to
+    // disable the surcharge (preserving the legacy two-slope behaviour).
+    //
+    // See [`RATE_SURCHARGE.md`](./RATE_SURCHARGE.md) for rationale and a worked example.
     pub surcharge_kink_bps: i128,
 
-    /// Slope (rate per bps of utilization) applied in the surcharge band.
-    ///
-    /// Multiplied by the excess utilization above
-    /// [`surcharge_kink_bps`](Self::surcharge_kink_bps) and divided by
-    /// `BPS_DENOM = 10_000`. A value of `0` disables the surcharge regardless of
-    /// the kink.
+    // Slope (rate per bps of utilization) applied in the surcharge band.
+    //
+    // Multiplied by the excess utilization above
+    // [`surcharge_kink_bps`](Self::surcharge_kink_bps) and divided by
+    // `BPS_DENOM = 10_000`. A value of `0` disables the surcharge regardless of
+    // the kink.
     pub surcharge_slope: i128,
 }
 
@@ -301,7 +301,7 @@ pub fn compute_borrow_rate(
         .min(params.rate_ceiling_bps))
 }
 
-#[contracttype]
+#[contracttype(export = false)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(clippy::enum_variant_names)]
 pub enum RateModelKey {

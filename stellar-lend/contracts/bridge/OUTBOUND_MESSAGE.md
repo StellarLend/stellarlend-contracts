@@ -105,6 +105,7 @@ The SHA-256 of this concatenated byte sequence is the `message_hash` emitted in 
 
 ## Related Documents
 
+- [EVENTS.md](EVENTS.md) — Versioned `#[contractevent]` schemas, topics, and migration mapping (`OutboundSentEvent` topics: `("outbound", dest_chain, nonce)` with `schema_version` in the data map)
 - [OUTBOUND_SEQUENCING.md](OUTBOUND_SEQUENCING.md) — Nonce allocation and ordering guarantees
 - [OUTBOUND_CAP.md](OUTBOUND_CAP.md) — Rate limiting for outbound transfers
 - [README.md](README.md) — Bridge architecture overview

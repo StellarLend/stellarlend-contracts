@@ -269,7 +269,7 @@ function validateConfig(cfg: typeof config): void {
   }
 
   // --- cache ---
-  if (cfg.cache.positionTtlMs < 0) {
+  if (cfg.cache?.positionTtlMs !== undefined && cfg.cache.positionTtlMs < 0) {
     throw new Error(
       `Config: POSITION_CACHE_TTL_MS must be >= 0, got ${cfg.cache.positionTtlMs}`
     );
