@@ -100,6 +100,10 @@ fn add_grant_over_cap_rejected_for_all_creation_entrypoints() {
         Err(Ok(VestingError::TooManyGrants))
     );
     assert_eq!(
+        client.try_create_periodic_grant(&admin, &grantee, &100, &0, &0, &1_000, &100),
+        Err(Ok(VestingError::TooManyGrants))
+    );
+    assert_eq!(
         client.try_add_grant_milestone(&admin, &grantee, &100, &full_milestone_schedule(&_env),),
         Err(Ok(VestingError::TooManyGrants))
     );

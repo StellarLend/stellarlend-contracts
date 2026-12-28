@@ -12,6 +12,10 @@ use soroban_sdk::{Address, Env};
 /// Balance minted to every test trader, per token.
 pub const TRADER_FUNDS: i128 = 1_000_000_000_000_000_000;
 
+pub const fn far_future() -> u64 {
+    u64::MAX
+}
+
 /// Register a fresh SAC token and return its address.
 pub fn register_token(env: &Env) -> Address {
     env.register_stellar_asset_contract_v2(Address::generate(env))

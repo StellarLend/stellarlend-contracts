@@ -92,9 +92,9 @@ fn prop_k_monotonic_on_swaps() {
 
             // Perform swap
             let result = if a_for_b {
-                client.try_swap_a_for_b(&trader, &amount_in, &0)
+                client.try_swap_a_for_b(&trader, &amount_in, &0, &u64::MAX)
             } else {
-                client.try_swap_b_for_a(&trader, &amount_in, &0)
+                client.try_swap_b_for_a(&trader, &amount_in, &0, &u64::MAX)
             };
 
             // If swap succeeded, k must not decrease
@@ -314,12 +314,12 @@ fn prop_reserves_non_negative() {
                     0 => {
                         // Swap A for B (small amount)
                         let amount = (ra / 100).clamp(1, 1000);
-                        let _ = client.try_swap_a_for_b(&user, &amount, &0);
+                        let _ = client.try_swap_a_for_b(&user, &amount, &0, &u64::MAX);
                     }
                     1 => {
                         // Swap B for A (small amount)
                         let amount = (rb / 100).clamp(1, 1000);
-                        let _ = client.try_swap_b_for_a(&user, &amount, &0);
+                        let _ = client.try_swap_b_for_a(&user, &amount, &0, &u64::MAX);
                     }
                     2 => {
                         // Add liquidity (small amount)
@@ -377,7 +377,7 @@ fn prop_swap_output_bounded_by_reserve() {
             let (ra, rb) = client.get_reserves();
 
             // Swap A for B
-            if let Ok(Ok(amount_out)) = client.try_swap_a_for_b(&trader, &amount_in, &0) {
+            if let Ok(Ok(amount_out)) = client.try_swap_a_for_b(&trader, &amount_in, &0, &u64::MAX) {
                 prop_assert!(
                     amount_out < rb,
                     "swap_a_for_b output {} >= reserve_b {}",
@@ -391,7 +391,7 @@ fn prop_swap_output_bounded_by_reserve() {
             seed_pool(&env, &client, &admin, &token_a, &token_b, reserve_a, reserve_b);
 
             // Swap B for A
-            if let Ok(Ok(amount_out)) = client.try_swap_b_for_a(&trader, &amount_in, &0) {
+            if let Ok(Ok(amount_out)) = client.try_swap_b_for_a(&trader, &amount_in, &0, &u64::MAX) {
                 prop_assert!(
                     amount_out < ra,
                     "swap_b_for_a output {} >= reserve_a {}",
