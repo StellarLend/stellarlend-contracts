@@ -1,4 +1,6 @@
 import express, { Application, NextFunction, Request, Response } from 'express';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import helmet from 'helmet';
 import cors from 'cors';
 import rateLimit from 'express-rate-limit';
@@ -11,6 +13,9 @@ import { errorHandler } from './middleware/errorHandler';
 import { requestId } from './middleware/requestId';
 
 const app: Application = express();
+const openApiDocument = JSON.parse(
+  readFileSync(join(__dirname, '../openapi.json'), 'utf8')
+) as Record<string, unknown>;
 
 app.set('trust proxy', config.server.trustProxy);
 // Soroban return values decoded with scValToNative can contain BigInt (e.g. i128).
@@ -89,6 +94,10 @@ app.use('/api/health', healthRoutes);
 app.use('/api/lending/auth', authRoutes);
 app.use('/api/lending', lendingRoutes);
 app.use('/api/amm', ammRoutes);
+
+app.get('/api/docs/openapi.json', (_req: Request, res: Response) => {
+  res.json(openApiDocument);
+});
 
 // Explicit 404 for unknown /api/ routes so clients get a deterministic JSON response.
 app.use('/api/', (req: Request, res: Response) => {

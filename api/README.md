@@ -60,6 +60,8 @@ CB_HALF_OPEN_TRIAL=2
 
 ## API Endpoints
 
+The machine-readable OpenAPI 3.1 contract is available in [`openapi.json`](./openapi.json) and at `GET /api/docs/openapi.json`.
+
 ### Health Check
 `GET /api/health` - Check service status
 

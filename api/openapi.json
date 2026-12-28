@@ -1,0 +1,1298 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "StellarLend API",
+    "version": "1.0.0",
+    "description": "Machine-readable contract for the mounted StellarLend REST API."
+  },
+  "paths": {
+    "/api/docs/openapi.json": {
+      "get": {
+        "operationId": "getOpenApiDocument",
+        "summary": "Get this OpenAPI document",
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.1 document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "openapi": {
+                      "const": "3.1.0"
+                    }
+                  },
+                  "required": ["openapi"]
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          }
+        }
+      }
+    },
+    "/api/health": {
+      "get": {
+        "operationId": "getHealth",
+        "summary": "Check API dependency health",
+        "responses": {
+          "200": {
+            "description": "Dependency health status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A dependency is unavailable or the health handler failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/HealthResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HealthUnavailableResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          }
+        }
+      }
+    },
+    "/api/health/healthz": {
+      "get": {
+        "operationId": "getDeepHealth",
+        "summary": "Check RPC and lending contract readiness",
+        "responses": {
+          "200": {
+            "description": "RPC and contract readiness status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeepHealthResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The RPC or contract is unavailable, or the handler failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/DeepHealthResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HealthUnavailableResponse"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          }
+        }
+      }
+    },
+    "/api/lending/auth/challenge": {
+      "post": {
+        "operationId": "createWalletChallenge",
+        "summary": "Issue a single-use wallet authentication challenge",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChallengeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Challenge issued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["nonce", "message", "expiresAt"],
+                  "properties": {
+                    "nonce": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "expiresAt": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          }
+        }
+      }
+    },
+    "/api/lending/auth/token": {
+      "post": {
+        "operationId": "exchangeWalletChallenge",
+        "summary": "Verify a signed challenge and issue a JWT",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChallengeTokenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Bearer token issued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "description": "Challenge is unknown, expired, mismatched, already used, or has an invalid signature.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          }
+        }
+      }
+    },
+    "/api/lending/hooks": {
+      "post": {
+        "operationId": "processHook",
+        "summary": "Accept an authenticated indexer hook",
+        "security": [
+          {
+            "hookSignature": [],
+            "hookTimestamp": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/HookSignature"
+          },
+          {
+            "$ref": "#/components/parameters/HookTimestamp"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The HMAC covers the exact raw JSON body bytes.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Hook accepted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          }
+        }
+      }
+    },
+    "/api/lending/hooks/{name}": {
+      "post": {
+        "operationId": "processNamedHook",
+        "summary": "Accept an authenticated named indexer hook",
+        "security": [
+          {
+            "hookSignature": [],
+            "hookTimestamp": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/HookSignature"
+          },
+          {
+            "$ref": "#/components/parameters/HookTimestamp"
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "description": "Currently supported value: indexer.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "The HMAC covers the exact raw JSON body bytes.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Hook accepted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          },
+          "404": {
+            "description": "The requested hook name is not supported.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "const": "Not Found"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          }
+        }
+      }
+    },
+    "/api/lending/token": {
+      "post": {
+        "operationId": "createWalletToken",
+        "summary": "Issue a JWT for a Stellar wallet address",
+        "description": "This direct token endpoint remains mounted. The signed-challenge flow is available at /api/lending/auth/challenge and /api/lending/auth/token.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Bearer token issued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          }
+        }
+      }
+    },
+    "/api/lending/activity": {
+      "get": {
+        "operationId": "getLendingActivity",
+        "summary": "List paginated lending activity",
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "Opaque cursor returned in pagination.nextCursor.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Activity page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodedErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          }
+        }
+      }
+    },
+    "/api/lending/position/{address}": {
+      "get": {
+        "operationId": "getLendingPosition",
+        "summary": "Get a wallet's lending position",
+        "parameters": [
+          {
+            "name": "address",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Stellar account or contract address."
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Position details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PositionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          }
+        }
+      }
+    },
+    "/api/lending/deposit": {
+      "post": {
+        "operationId": "prepareDeposit",
+        "summary": "Prepare a collateral deposit transaction",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/LendingRequest"
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/PreparedTransaction"
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenError"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          }
+        }
+      }
+    },
+    "/api/lending/borrow": {
+      "post": {
+        "operationId": "prepareBorrow",
+        "summary": "Prepare a borrowing transaction",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/LendingRequest"
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/PreparedTransaction"
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenError"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          }
+        }
+      }
+    },
+    "/api/lending/repay": {
+      "post": {
+        "operationId": "prepareRepayment",
+        "summary": "Prepare a loan repayment transaction",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/LendingRequest"
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/PreparedTransaction"
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenError"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          }
+        }
+      }
+    },
+    "/api/lending/withdraw": {
+      "post": {
+        "operationId": "prepareWithdrawal",
+        "summary": "Prepare a collateral withdrawal transaction",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/LendingRequest"
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/PreparedTransaction"
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenError"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          }
+        }
+      }
+    },
+    "/api/lending/submit": {
+      "post": {
+        "operationId": "submitSignedTransaction",
+        "summary": "Submit a client-signed Soroban transaction",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "$ref": "#/components/requestBodies/SubmitRequest"
+        },
+        "responses": {
+          "200": {
+            "description": "Transaction result or pending confirmation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransactionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or transaction submission failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedError"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          }
+        }
+      }
+    },
+    "/api/amm/quote": {
+      "get": {
+        "operationId": "getAmmQuote",
+        "summary": "Get an AMM swap quote",
+        "parameters": [
+          {
+            "name": "amountIn",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "description": "Positive decimal integer represented as a string."
+            }
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": ["a_for_b", "b_for_a"]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "AMM quote returned by Soroban RPC.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "503": {
+            "$ref": "#/components/responses/AmmUnavailable"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          }
+        }
+      }
+    },
+    "/api/amm/pool": {
+      "get": {
+        "operationId": "getAmmPool",
+        "summary": "Get AMM pool state",
+        "responses": {
+          "200": {
+            "description": "Pool state returned by Soroban RPC.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/AmmUnavailable"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimitError"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "JWT bearer token issued by a wallet-token endpoint."
+      },
+      "hookSignature": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Hook-Signature",
+        "description": "Hex HMAC-SHA256 of `${X-Hook-Timestamp}.${rawRequestBody}` using STELLAR_API_HOOK_SECRET."
+      },
+      "hookTimestamp": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Hook-Timestamp",
+        "description": "Unix timestamp in milliseconds; accepted within five minutes of server time."
+      }
+    },
+    "parameters": {
+      "HookSignature": {
+        "name": "X-Hook-Signature",
+        "in": "header",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{64}$"
+        },
+        "description": "Hex HMAC-SHA256 signature of `${timestamp}.${rawRequestBody}`."
+      },
+      "HookTimestamp": {
+        "name": "X-Hook-Timestamp",
+        "in": "header",
+        "required": true,
+        "schema": {
+          "type": "string"
+        },
+        "description": "Unix timestamp in milliseconds, within a five-minute replay window."
+      }
+    },
+    "requestBodies": {
+      "LendingRequest": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/LendingRequest"
+            }
+          }
+        }
+      },
+      "SubmitRequest": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/SubmitRequest"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "LendingRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["userAddress", "amount"],
+        "properties": {
+          "userAddress": {
+            "type": "string",
+            "description": "Valid Stellar account or contract address; surrounding whitespace is trimmed."
+          },
+          "amount": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$",
+            "maxLength": 39,
+            "description": "Positive base-10 integer string within the signed i128 range."
+          },
+          "assetAddress": {
+            "type": "string",
+            "description": "Optional Stellar account or contract address; an empty string is normalized to absent."
+          }
+        }
+      },
+      "SubmitRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["xdr"],
+        "properties": {
+          "xdr": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Client-signed transaction XDR; whitespace is trimmed."
+          }
+        }
+      },
+      "TokenRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["address"],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Checksum-valid Stellar account address beginning with G."
+          },
+          "network": {
+            "type": "string",
+            "enum": ["testnet", "mainnet"]
+          }
+        }
+      },
+      "ChallengeRequest": {
+        "type": "object",
+        "required": ["address"],
+        "properties": {
+          "address": {
+            "type": "string",
+            "minLength": 56,
+            "maxLength": 56,
+            "pattern": "^G"
+          },
+          "network": {
+            "type": "string",
+            "enum": ["testnet", "public", "futurenet"],
+            "description": "Defaults to the configured Stellar network."
+          }
+        }
+      },
+      "ChallengeTokenRequest": {
+        "type": "object",
+        "required": ["address", "nonce", "signedChallenge"],
+        "properties": {
+          "address": {
+            "type": "string",
+            "minLength": 56,
+            "maxLength": 56,
+            "pattern": "^G"
+          },
+          "network": {
+            "type": "string",
+            "enum": ["testnet", "public", "futurenet"],
+            "description": "Defaults to the configured Stellar network."
+          },
+          "nonce": {
+            "type": "string",
+            "minLength": 1
+          },
+          "signedChallenge": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Hex-encoded Ed25519 signature of the issued challenge message."
+          }
+        }
+      },
+      "TokenResponse": {
+        "type": "object",
+        "required": ["token"],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "JWT bearer token."
+          }
+        }
+      },
+      "HookResponse": {
+        "type": "object",
+        "required": ["success"],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "const": true
+          }
+        }
+      },
+      "PreparedTransaction": {
+        "type": "object",
+        "required": ["xdr", "networkPassphrase"],
+        "properties": {
+          "xdr": {
+            "type": "string"
+          },
+          "networkPassphrase": {
+            "type": "string"
+          }
+        }
+      },
+      "TransactionResponse": {
+        "type": "object",
+        "required": ["success", "status"],
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "transactionHash": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["pending", "success", "failed"]
+          },
+          "message": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "ledger": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "returnValue": {}
+        }
+      },
+      "PositionResponse": {
+        "type": "object",
+        "required": ["userAddress", "collateral", "debt", "debtWithInterest", "healthFactor", "priceStale"],
+        "properties": {
+          "userAddress": {
+            "type": "string"
+          },
+          "collateral": {
+            "type": "string"
+          },
+          "debt": {
+            "type": "string"
+          },
+          "debtWithInterest": {
+            "type": "string"
+          },
+          "healthFactor": {
+            "type": "string"
+          },
+          "priceStale": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ActivityEvent": {
+        "type": "object",
+        "required": ["id", "type", "user", "amount", "asset", "ledgerSequence", "eventIndex", "timestamp", "txHash"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["borrow", "repay", "deposit", "withdraw", "liquidate"]
+          },
+          "user": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string"
+          },
+          "asset": {
+            "type": "string"
+          },
+          "ledgerSequence": {
+            "type": "integer"
+          },
+          "eventIndex": {
+            "type": "integer"
+          },
+          "timestamp": {
+            "type": "string"
+          },
+          "txHash": {
+            "type": "string"
+          }
+        }
+      },
+      "ActivityPage": {
+        "type": "object",
+        "required": ["data", "pagination"],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActivityEvent"
+            }
+          },
+          "pagination": {
+            "type": "object",
+            "required": ["hasNextPage", "nextCursor", "pageSize", "totalCount"],
+            "properties": {
+              "hasNextPage": {
+                "type": "boolean"
+              },
+              "nextCursor": {
+                "type": ["string", "null"]
+              },
+              "pageSize": {
+                "type": "integer"
+              },
+              "totalCount": {
+                "type": ["integer", "null"]
+              }
+            }
+          }
+        }
+      },
+      "HealthResponse": {
+        "type": "object",
+        "required": ["status", "timestamp", "services"],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": ["healthy", "unhealthy"]
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "services": {
+            "type": "object",
+            "required": ["horizon", "sorobanRpc"],
+            "properties": {
+              "horizon": {
+                "type": "boolean"
+              },
+              "sorobanRpc": {
+                "type": "boolean"
+              },
+              "sorobanBreaker": {
+                "type": "object",
+                "required": ["state", "windowMs", "total", "failures", "failureRate"],
+                "properties": {
+                  "state": {
+                    "type": "string"
+                  },
+                  "windowMs": {
+                    "type": "integer"
+                  },
+                  "total": {
+                    "type": "integer"
+                  },
+                  "failures": {
+                    "type": "integer"
+                  },
+                  "failureRate": {
+                    "type": "number"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "HealthUnavailableResponse": {
+        "type": "object",
+        "required": ["status", "code", "message", "requestId"],
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "error"
+          },
+          "code": {
+            "type": "string",
+            "const": "health_unavailable"
+          },
+          "message": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          }
+        }
+      },
+      "DeepHealthResponse": {
+        "type": "object",
+        "required": ["rpc", "contract", "ledger", "timestamp"],
+        "properties": {
+          "rpc": {
+            "type": "boolean"
+          },
+          "contract": {
+            "type": "boolean"
+          },
+          "ledger": {
+            "type": ["integer", "null"]
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "required": ["success", "error", "requestId"],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "const": false
+          },
+          "error": {
+            "type": "string"
+          },
+          "requestId": {
+            "type": "string"
+          }
+        }
+      },
+      "PayloadTooLargeResponse": {
+        "type": "object",
+        "required": ["error", "requestId"],
+        "properties": {
+          "error": {
+            "type": "string",
+            "const": "Payload too large"
+          },
+          "requestId": {
+            "type": "string"
+          }
+        }
+      },
+      "CodedErrorResponse": {
+        "type": "object",
+        "required": ["error", "message", "code"],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "enum": ["INVALID_CURSOR", "INTERNAL_ERROR"]
+          }
+        }
+      },
+      "RateLimitResponse": {
+        "type": "object",
+        "required": ["success", "error", "code", "requestId"],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "const": false
+          },
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "const": "RATE_LIMITED"
+          },
+          "requestId": {
+            "type": "string"
+          }
+        }
+      },
+      "AmmUnavailableResponse": {
+        "type": "object",
+        "required": ["success", "error", "code"],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "const": false
+          },
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "const": "AMM_UNAVAILABLE"
+          }
+        }
+      }
+    },
+    "responses": {
+      "ValidationError": {
+        "description": "Request validation failed (HTTP 400).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "UnauthorizedError": {
+        "description": "Missing or invalid JWT or hook HMAC credentials (HTTP 401).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "ForbiddenError": {
+        "description": "Authenticated wallet does not match the requested wallet (HTTP 403).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "InternalError": {
+        "description": "Unexpected server error (HTTP 500).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "RateLimitError": {
+        "description": "Request rate limit exceeded (HTTP 429, code RATE_LIMITED).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/RateLimitResponse"
+            }
+          }
+        }
+      },
+      "PayloadTooLarge": {
+        "description": "Request payload exceeds the configured body limit (HTTP 413).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/PayloadTooLargeResponse"
+            }
+          }
+        }
+      },
+      "PreparedTransaction": {
+        "description": "Unsigned transaction prepared for client signing.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/PreparedTransaction"
+            }
+          }
+        }
+      },
+      "AmmUnavailable": {
+        "description": "AMM configuration or Soroban RPC is unavailable (HTTP 503, code AMM_UNAVAILABLE).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/AmmUnavailableResponse"
+            }
+          }
+        }
+      }
+    }
+  }
+}
