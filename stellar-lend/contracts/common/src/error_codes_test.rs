@@ -82,6 +82,9 @@ pub const ALL_LENDING_ERRORS: &[(LendingError, u32)] = &[
     (LendingError::OraclePubkeyNotSet, 5003),
     (LendingError::MaxMoveBpsExceeded, 5004),
     (LendingError::OracleReplay, 5005),
+    (LendingError::BatchEmpty, 5006),
+    (LendingError::BatchTooLarge, 5007),
+    (LendingError::DuplicateAssetInBatch, 5008),
     // 6xxx: Bad debt management
     (LendingError::NoBadDebt, 6001),
     (LendingError::WriteOffExceedsBadDebt, 6002),
@@ -102,8 +105,8 @@ fn exhaustive_error_code_stability() {
     // Verify that the table length matches the enum variant count
     assert_eq!(
         ALL_LENDING_ERRORS.len(),
-        71,
-        "ALL_LENDING_ERRORS table must include all 71 LendingError variants"
+        74,
+        "ALL_LENDING_ERRORS table must include all 74 LendingError variants"
     );
 
     // Check each variant's discriminant matches its expected code
@@ -207,6 +210,9 @@ fn all_variants_covered() {
             LendingError::OraclePubkeyNotSet => {}
             LendingError::MaxMoveBpsExceeded => {}
             LendingError::OracleReplay => {}
+            LendingError::BatchEmpty => {}
+            LendingError::BatchTooLarge => {}
+            LendingError::DuplicateAssetInBatch => {}
             // 6xxx
             LendingError::NoBadDebt => {}
             LendingError::WriteOffExceedsBadDebt => {}
