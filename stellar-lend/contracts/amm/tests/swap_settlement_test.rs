@@ -84,7 +84,6 @@ fn swap_requires_auth() {
 fn swap_deadline_boundaries_and_state_unchanged() {
     let f = setup(RESERVE, RESERVE);
     f.env.ledger().set_timestamp(1_000);
-    let reserves = f.client.get_reserves();
     let trader_a = f.bal_a(&f.trader);
     let trader_b = f.bal_b(&f.trader);
 
