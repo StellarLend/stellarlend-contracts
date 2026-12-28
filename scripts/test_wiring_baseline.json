@@ -1,8 +1,5 @@
 {
-  "orphan_tests": [
-    "stellar-lend/contracts/multisig/src/action_allowlist_test.rs",
-    "stellar-lend/contracts/multisig/src/boundary_conditions_test.rs"
-  ],
+  "orphan_tests": [],
   "ignores_without_issue": [
     "stellar-lend/contracts/vesting/src/upgrade_test.rs::release_wasm_state_survives_upgrade",
     "stellar-lend/contracts/lending/src/accrual_state_doc_test.rs::doc_cached_rate_hit_then_miss_after_ledger_advance",

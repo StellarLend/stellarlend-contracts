@@ -50,7 +50,7 @@ A complete specification and implementation framework including:
    - Comprehensive unit test coverage
 
 6. **Test Files** (3 files, 450+ lines)
-   - `boundary_conditions_test.rs`: Edge case and invariant boundary tests
+   - Boundary cases: `bounds.rs`, `batch_execute_test.rs`, and `timelock_test.rs`
    - `cross_contract_error_test.rs`: Cross-contract failure and recovery tests
    - Structured test infrastructure for integration testing
 
@@ -238,7 +238,7 @@ A complete specification and implementation framework including:
    - Zero secret leakage guarantees
 
 5. **✓ Comprehensive Tests**
-   - boundary_conditions_test.rs: Edge cases and invariant boundaries
+   - `bounds.rs`, `batch_execute_test.rs`, and `timelock_test.rs`: Edge cases and invariant boundaries
    - cross_contract_error_test.rs: Error handling and retry
    - Integration test scenarios documented
    - All acceptance criteria testable
@@ -261,7 +261,7 @@ A complete specification and implementation framework including:
 4. **bounds.rs** (350 lines) - Validation module with 15+ utility functions and tests
 
 ### Testing (3 files, 450+ lines)
-5. **boundary_conditions_test.rs** (250+ lines) - Edge case and invariant boundary tests
+5. **Existing boundary tests** - Unit validation and contract-level limit checks
 6. **cross_contract_error_test.rs** (200+ lines) - Error handling and recovery tests
 7. **IMPLEMENTATION_GUIDE.md** (630 lines) - Step-by-step integration, checklist, scenarios
 
@@ -334,7 +334,7 @@ Refer to:
 - **Performance Bounds**: BOUNDS.md
 - **Monitoring & Observability**: OBSERVABILITY.md
 - **Integration Steps**: IMPLEMENTATION_GUIDE.md
-- **Code Examples**: bounds.rs, boundary_conditions_test.rs, cross_contract_error_test.rs
+- **Code Examples**: bounds.rs, batch_execute_test.rs, timelock_test.rs, cross_contract_error_test.rs
 
 ---
 
