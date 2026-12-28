@@ -20,11 +20,13 @@ import { config } from '../config';
 import logger from '../utils/logger';
 import {
   ApiError,
+  ContractError,
   ForbiddenError,
   InternalServerError,
   ServiceUnavailableError,
   ValidationError,
 } from '../utils/errors';
+import { parseContractError } from '../utils/contractErrors';
 import {
   PreparedTransactionResponse,
   PositionResponse,
@@ -471,9 +473,30 @@ export class StellarService {
       .setTimeout(30)
       .build();
 
-    const preparedTx = await this.sorobanBreaker.exec(() =>
-      this.sorobanServer.prepareTransaction(transaction)
-    );
+    let preparedTx: Transaction | FeeBumpTransaction;
+    try {
+      preparedTx = await this.sorobanBreaker.exec(
+        () => this.sorobanServer.prepareTransaction(transaction),
+        { isFailure: (err) => parseContractError(err) === null }
+      );
+    } catch (error) {
+      const parsed = parseContractError(error);
+      if (parsed) {
+        throw new ContractError(
+          parsed.contractError,
+          parsed.contractCode,
+          parsed.statusCode,
+          parsed.message
+        );
+      }
+      if (error instanceof ApiError) {
+        throw error;
+      }
+      if ((error as Error)?.message === 'Circuit is open') {
+        throw new ServiceUnavailableError('Soroban RPC circuit breaker is open');
+      }
+      throw new ServiceUnavailableError('Soroban RPC request failed');
+    }
 
     return {
       xdr: preparedTx.toXDR(),
@@ -516,6 +539,9 @@ export class StellarService {
         amount
       );
     } catch (error) {
+      if (error instanceof ContractError || error instanceof ServiceUnavailableError) {
+        throw error;
+      }
       logger.error('Failed to build deposit transaction:', error);
       throw new InternalServerError('Failed to build deposit transaction');
     }
@@ -534,6 +560,9 @@ export class StellarService {
         amount
       );
     } catch (error) {
+      if (error instanceof ContractError || error instanceof ServiceUnavailableError) {
+        throw error;
+      }
       logger.error('Failed to build borrow transaction:', error);
       throw new InternalServerError('Failed to build borrow transaction');
     }
@@ -552,6 +581,9 @@ export class StellarService {
         amount
       );
     } catch (error) {
+      if (error instanceof ContractError || error instanceof ServiceUnavailableError) {
+        throw error;
+      }
       logger.error('Failed to build repay transaction:', error);
       throw new InternalServerError('Failed to build repay transaction');
     }
@@ -570,6 +602,9 @@ export class StellarService {
         amount
       );
     } catch (error) {
+      if (error instanceof ContractError || error instanceof ServiceUnavailableError) {
+        throw error;
+      }
       logger.error('Failed to build withdraw transaction:', error);
       throw new InternalServerError('Failed to build withdraw transaction');
     }

@@ -229,19 +229,28 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": true
+                "$ref": "#/components/schemas/HookBatch"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Hook accepted.",
+            "description": "Event batch stored. Events already stored are counted as duplicates.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HookResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid event batch, or a body larger than 512 KiB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookErrorResponse"
                 }
               }
             }
@@ -291,19 +300,28 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": true
+                "$ref": "#/components/schemas/HookBatch"
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Hook accepted.",
+            "description": "Event batch stored. Events already stored are counted as duplicates.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HookResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid event batch, or a body larger than 512 KiB.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HookErrorResponse"
                 }
               }
             }
@@ -908,11 +926,107 @@
       },
       "HookResponse": {
         "type": "object",
-        "required": ["success"],
+        "required": ["success", "stored", "duplicates"],
         "properties": {
           "success": {
             "type": "boolean",
             "const": true
+          },
+          "stored": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "duplicates": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "HookErrorResponse": {
+        "type": "object",
+        "required": ["success", "error", "code"],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "const": false
+          },
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "enum": ["PAYLOAD_TOO_LARGE", "INVALID_PAYLOAD"]
+          },
+          "details": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "HookBatch": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 500,
+        "items": {
+          "$ref": "#/components/schemas/HookEvent"
+        }
+      },
+      "HookEvent": {
+        "type": "object",
+        "required": ["id", "ledgerSequence", "eventIndex", "txHash", "topic", "value", "type", "user", "amount", "asset", "timestamp"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "ledgerSequence": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "eventIndex": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "txHash": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "topic": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1
+          },
+          "type": {
+            "type": "string",
+            "enum": ["borrow", "repay", "deposit", "withdraw", "liquidate"]
+          },
+          "user": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "amount": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 42
+          },
+          "asset": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "timestamp": {
+            "type": "string",
+            "minLength": 1
           }
         }
       },

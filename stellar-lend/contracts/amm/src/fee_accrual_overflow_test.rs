@@ -68,14 +68,14 @@ fn seed_fee_b(env: &Env, amm_id: &Address, value: i128) {
 fn test_normal_accrual_unchanged() {
     let (_env, _id, client, admin) = setup(10_000, 10_000);
     client
-        .try_swap_a_for_b(&admin, &1_000, &0)
+        .try_swap_a_for_b(&admin, &1_000, &0, &u64::MAX)
         .expect("contract invocation failed")
         .expect("swap_a_for_b must succeed on a funded pool");
     let (fee_a, fee_b) = client.get_accrued_fees();
     assert_eq!(fee_a, 3, "normal fee must still be exact");
     assert_eq!(fee_b, 0);
 
-    client.swap_b_for_a(&admin, &2_000, &0);
+    client.swap_b_for_a(&admin, &2_000, &0, &u64::MAX);
     let (fee_a, fee_b) = client.get_accrued_fees();
     assert_eq!(fee_a, 3, "fee_a unchanged after B→A swap");
     assert_eq!(fee_b, 6, "fee_b = 2000 * 30 / 10000 = 6 (DEFAULT_FEE_BPS)");
@@ -94,7 +94,7 @@ fn test_saturate_at_max_for_a_side() {
 
     // A single swap with fee = 2 should push it to i128::MAX
     client
-        .try_swap_a_for_b(&admin, &20_000, &0)
+        .try_swap_a_for_b(&admin, &20_000, &0, &u64::MAX)
         .expect("contract invocation failed")
         .expect("swap_a_for_b must succeed on a funded pool");
 
@@ -104,7 +104,7 @@ fn test_saturate_at_max_for_a_side() {
 
     // Another swap — must stay at MAX, no panic
     client
-        .try_swap_a_for_b(&admin, &50_000, &0)
+        .try_swap_a_for_b(&admin, &50_000, &0, &u64::MAX)
         .expect("contract invocation failed")
         .expect("swap_a_for_b must succeed on a funded pool");
     let (fee_a2, _) = client.get_accrued_fees();
@@ -121,13 +121,13 @@ fn test_saturate_at_max_for_b_side() {
 
     seed_fee_b(&env, &amm_id, i128::MAX - 1);
 
-    client.swap_b_for_a(&admin, &20_000, &0);
+    client.swap_b_for_a(&admin, &20_000, &0, &u64::MAX);
 
     let (_, fee_b) = client.get_accrued_fees();
     assert_eq!(fee_b, i128::MAX, "fee_b must saturate at i128::MAX");
 
     // Another swap — must stay at MAX
-    client.swap_b_for_a(&admin, &50_000, &0);
+    client.swap_b_for_a(&admin, &50_000, &0, &u64::MAX);
     let (_, fee_b2) = client.get_accrued_fees();
     assert_eq!(
         fee_b2,
@@ -143,7 +143,7 @@ fn test_saturate_then_other_side_untouched() {
     // Saturate fee_a only
     seed_fee_a(&env, &amm_id, i128::MAX - 1);
     client
-        .try_swap_a_for_b(&admin, &20_000, &0)
+        .try_swap_a_for_b(&admin, &20_000, &0, &u64::MAX)
         .expect("contract invocation failed")
         .expect("swap_a_for_b must succeed on a funded pool");
 
@@ -152,7 +152,7 @@ fn test_saturate_then_other_side_untouched() {
     assert_eq!(fee_b, 0, "fee_b still zero");
 
     // Now do a normal B→A swap — fee_b should accrue normally
-    client.swap_b_for_a(&admin, &10_000, &0);
+    client.swap_b_for_a(&admin, &10_000, &0, &u64::MAX);
     let (fee_a, fee_b) = client.get_accrued_fees();
     assert_eq!(fee_a, i128::MAX, "fee_a remains saturated");
     assert_eq!(fee_b, 30, "fee_b accrues normally = 10000 * 30 / 10000");
@@ -166,11 +166,11 @@ fn test_both_sides_saturate_independently() {
     seed_fee_b(&env, &amm_id, i128::MAX - 1);
 
     client
-        .try_swap_a_for_b(&admin, &20_000, &0)
+        .try_swap_a_for_b(&admin, &20_000, &0, &u64::MAX)
         .expect("contract invocation failed")
         .expect("swap_a_for_b must succeed on a funded pool");
     client
-        .try_swap_b_for_a(&admin, &20_000, &0)
+        .try_swap_b_for_a(&admin, &20_000, &0, &u64::MAX)
         .expect("contract invocation failed")
         .expect("swap_b_for_a must succeed on a funded pool");
 
@@ -195,7 +195,7 @@ fn test_zero_fee_safe_near_max() {
 
     // Zero-fee swap must not alter accumulator and must not panic
     client
-        .try_swap_a_for_b(&admin, &1_000, &0)
+        .try_swap_a_for_b(&admin, &1_000, &0, &u64::MAX)
         .expect("contract invocation failed")
         .expect("swap_a_for_b must succeed on a funded pool");
 
@@ -222,7 +222,7 @@ fn test_saturate_never_exceeds_max() {
         seed_fee_a(&env, &amm_id, seed);
         // Swap with a moderate fee — using small amount so swap math is safe
         client
-            .try_swap_a_for_b(&admin, &10_000, &0)
+            .try_swap_a_for_b(&admin, &10_000, &0, &u64::MAX)
             .expect("contract invocation failed")
             .expect("swap_a_for_b must succeed on a funded pool");
         let (fee_a, _) = client.get_accrued_fees();
@@ -289,7 +289,7 @@ fn test_no_panic_on_large_fee() {
     // Use an amount_in that produces a fee large enough to exceed the
     // remaining headroom (100), forcing saturation.
     client
-        .try_swap_a_for_b(&admin, &1_000_000, &0)
+        .try_swap_a_for_b(&admin, &1_000_000, &0, &u64::MAX)
         .expect("contract invocation failed")
         .expect("swap_a_for_b must succeed on a funded pool");
 
@@ -298,7 +298,7 @@ fn test_no_panic_on_large_fee() {
 
     // A second swap should also not panic; fee stays at MAX.
     client
-        .try_swap_a_for_b(&admin, &500_000, &0)
+        .try_swap_a_for_b(&admin, &500_000, &0, &u64::MAX)
         .expect("contract invocation failed")
         .expect("swap_a_for_b must succeed on a funded pool");
     let (fee_a2, _) = client.get_accrued_fees();

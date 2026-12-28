@@ -183,7 +183,7 @@ export class Cache {
     }
 
     /**
-     * Check if key exists and is not expired (fresh).
+     * Check if key exists and has not passed its hard expiry (fresh or within stale grace window).
      */
     has(key: string): boolean {
         const entry = this.store.get(key);
@@ -193,7 +193,8 @@ export class Cache {
         }
 
         const now = Date.now();
-        if (now > entry.expiresAt) {
+        if (now > entry.hardExpiresAt) {
+            this.store.delete(key);
             return false;
         }
 
@@ -247,7 +248,7 @@ export class Cache {
         let cleaned = 0;
 
         for (const [key, entry] of this.store) {
-            if (now > entry.expiresAt) {
+            if (!entry || now > entry.hardExpiresAt) {
                 this.store.delete(key);
                 cleaned++;
             }

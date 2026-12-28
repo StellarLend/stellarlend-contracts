@@ -37,8 +37,10 @@ pub fn get_guardian(env: Env) -> Option<BytesN<32>>;
 
 - `set_guardian` requires the bridge admin as `caller` (enforced via
   `require_admin`). A non-admin caller or an unset admin returns
-  `BridgeError::NotAdmin`. On success it emits a `grd_set` event carrying
-  the new guardian key so monitors can alert on rotation.
+  `BridgeError::NotAdmin`. On success it emits a versioned `GuardianSetEvent`
+  (`topics = ["grd_set", guardian]`, data `{ schema_version }`) so monitors
+  can alert on rotation. See [EVENTS.md](EVENTS.md) for the full event
+  schema and migration from legacy `env.events().publish` tuples.
   Operational guidance: initialize the bridge with the admin via `initialize` before calling `set_guardian`.
 
 ### Guardian Payload & Nonce Domain Separation
@@ -72,6 +74,14 @@ serialize or log these events so downstream tooling can react (alert,
 re-rotate, etc.).
 
 ### Event type
+
+In the Soroban contract (`src/lib.rs`), pause and unpause emit versioned
+`#[contractevent]` structs rather than legacy `env.events().publish` tuples:
+
+- `ValidatorPausedEvent`: topics `("validator", "paused", validator, nonce)`, data `{ schema_version }`
+- `ValidatorUnpausedEvent`: topics `("validator", "unpaused", validator, nonce)`, data `{ schema_version }`
+
+See [EVENTS.md](EVENTS.md) for the full schema and old-to-new topic mapping.
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

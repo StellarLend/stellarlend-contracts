@@ -9,6 +9,7 @@ Key features
 - `validate_inbound_epoch(signed_epoch)` rejects messages signed by retired epochs (signed_epoch < current epoch)
 - `set_inbound_cap(caller: Address, max_per_window: i128, window_size: u64)` / `consume_inbound_message(source: SourceDomain, nonce: u64, amount: i128)` enforce a configurable, rolling-ledger-time cap on cumulative inbound value via internal admission (`admit_inbound_internal` using `env.ledger().timestamp()`). The setter requires the admin and starts the window at the current ledger timestamp. **Fail-closed by default**: a fresh `Bridge` admits no inbound value until a cap is explicitly configured. Remaining capacity can be queried via `get_inbound_window_remaining()`.
 - `set_outbound_cap(caller: Address, max_per_window: i128, window_size: u64)` / `send(...)` apply the same internal ledger-time window model (`admit_outbound_internal`) to outbound value, with remaining capacity exposed via `get_outbound_window_remaining()`. No public `admit_*` entrypoints are exported.
+- `set_allowed_token(caller: Address, token: Address, allowed: bool)` / `is_token_allowed(token: Address) -> bool` manage and query the outbound token allow-list. The view returns `false` for never-configured or disallowed tokens; setting `allowed = true` writes `BridgeDataKey::AllowedToken(token)` with `ttl::set_persistent`, setting `allowed = false` removes the key, and every update emits the typed `AllowedTokenSet` `#[contractevent]` (topic `("allowed_token_set", token)`, data `allowed`).
 - See [`SECURITY_NOTES.md`](./SECURITY_NOTES.md) for the authoritative roles-and-authorization table and the full threat model.
 
 ## Documentation Index
@@ -22,6 +23,7 @@ Key features
 | [WINDOW_GUARD.md](./WINDOW_GUARD.md) | Window-boundary guard rationale for zero windows, clock rollback, and overflow |
 | [EPOCH_INVARIANTS.md](./EPOCH_INVARIANTS.md) | Epoch monotonicity and retired-validator replay invariants |
 | [VALIDATORSET_INVARIANTS.md](./VALIDATORSET_INVARIANTS.md) | Validator-set deduplication and quorum threshold invariants |
+| [EVENTS.md](./EVENTS.md) | Versioned `#[contractevent]` schemas, topics, and migration mapping from legacy tuples |
 
 Design notes
 - Validator public keys are stored as raw bytes to keep on-disk/state serialization simple and unambiguous.

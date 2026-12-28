@@ -404,7 +404,7 @@ describe('StellarService', () => {
 
       await expect(
         service.buildDepositTransaction(VALID_USER_ADDRESS, undefined, '1000000')
-      ).rejects.toThrow('Failed to build deposit transaction');
+      ).rejects.toThrow('Soroban RPC request failed');
     });
 
     it('throws when amount is not a numeric string', async () => {
@@ -544,7 +544,7 @@ describe('StellarService', () => {
 
       await expect(
         service.buildBorrowTransaction(VALID_USER_ADDRESS, undefined, '1000000')
-      ).rejects.toThrow('Failed to build borrow transaction');
+      ).rejects.toThrow('Soroban RPC request failed');
     });
 
     it('throws when amount is not a numeric string', async () => {
@@ -660,7 +660,7 @@ describe('StellarService', () => {
 
       await expect(
         service.buildRepayTransaction(VALID_USER_ADDRESS, undefined, '1000000')
-      ).rejects.toThrow('Failed to build repay transaction');
+      ).rejects.toThrow('Soroban RPC request failed');
     });
 
     it('throws when amount is not a numeric string', async () => {
@@ -715,7 +715,7 @@ describe('StellarService', () => {
 
       await expect(
         service.buildWithdrawTransaction(VALID_USER_ADDRESS, undefined, '1000000')
-      ).rejects.toThrow('Failed to build withdraw transaction');
+      ).rejects.toThrow('Soroban RPC request failed');
     });
 
     it('throws when amount is not a numeric string', async () => {

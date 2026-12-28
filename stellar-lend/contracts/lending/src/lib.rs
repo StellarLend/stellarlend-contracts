@@ -8,6 +8,7 @@ mod borrower_index;
 #[cfg(test)]
 pub mod authorization;
 mod cross_asset;
+mod flash_loan;
 pub mod oracle;
 pub mod debt;
 pub mod events;
@@ -27,6 +28,11 @@ pub mod two_phase_ops;
 pub mod upgrade;
 #[cfg(test)]
 pub mod validation;
+
+pub use flash_loan::{
+    get_flash_loan_reserved, release_flash_loan_reservation, reserve_flash_loan,
+};
+pub(crate) use flash_loan::require_no_active_flash_loan;
 
 #[cfg(test)]
 mod adversarial_scenarios_test;
@@ -157,6 +163,8 @@ mod oracle_price_bounds_test;
 mod oracle_relay_test;
 #[cfg(test)]
 mod oracle_staleness_test;
+#[cfg(test)]
+mod set_prices_test;
 #[cfg(test)]
 mod position_summary_bench_test;
 #[cfg(test)]
@@ -309,6 +317,14 @@ const DEFAULT_MAX_FLASH_BPS: i128 = 5_000;
 /// Maximum number of elements allowed in a [`LendingContract::receive`]
 /// payload. Prevents DoS through oversized payloads.
 const MAX_RECEIVE_PAYLOAD_LEN: u32 = 10;
+
+/// Maximum number of price updates accepted in a single [`LendingContract::set_prices`]
+/// batch call. Sized to fit within the Soroban CPU-instruction budget for a
+/// batch of five independent ed25519 verifications and persistent-storage
+/// writes.  Chosen at ten: covers the five `DEFAULT_ASSETS` slots with 2× headroom,
+/// while keeping instruction cost well under the per-transaction limit.
+/// Proved by `set_prices_at_max_batch_within_budget` in `set_prices_test.rs`.
+pub const MAX_PRICE_BATCH: u32 = 10;
 
 /// Minimum number of elements required in a [`LendingContract::receive`]
 /// payload (`[version, action]`).
@@ -774,6 +790,28 @@ pub struct OracleAnchor {
     pub timestamp: u64,
 }
 
+/// A single asset price update for use with [`LendingContract::set_prices`].
+///
+/// Each element carries the same fields as the individual [`LendingContract::set_price`]
+/// call: the asset address, the price, the oracle timestamp, and the ed25519
+/// signature over the canonical payload (see [`LendingContract::oracle_payload`]).
+///
+/// The batch entrypoint applies the same validation as `set_price` to every
+/// element and is all-or-nothing: if any element fails, no prices are written.
+#[contracttype]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PriceUpdate {
+    /// Asset whose price is being updated.
+    pub asset: Address,
+    /// New oracle price in 7-decimal fixed-point (must be > 0).
+    pub price: i128,
+    /// Oracle timestamp of the observation (seconds since Unix epoch).
+    pub timestamp: u64,
+    /// Ed25519 signature over the canonical payload produced by
+    /// [`LendingContract::oracle_payload`].
+    pub signature: BytesN<64>,
+}
+
 #[contracttype(export = false)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProtocolMetrics {
@@ -1139,6 +1177,35 @@ impl LendingContract {
         signature: BytesN<64>,
     ) -> Result<(), LendingError> {
         oracle::set_price(&env, caller, asset, price, timestamp, signature)
+    }
+
+    /// Store a batch of signed oracle price updates atomically.
+    ///
+    /// Each element in `updates` is validated with the exact same checks as
+    /// [`LendingContract::set_price`]: ed25519 signature over the canonical
+    /// payload, positive price, optional bounds, freshness, replay protection,
+    /// per-update move cap, and windowed deviation guard.
+    ///
+    /// The batch is **all-or-nothing**: if any element fails validation, no
+    /// prices are written and the error for that element is returned.
+    ///
+    /// # Constraints
+    /// - `updates` must be non-empty.
+    /// - `updates` must not exceed [`MAX_PRICE_BATCH`] elements.
+    /// - All asset addresses within one batch must be distinct; duplicate
+    ///   assets are rejected with [`LendingError::DuplicateAssetInBatch`].
+    ///
+    /// A per-asset [`events::PriceUpdatedEvent`] is emitted for each
+    /// successfully applied update, identical to the event emitted by
+    /// `set_price`.
+    ///
+    /// Caller: same `require_price_relayer_or_admin` rule as `set_price`.
+    pub fn set_prices(
+        env: Env,
+        caller: Address,
+        updates: Vec<PriceUpdate>,
+    ) -> Result<(), LendingError> {
+        oracle::set_prices(&env, caller, updates)
     }
 
     pub fn get_price_record(env: Env, asset: Address) -> Option<PriceRecord> {
@@ -1577,7 +1644,7 @@ impl LendingContract {
 
         let version: u32 = payload
             .get(0)
-            .unwrap()
+            .ok_or(LendingError::MalformedPayload)?
             .try_into_val(&env)
             .map_err(|_| LendingError::MalformedPayload)?;
         if version != SCHEMA_VERSION_V1 {
@@ -1586,7 +1653,7 @@ impl LendingContract {
 
         let action_sym: Symbol = payload
             .get(1)
-            .unwrap()
+            .ok_or(LendingError::MalformedPayload)?
             .try_into_val(&env)
             .map_err(|_| LendingError::MalformedPayload)?;
 
@@ -2430,8 +2497,7 @@ impl LendingContract {
 
         // Step 3: Migrate every position whose snapshot is still 0.
         let mut migrated: u32 = 0;
-        for i in 0..page.len() {
-            let user = page.get(i).unwrap();
+        for user in page.iter() {
             let key = DataKey::Debt(user.clone());
             if let Some(mut position) = env
                 .storage()
@@ -2471,8 +2537,7 @@ impl LendingContract {
         if env.storage().instance().get::<_, bool>(&DataKey::BorrowerListMigrated).unwrap_or(false) { return Ok(0); }
         let legacy: soroban_sdk::Vec<Address> = env.storage().instance().get(&DataKey::BorrowerList).unwrap_or_else(|| soroban_sdk::vec![&env]);
         let mut moved = 0u32;
-        for i in 0..legacy.len() {
-            let user = legacy.get(i).unwrap();
+        for user in legacy.iter() {
             let existed = env.storage().persistent().has(&DataKey::IsBorrower(user.clone()));
             borrower_index::register(&env, &user);
             if !existed { moved += 1; }
@@ -2622,31 +2687,7 @@ impl LendingContract {
         asset: Address,
         amount: i128,
     ) -> Result<(), LendingError> {
-        require_initialized(&env)?;
-        check_pause_status(&env, ProtocolAction::FlashLoan);
-        check_emergency_status(&env, ProtocolAction::FlashLoan)?;
-        if amount <= 0 {
-            return Err(LendingError::InvalidAmount);
-        }
-        payer.require_auth();
-        let payer_key = DataKey::Balance(asset.clone(), payer.clone());
-        let payer_bal: i128 = env.storage().persistent().get(&payer_key).unwrap_or(0);
-        if payer_bal < amount {
-            return Err(LendingError::InsufficientCollateral);
-        }
-        let new_payer_bal = payer_bal
-            .checked_sub(amount)
-            .ok_or(LendingError::Overflow)?;
-        env.storage().persistent().set(&payer_key, &new_payer_bal);
-
-        let tre_key = DataKey::Treasury(asset.clone());
-        let tre_bal: i128 = env.storage().persistent().get(&tre_key).unwrap_or(0);
-        let new_tre_bal = tre_bal.checked_add(amount).ok_or(LendingError::Overflow)?;
-        env.storage().persistent().set(&tre_key, &new_tre_bal);
-
-        // Emit flash loan repaid event
-        emit_flash_loan_repaid(&env, &payer, &asset, amount);
-        Ok(())
+        flash_loan::repay_flash_loan(env, payer, asset, amount)
     }
 
     // Issue a callback-based flash loan with real token transfers.
@@ -2677,134 +2718,7 @@ impl LendingContract {
         amount: i128,
         params: Bytes,
     ) -> Result<(), LendingError> {
-        require_initialized(&env)?;
-        check_pause_status(&env, ProtocolAction::FlashLoan);
-        check_emergency_status(&env, ProtocolAction::FlashLoan)?;
-        
-        // Check reentrancy guard
-        let active: bool = env
-            .storage()
-            .instance()
-            .get(&DataKey::FlashActive)
-            .unwrap_or(false);
-        if active {
-            return Err(LendingError::FlashLoanReentrancy);
-        }
-
-        if amount <= 0 {
-            return Err(LendingError::InvalidAmount);
-        }
-
-        // Prevent receiver from being the contract itself
-        if receiver == env.current_contract_address() {
-            return Err(LendingError::Unauthorized);
-        }
-
-        initiator.require_auth();
-
-        let token = TokenClient::new(&env, &asset);
-        let contract_address = env.current_contract_address();
-
-        // Get current balance and subtract any liquidity already reserved for flash loans
-        let balance_before = token.balance(&contract_address);
-        let reserved = get_flash_loan_reserved(&env, &asset);
-        let available_liquidity = balance_before.saturating_sub(reserved);
-
-        // Check liquidity against available (unreserved) balance
-        if amount > available_liquidity {
-            return Err(LendingError::InsufficientLiquidity);
-        }
-
-        // Check utilization cap against available (unreserved) liquidity
-        let max_flash_bps = Self::max_flash_bps_config(&env);
-        let max_flash_amount = available_liquidity
-            .checked_mul(max_flash_bps)
-            .and_then(|value| value.checked_div(BPS_DENOM))
-            .ok_or(LendingError::Overflow)?;
-        if amount > max_flash_amount {
-            return Err(LendingError::FlashLoanUtilizationExceeded);
-        }
-
-        // Compute fee with ceiling rounding (so small loans pay at least 1)
-        let fee_bps = Self::get_flash_fee_bps(&env);
-        let fee = amount.checked_mul(fee_bps).ok_or(LendingError::Overflow)?;
-        // Ceiling division: (amount * fee_bps + BPS_DENOM - 1) / BPS_DENOM
-        let fee = fee
-            .checked_add(BPS_DENOM - 1)
-            .ok_or(LendingError::Overflow)?
-            / BPS_DENOM;
-
-        // Reserve liquidity in Temporary storage before external callback
-        reserve_flash_loan(&env, &asset, amount)?;
-
-        // Transfer tokens to receiver
-        token.transfer(&contract_address, &receiver, &amount);
-
-        // Emit flash loan event before callback (rolled back atomically on error).
-        emit_flash_loan(&env, &initiator, &receiver, &asset, amount, fee);
-
-        // Set reentrancy guard
-        env.storage().instance().set(&DataKey::FlashActive, &true);
-
-        // Invoke callback
-        let method = Symbol::new(&env, "on_flash_loan");
-        let _result: Val = env.invoke_contract(
-            &receiver,
-            &method,
-            soroban_sdk::vec![
-                &env,
-                initiator.into_val(&env),
-                asset.into_val(&env),
-                amount.into_val(&env),
-                fee.into_val(&env),
-                params.into_val(&env)
-            ],
-        );
-
-        // Clear reentrancy guard and release flash-loan reservation
-        env.storage().instance().set(&DataKey::FlashActive, &false);
-        release_flash_loan_reservation(&env, &asset, amount)?;
-
-        // Verify repayment: balance must be >= balance_before + fee
-        let balance_after = token.balance(&contract_address);
-        let required_balance = balance_before
-            .checked_add(fee)
-            .ok_or(LendingError::Overflow)?;
-
-        if balance_after < required_balance {
-            return Err(LendingError::InsufficientRepayment);
-        }
-
-        // Route the fee to the insurance fund or reserves based on InsuranceShareBps
-        let insurance_share_bps: i128 = env
-            .storage()
-            .instance()
-            .get(&DataKey::InsuranceShareBps)
-            .unwrap_or(0);
-
-        if insurance_share_bps > 0 && insurance_share_bps <= BPS_DENOM {
-            let insurance_portion = fee
-                .checked_mul(insurance_share_bps)
-                .and_then(|v| v.checked_div(BPS_DENOM))
-                .unwrap_or(0);
-
-            if insurance_portion > 0 {
-                let current_insurance: i128 = env
-                    .storage()
-                    .instance()
-                    .get(&DataKey::InsuranceFund)
-                    .unwrap_or(0);
-                let new_insurance = current_insurance
-                    .checked_add(insurance_portion)
-                    .ok_or(LendingError::Overflow)?;
-                env.storage()
-                    .instance()
-                    .set(&DataKey::InsuranceFund, &new_insurance);
-            }
-        }
-        // The remainder stays in the contract balance as protocol reserves
-
-        Ok(())
+        flash_loan::flash_loan(env, initiator, receiver, asset, amount, params)
     }
 
     pub fn get_position(env: Env, user: Address) -> PositionSummary {
@@ -3918,25 +3832,20 @@ impl LendingContract {
             .instance()
             .get(&DataKey::ConfigEntries)
             .unwrap_or_else(|| Vec::new(&env));
-        let mut found = false;
-        for i in 0..entries.len() {
-            if entries.get(i).unwrap().key == key {
-                entries.set(
-                    i,
-                    ConfigEntry {
-                        key: key.clone(),
-                        value: value.clone(),
-                    },
-                );
-                found = true;
-                break;
-            }
-        }
-        if !found {
-            entries.push_back(ConfigEntry {
-                key: key.clone(),
-                value,
-            });
+        let existing = entries
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry.key == key)
+            .map(|(i, _)| i);
+        let entry = ConfigEntry {
+            key: key.clone(),
+            value,
+        };
+        match existing {
+            // `i` comes from enumerating `entries`, whose length is a u32,
+            // so the cast cannot truncate.
+            Some(i) => entries.set(i as u32, entry),
+            None => entries.push_back(entry),
         }
         env.storage()
             .instance()
@@ -3952,13 +3861,10 @@ impl LendingContract {
             .instance()
             .get(&DataKey::ConfigEntries)
             .unwrap_or_else(|| Vec::new(&env));
-        for i in 0..entries.len() {
-            let entry = entries.get(i).unwrap();
-            if entry.key == key {
-                return Some(entry.value);
-            }
-        }
-        None
+        entries
+            .iter()
+            .find(|entry| entry.key == key)
+            .map(|entry| entry.value)
     }
 
     #[cfg(any(test, feature = "testutils"))]
@@ -3993,73 +3899,6 @@ impl LendingContract {
         emit_config_restore(&env, &name);
         Ok(())
     }
-}
-
-// Returns an error if a flash loan is currently in progress.
-//
-// All state-mutating user operations (`deposit`, `withdraw`, `borrow`,
-// `borrow_against_collateral`, `repay`, `repay_against_collateral`,
-// `liquidate`) call this at entry to prevent reentrancy via the
-// `on_flash_loan` callback.
-//
-// The `FlashActive` flag is set by [`flash_loan`] before the external
-// callback and cleared after it returns.  On revert, Soroban's atomic
-// transaction rollback restores the flag to `false`.
-fn require_no_active_flash_loan(env: &Env) -> Result<(), LendingError> {
-    let active: bool = env
-        .storage()
-        .instance()
-        .get(&DataKey::FlashActive)
-        .unwrap_or(false);
-    if active {
-        return Err(LendingError::FlashLoanReentrancy);
-    }
-    Ok(())
-}
-
-/// Return the amount of `asset` currently reserved for active flash loans.
-/// Stored in Temporary storage and defaults to `0` when absent.
-pub fn get_flash_loan_reserved(env: &Env, asset: &Address) -> i128 {
-    env.storage()
-        .temporary()
-        .get(&DataKey::ReservedForFlashLoan(asset.clone()))
-        .unwrap_or(0)
-}
-
-/// Reserve `amount` of `asset` for an active flash loan in Temporary storage.
-pub fn reserve_flash_loan(env: &Env, asset: &Address, amount: i128) -> Result<i128, LendingError> {
-    if amount <= 0 {
-        return Err(LendingError::InvalidAmount);
-    }
-    let key = DataKey::ReservedForFlashLoan(asset.clone());
-    let current: i128 = env.storage().temporary().get(&key).unwrap_or(0);
-    let updated = current.checked_add(amount).ok_or(LendingError::Overflow)?;
-    env.storage().temporary().set(&key, &updated);
-    Ok(updated)
-}
-
-/// Release `amount` of `asset` previously reserved for a flash loan.
-/// Removes the Temporary storage entry when the remaining reservation reaches `0`.
-pub fn release_flash_loan_reservation(
-    env: &Env,
-    asset: &Address,
-    amount: i128,
-) -> Result<i128, LendingError> {
-    if amount <= 0 {
-        return Err(LendingError::InvalidAmount);
-    }
-    let key = DataKey::ReservedForFlashLoan(asset.clone());
-    let current: i128 = env.storage().temporary().get(&key).unwrap_or(0);
-    if amount > current {
-        return Err(LendingError::InvalidAmount);
-    }
-    let updated = current.checked_sub(amount).ok_or(LendingError::Overflow)?;
-    if updated == 0 {
-        env.storage().temporary().remove(&key);
-    } else {
-        env.storage().temporary().set(&key, &updated);
-    }
-    Ok(updated)
 }
 
 pub(crate) fn settle_and_accrue_insurance(
@@ -4470,7 +4309,7 @@ fn validate_asset_params_inputs(
             .storage()
             .instance()
             .get::<DataKey, Address>(&DataKey::Admin)
-            .unwrap()
+            .ok_or(LendingError::NotInitialized)?
     {
         return Err(LendingError::Unauthorized);
     }
@@ -4840,14 +4679,9 @@ pub(crate) fn read_utilization_sample_at(
 fn utilization_history_newest_first(env: &Env) -> Vec<UtilizationSample> {
     let samples = utilization_history_oldest_first(env);
     let mut newest_first = Vec::new(env);
-    let mut index = samples.len();
-
-    while index > 0 {
-        index -= 1;
-        let sample: UtilizationSample = samples.get(index).unwrap();
-        newest_first.push_back(sample);
+    for sample in samples.iter() {
+        newest_first.push_front(sample);
     }
-
     newest_first
 }
 

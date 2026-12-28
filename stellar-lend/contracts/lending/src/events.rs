@@ -861,3 +861,30 @@ pub fn emit_rate_updated(
     };
     event.publish(env);
 }
+
+/// Emitted whenever a signed oracle price update is committed (by either
+/// `set_price` or `set_prices`).
+#[contractevent(topics = ["PriceUpdated"])]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PriceUpdatedEvent {
+    /// Schema version for safe decoding across upgrades.
+    pub schema_version: u32,
+    /// Asset whose price was updated.
+    #[topic]
+    pub asset: Address,
+    /// New oracle price (7-decimal fixed-point).
+    pub price: i128,
+    /// Oracle timestamp of the update.
+    pub timestamp: u64,
+}
+
+/// Emit a price-updated event for one asset.
+pub fn emit_price_updated(env: &Env, asset: &Address, price: i128, timestamp: u64) {
+    let event = PriceUpdatedEvent {
+        schema_version: EVENT_SCHEMA_VERSION,
+        asset: asset.clone(),
+        price,
+        timestamp,
+    };
+    event.publish(env);
+}

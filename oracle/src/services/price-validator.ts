@@ -110,6 +110,20 @@ export class PriceValidator {
     validate(raw: RawPriceData): ValidationResult {
         const errors: ValidationError[] = [];
 
+        if (typeof raw.asset !== 'string' || raw.asset.trim().length === 0) {
+            errors.push({
+                code: 'INVALID_ASSET' as ValidationErrorCode,
+                message: 'Asset identifier must be a non-empty string',
+            });
+        }
+
+        if (typeof raw.source !== 'string' || raw.source.trim().length === 0) {
+            errors.push({
+                code: 'SOURCE_UNAVAILABLE' as ValidationErrorCode,
+                message: 'Source identifier must be a non-empty string',
+            });
+        }
+
         if (!Number.isFinite(raw.price) || raw.price <= 0) {
             errors.push({
                 code: 'PRICE_ZERO' as ValidationErrorCode,
