@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import { ApiError } from '../utils/errors';
+import { ApiError, ContractError } from '../utils/errors';
 import logger from '../utils/logger';
 
 /**
@@ -66,6 +66,25 @@ export const errorHandler = (
     return res.status(400).json({
       success: false,
       error: 'Malformed request body',
+      requestId: req.id,
+    });
+  }
+
+  // ContractError -> typed on-chain error with code, name, and numeric discriminant.
+  if (errorObject instanceof ContractError) {
+    const statusCode =
+      Number.isInteger(errorObject.statusCode) &&
+      errorObject.statusCode >= 400 &&
+      errorObject.statusCode <= 599
+        ? errorObject.statusCode
+        : 400;
+
+    return res.status(statusCode).json({
+      success: false,
+      error: errorObject.message,
+      code: errorObject.code,
+      contractError: errorObject.contractError,
+      contractCode: errorObject.contractCode,
       requestId: req.id,
     });
   }
