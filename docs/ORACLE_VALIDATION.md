@@ -74,7 +74,7 @@ successfully applied update, identical to the event emitted by `set_price`.
 
 `set_price` and `set_prices` both delegate to the private
 `apply_price_update(env, asset, price, timestamp, signature) -> Result<(), LendingError>`
-method. Validation logic lives in exactly one place, so changes to one
+function in `lending/src/oracle.rs`. Validation logic lives in exactly one place, so changes to one
 entrypoint automatically apply to both.
 
 ---

@@ -1,14 +1,6 @@
 {
-  "orphan_tests": [
-    "stellar-lend/contracts/multisig/src/action_allowlist_test.rs",
-    "stellar-lend/contracts/multisig/src/boundary_conditions_test.rs",
-    "stellar-lend/cross_asset_test/src/cross_asset_price_authorization_test.rs"
-  ],
+  "orphan_tests": [],
   "ignores_without_issue": [
-    "stellar-lend/contracts/bridge/src/lib.rs::test_epoch_guard_after_rotation",
-    "stellar-lend/contracts/bridge/src/lib.rs::test_validate_inbound_epoch_rejects_old",
-    "stellar-lend/contracts/bridge/src/outbound_send_test.rs::happy_path",
-    "stellar-lend/contracts/bridge/src/outbound_send_test.rs::sender_auth_required",
     "stellar-lend/contracts/vesting/src/upgrade_test.rs::release_wasm_state_survives_upgrade",
     "stellar-lend/contracts/lending/src/accrual_state_doc_test.rs::doc_cached_rate_hit_then_miss_after_ledger_advance",
     "stellar-lend/contracts/lending/src/borrow_health_factor_test.rs::borrow_at_exact_debt_ceiling_succeeds",

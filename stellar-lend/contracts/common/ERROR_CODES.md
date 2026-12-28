@@ -114,6 +114,9 @@ Error codes are organized by category:
 | `5003` | `OraclePubkeyNotSet` | Oracle public key has not been set |
 | `5004` | `MaxMoveBpsExceeded` | Oracle price max-move bound exceeded |
 | `5005` | `OracleReplay` | Oracle price replay detected |
+| `5006` | `BatchEmpty` | `set_prices` was called with an empty batch |
+| `5007` | `BatchTooLarge` | `set_prices` batch exceeds `MAX_PRICE_BATCH` |
+| `5008` | `DuplicateAssetInBatch` | `set_prices` batch contains the same asset twice |
 
 ---
 

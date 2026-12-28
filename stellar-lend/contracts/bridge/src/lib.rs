@@ -122,6 +122,17 @@ pub struct AdminProposalCancelledEvent {
     pub pending_admin: Address,
 }
 
+/// Event emitted when a token's outbound bridge allow-list status is updated.
+///
+/// Topics: `("allowed_token_set", token)`.
+#[contractevent(topics = ["allowed_token_set"])]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AllowedTokenSet {
+    #[topic]
+    pub token: Address,
+    pub allowed: bool,
+}
+
 /// Identifies the origin of an inbound bridge message.
 ///
 /// Composed of three domain fields so that messages from different chains,
@@ -441,7 +452,10 @@ impl Bridge {
     // -----------------------------------------------------------------------
 
     /// Check if a token is allowed for outbound transfers.
-    fn is_token_allowed(env: &Env, token: &Address) -> bool {
+    ///
+    /// Returns `false` if the token has never been configured or was removed
+    /// via `set_allowed_token(caller, token, false)`.
+    fn is_token_allowed_internal(env: &Env, token: &Address) -> bool {
         env.storage()
             .persistent()
             .get::<BridgeDataKey, bool>(&BridgeDataKey::AllowedToken(token.clone()))
@@ -681,6 +695,12 @@ impl Bridge {
     /// Set whether a token is allowed for outbound transfers.
     ///
     /// Admin-only.
+    ///
+    /// When `allowed` is `true`, stores `BridgeDataKey::AllowedToken(token)`
+    /// via [`ttl::set_persistent`]. When `allowed` is `false`, removes the
+    /// persistent key so disallowed and never-configured tokens share the same
+    /// absent state (both return `false` from [`Bridge::is_token_allowed`]).
+    /// Emits [`AllowedTokenSet`] on every update.
     pub fn set_allowed_token(
         env: Env,
         caller: Address,
@@ -688,10 +708,22 @@ impl Bridge {
         allowed: bool,
     ) -> Result<(), BridgeError> {
         Self::require_admin(&env, &caller)?;
-        env.storage()
-            .persistent()
-            .set(&BridgeDataKey::AllowedToken(token), &allowed);
+        let key = BridgeDataKey::AllowedToken(token.clone());
+        if allowed {
+            ttl::set_persistent(&env, &key, &true);
+        } else {
+            env.storage().persistent().remove(&key);
+        }
+        AllowedTokenSet { token, allowed }.publish(&env);
         Ok(())
+    }
+
+    /// Return whether `token` is allowed for outbound transfers.
+    ///
+    /// Returns `false` for tokens that have never been configured or that were
+    /// disallowed via [`Bridge::set_allowed_token`].
+    pub fn is_token_allowed(env: Env, token: Address) -> bool {
+        Self::is_token_allowed_internal(&env, &token)
     }
 
     /// Get the total escrowed amount for a token.
@@ -731,7 +763,7 @@ impl Bridge {
         }
 
         // Check token is allowed
-        if !Self::is_token_allowed(&env, &token) {
+        if !Self::is_token_allowed_internal(&env, &token) {
             return Err(BridgeError::TokenNotAllowed);
         }
 
@@ -1706,44 +1738,37 @@ mod domain_separation_test;
 #[cfg(test)]
 mod quorum_proof_bound_test;
 
-// TODO(ci): re-enable — inbound_cap_test calls `try_admit_inbound`, which became internal; it no longer compiles.
-#[cfg(all(test, any()))]
+#[cfg(test)]
 mod inbound_cap_test;
 
-// TODO(ci): re-enable — inbound_epoch_test calls removed admission/epoch entrypoints (`try_admit_inbound`, `bridge_at_epoch`); it no longer compiles.
-#[cfg(all(test, any()))]
+#[cfg(test)]
 mod inbound_epoch_test;
 
-// TODO(ci): re-enable — window_rollover_test calls `try_admit_inbound`/`try_admit_outbound`, which became internal; it no longer compiles.
-#[cfg(all(test, any()))]
+#[cfg(test)]
 mod window_rollover_test;
 
 #[cfg(test)]
 mod validator_bounds_test;
 
-// TODO(ci): re-enable — epoch_monotonicity_proptest calls test-only `set_epoch_for_test`/`advance_epoch` through the contract client, where they are not exported; it no longer compiles.
-#[cfg(all(test, any()))]
+#[cfg(test)]
 mod epoch_monotonicity_proptest;
-// TODO(ci): re-enable — inbound_quorum_test calls removed admission entrypoints and the old `SourceDomain` shape; it no longer compiles.
-#[cfg(all(test, any()))]
+
+#[cfg(test)]
 mod inbound_quorum_test;
 
-// TODO(ci): re-enable — window_guard_test calls `try_admit_inbound`/`try_admit_outbound`, which became internal; it no longer compiles.
-#[cfg(all(test, any()))]
+#[cfg(test)]
 mod window_guard_test;
 
 #[cfg(test)]
 mod window_tuning_doc_test;
 
-// TODO(ci): re-enable — outbound_cap_test calls `try_admit_outbound`, which became internal; it no longer compiles.
-#[cfg(all(test, any()))]
+#[cfg(test)]
 mod outbound_cap_test;
 
 #[cfg(test)]
 mod validatorset_proptest;
 
-// TODO(ci): re-enable — validator_pause_test uses `rand` (not a dependency) and old `()`-returning client calls; it no longer compiles.
-#[cfg(all(test, any()))]
+#[cfg(test)]
 mod validator_pause_test;
 
 #[cfg(test)]
@@ -1763,38 +1788,21 @@ mod initialize_once_test;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use soroban_sdk::{
-        testutils::{Address as _, Ledger as _},
-        Env,
-    };
+    use soroban_sdk::{testutils::Ledger as _, Env};
 
     fn fresh_env() -> Env {
         Env::default()
     }
 
     fn default_source(env: &Env) -> SourceDomain {
-        SourceDomain {
-            chain_id: 1,
-            network_passphrase: Bytes::from_slice(env, b"testnet"),
-            contract_id: Bytes::from_slice(env, b"bridge_contract_v1"),
-        }
+        crate::test_util::default_source(env)
     }
 
     #[test]
-    #[ignore = "TODO(ci): re-enable — fails on main with HostError Error(Contract, 2)"]
     fn test_epoch_guard_after_rotation() {
         let env = fresh_env();
         env.mock_all_auths();
-        let contract_id = env.register(Bridge, ());
-        let client = BridgeClient::new(&env, &contract_id);
-
-        // Initialize with an empty validator set. Quorum-proof signature
-        // verification requires real ed25519 key material and is exercised
-        // separately; here the epoch is advanced through the test-only
-        // entry point (which mirrors a successful rotation commit).
-        let admin = Address::generate(&env);
-        let validators: soroban_sdk::Vec<BytesN<32>> = soroban_sdk::Vec::new(&env);
-        client.initialize(&admin, &validators, &Bytes::new(&env));
+        let (contract_id, client, _admin) = crate::test_util::setup_with_admin(&env);
         assert_eq!(client.get_epoch(), 0);
         assert!(client.try_validate_inbound_epoch(&0u64).is_ok());
 
@@ -1820,17 +1828,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "TODO(ci): re-enable — fails on main with HostError Error(Contract, 2)"]
     fn test_validate_inbound_epoch_rejects_old() {
         let env = fresh_env();
-        let contract_id = env.register(Bridge, ());
-        let client = BridgeClient::new(&env, &contract_id);
+        env.mock_all_auths();
+        let (_contract_id, client, _admin) = crate::test_util::setup_with_admin(&env);
 
-        let admin = Address::generate(&env);
-        let validators: soroban_sdk::Vec<BytesN<32>> = soroban_sdk::Vec::new(&env);
-        client.initialize(&admin, &validators, &Bytes::new(&env));
-
-        // epoch 0 is current - any lower would panic but there is no lower; future ok
+        // epoch 0 is current - any lower would panic but there is no lower; future rejected
         assert!(client.try_validate_inbound_epoch(&0u64).is_ok());
         assert_eq!(
             client.try_validate_inbound_epoch(&1u64),
@@ -1840,66 +1843,27 @@ mod tests {
         // the RetiredEpoch path is covered structurally by the error code existing.
     }
 
-    fn init_test_validators(env: &Env, client: &BridgeClient) -> std::vec::Vec<ed25519_dalek::SigningKey> {
-        let keys: std::vec::Vec<ed25519_dalek::SigningKey> = (0..3u8)
-            .map(|i| {
-                let mut seed = [0u8; 32];
-                seed[0] = i + 1;
-                ed25519_dalek::SigningKey::from_bytes(&seed)
-            })
-            .collect();
-        let mut validators = soroban_sdk::Vec::new(env);
-        for k in &keys {
-            validators.push_back(BytesN::from_array(env, &k.verifying_key().to_bytes()));
-        }
-        client.initialize(&validators, &Bytes::from_slice(env, b"unit_test_bridge"));
-        keys
-    }
-
-    fn sign_inbound_test(
-        env: &Env,
-        client: &BridgeClient,
-        keys: &[ed25519_dalek::SigningKey],
-        source: &SourceDomain,
-        nonce: u64,
-        epoch: u64,
-        amount: i128,
-    ) -> soroban_sdk::Vec<(BytesN<32>, BytesN<64>)> {
-        use ed25519_dalek::Signer;
-        let payload = client.inbound_message_payload(source, &nonce, &epoch, &amount);
-        let payload_bytes: [u8; 32] = payload.into();
-        let mut proofs = soroban_sdk::Vec::new(env);
-        for k in keys {
-            let sig = k.sign(&payload_bytes);
-            proofs.push_back((
-                BytesN::from_array(env, &k.verifying_key().to_bytes()),
-                BytesN::from_array(env, &sig.to_bytes()),
-            ));
-        }
-        proofs
-    }
-
     #[test]
     fn test_set_inbound_cap_and_admit() {
         let env = fresh_env();
         env.mock_all_auths();
-        let keys = init_test_validators(&env, &client);
-        let (_contract_id, client, admin) = crate::test_util::setup_with_admin(&env);
+        let (_contract_id, client, admin, keys, _) =
+            crate::test_util::setup_with_validators(&env, b"unit_test_bridge");
         let src = default_source(&env);
         client.register_source_domain(&admin, &src);
 
         client.set_inbound_cap(&admin, &1000i128, &86400u64);
         assert_eq!(client.get_inbound_window_remaining(), 1000i128);
         env.ledger().set_timestamp(1000);
-        let p0 = sign_inbound_test(&env, &client, &keys, &src, 0, 0, 500);
+        let p0 = crate::test_util::sign_inbound(&env, &client, &keys, &src, 0, 0, 500);
         client.consume_inbound_message(&src, &0u64, &500i128, &0u64, &p0);
         assert_eq!(client.get_inbound_window_remaining(), 500i128);
         env.ledger().set_timestamp(2000);
-        let p1 = sign_inbound_test(&env, &client, &keys, &src, 1, 0, 500);
+        let p1 = crate::test_util::sign_inbound(&env, &client, &keys, &src, 1, 0, 500);
         client.consume_inbound_message(&src, &1u64, &500i128, &0u64, &p1);
         assert_eq!(client.get_inbound_window_remaining(), 0i128);
         env.ledger().set_timestamp(3000);
-        let p2 = sign_inbound_test(&env, &client, &keys, &src, 2, 0, 1);
+        let p2 = crate::test_util::sign_inbound(&env, &client, &keys, &src, 2, 0, 1);
         assert_eq!(
             client.try_consume_inbound_message(&src, &2u64, &1i128, &0u64, &p2),
             Err(Ok(BridgeError::InboundCapExceeded))
@@ -1910,24 +1874,24 @@ mod tests {
     fn test_inbound_window_rolls_over() {
         let env = fresh_env();
         env.mock_all_auths();
-        let keys = init_test_validators(&env, &client);
-        let (_contract_id, client, admin) = crate::test_util::setup_with_admin(&env);
+        let (_contract_id, client, admin, keys, _) =
+            crate::test_util::setup_with_validators(&env, b"unit_test_bridge");
         let src = default_source(&env);
         client.register_source_domain(&admin, &src);
 
         client.set_inbound_cap(&admin, &1000i128, &86400u64);
         env.ledger().set_timestamp(100);
-        let p0 = sign_inbound_test(&env, &client, &keys, &src, 0, 0, 1000);
+        let p0 = crate::test_util::sign_inbound(&env, &client, &keys, &src, 0, 0, 1000);
         client.consume_inbound_message(&src, &0u64, &1000i128, &0u64, &p0);
         env.ledger().set_timestamp(200);
-        let p1 = sign_inbound_test(&env, &client, &keys, &src, 1, 0, 1);
+        let p1 = crate::test_util::sign_inbound(&env, &client, &keys, &src, 1, 0, 1);
         assert_eq!(
             client.try_consume_inbound_message(&src, &1u64, &1i128, &0u64, &p1),
             Err(Ok(BridgeError::InboundCapExceeded))
         );
         env.ledger().set_timestamp(86400);
         assert_eq!(client.get_inbound_window_remaining(), 1000i128);
-        let p1_ok = sign_inbound_test(&env, &client, &keys, &src, 1, 0, 1000);
+        let p1_ok = crate::test_util::sign_inbound(&env, &client, &keys, &src, 1, 0, 1000);
         client.consume_inbound_message(&src, &1u64, &1000i128, &0u64, &p1_ok);
     }
 
@@ -1962,13 +1926,13 @@ mod tests {
     fn test_fail_closed_inbound_before_cap_set() {
         let env = fresh_env();
         env.mock_all_auths();
-        let keys = init_test_validators(&env, &client);
-        let (_contract_id, client, admin) = crate::test_util::setup_with_admin(&env);
+        let (_contract_id, client, admin, keys, _) =
+            crate::test_util::setup_with_validators(&env, b"unit_test_bridge");
         let src = default_source(&env);
         client.register_source_domain(&admin, &src);
 
         assert_eq!(client.get_inbound_window_remaining(), 0i128);
-        let p0 = sign_inbound_test(&env, &client, &keys, &src, 0, 0, 1);
+        let p0 = crate::test_util::sign_inbound(&env, &client, &keys, &src, 0, 0, 1);
         assert_eq!(
             client.try_consume_inbound_message(&src, &0u64, &1i128, &0u64, &p0),
             Err(Ok(BridgeError::InboundCapExceeded))
@@ -1999,23 +1963,17 @@ mod replay_protection_test {
     use super::*;
     use soroban_sdk::{testutils::Address as _, Address, Env};
 
-    fn setup_bridge() -> (Env, BridgeClient<'static>, Address, std::vec::Vec<ed25519_dalek::SigningKey>) {
     /// Helper: spin up a fresh bridge, initialize with an admin, configure inbound cap, and return the client.
+    fn setup_bridge() -> (
+        Env,
+        BridgeClient<'static>,
+        Address,
+        [ed25519_dalek::SigningKey; 3],
+    ) {
         let env = Env::default();
         env.mock_all_auths();
-        let keys: std::vec::Vec<ed25519_dalek::SigningKey> = (0..3u8)
-            .map(|i| {
-                let mut seed = [0u8; 32];
-                seed[0] = i + 1;
-                ed25519_dalek::SigningKey::from_bytes(&seed)
-            })
-            .collect();
-        let mut validators = soroban_sdk::Vec::new(&env);
-        for k in &keys {
-            validators.push_back(BytesN::from_array(&env, &k.verifying_key().to_bytes()));
-        }
-        client.initialize(&validators, &Bytes::from_slice(&env, b"replay_bridge"));
-        let (_contract_id, client, admin) = crate::test_util::setup_with_admin(&env);
+        let (_contract_id, client, admin, keys, _) =
+            crate::test_util::setup_with_validators(&env, b"replay_bridge");
         client.set_inbound_cap(&admin, &1_000_000_i128, &86_400_u64);
         (env, client, admin, keys)
     }
@@ -2028,18 +1986,7 @@ mod replay_protection_test {
         nonce: u64,
         amount: i128,
     ) -> soroban_sdk::Vec<(BytesN<32>, BytesN<64>)> {
-        use ed25519_dalek::Signer;
-        let payload = client.inbound_message_payload(src, &nonce, &0u64, &amount);
-        let payload_bytes: [u8; 32] = payload.into();
-        let mut proofs = soroban_sdk::Vec::new(env);
-        for k in keys {
-            let sig = k.sign(&payload_bytes);
-            proofs.push_back((
-                BytesN::from_array(env, &k.verifying_key().to_bytes()),
-                BytesN::from_array(env, &sig.to_bytes()),
-            ));
-        }
-        proofs
+        crate::test_util::sign_inbound(env, client, keys, src, nonce, 0u64, amount)
     }
 
     /// Helper: build a source domain with the given chain_id.
@@ -2078,11 +2025,23 @@ mod replay_protection_test {
         client.register_source_domain(&admin, &src);
 
         // First consumption succeeds.
-        let _id = client.consume_inbound_message(&src, &0u64, &10i128, &0u64, &sign_msg(&env, &client, &keys, &src, *&0u64, *&10i128));
+        let _id = client.consume_inbound_message(
+            &src,
+            &0u64,
+            &10i128,
+            &0u64,
+            &sign_msg(&env, &client, &keys, &src, 0u64, 10i128),
+        );
         assert!(client.is_message_consumed(&src, &0u64));
 
         // Second consumption of the same nonce is rejected.
-        let err = client.try_consume_inbound_message(&src, &0u64, &10i128, &0u64, &sign_msg(&env, &client, &keys, &src, *&0u64, *&10i128));
+        let err = client.try_consume_inbound_message(
+            &src,
+            &0u64,
+            &10i128,
+            &0u64,
+            &sign_msg(&env, &client, &keys, &src, 0u64, 10i128),
+        );
         assert!(
             matches!(err, Err(Ok(BridgeError::MessageAlreadyConsumed))),
             "expected MessageAlreadyConsumed on duplicate, got {:?}",
@@ -2098,7 +2057,13 @@ mod replay_protection_test {
 
         // Consume nonces 0..4 in order.
         for i in 0..5u64 {
-            let id = client.consume_inbound_message(&src, &i, &10i128, &0u64, &sign_msg(&env, &client, &keys, &src, *&i, *&10i128));
+            let id = client.consume_inbound_message(
+                &src,
+                &i,
+                &10i128,
+                &0u64,
+                &sign_msg(&env, &client, &keys, &src, i, 10i128),
+            );
             assert!(!id.is_empty());
             assert!(client.is_message_consumed(&src, &i));
         }
@@ -2116,7 +2081,13 @@ mod replay_protection_test {
 
         // A source with a different contract_id is unregistered.
         let other = source_different_contract(&env, 1);
-        let err = client.try_consume_inbound_message(&other, &0u64, &10i128, &0u64, &sign_msg(&env, &client, &keys, &other, *&0u64, *&10i128));
+        let err = client.try_consume_inbound_message(
+            &other,
+            &0u64,
+            &10i128,
+            &0u64,
+            &sign_msg(&env, &client, &keys, &other, 0u64, 10i128),
+        );
         assert!(
             matches!(err, Err(Ok(BridgeError::UnregisteredSource))),
             "expected UnregisteredSource for different contract, got {:?}",
@@ -2132,7 +2103,13 @@ mod replay_protection_test {
 
         // A source with a different network passphrase is unregistered.
         let other = source_different_network(&env, 1);
-        let err = client.try_consume_inbound_message(&other, &0u64, &10i128, &0u64, &sign_msg(&env, &client, &keys, &other, *&0u64, *&10i128));
+        let err = client.try_consume_inbound_message(
+            &other,
+            &0u64,
+            &10i128,
+            &0u64,
+            &sign_msg(&env, &client, &keys, &other, 0u64, 10i128),
+        );
         assert!(
             matches!(err, Err(Ok(BridgeError::UnregisteredSource))),
             "expected UnregisteredSource for different network, got {:?}",
@@ -2147,7 +2124,13 @@ mod replay_protection_test {
         client.register_source_domain(&admin, &src);
 
         let other = source(&env, 999);
-        let err = client.try_consume_inbound_message(&other, &0u64, &10i128, &0u64, &sign_msg(&env, &client, &keys, &other, *&0u64, *&10i128));
+        let err = client.try_consume_inbound_message(
+            &other,
+            &0u64,
+            &10i128,
+            &0u64,
+            &sign_msg(&env, &client, &keys, &other, 0u64, 10i128),
+        );
         assert!(
             matches!(err, Err(Ok(BridgeError::UnregisteredSource))),
             "expected UnregisteredSource for different chain_id, got {:?}",
@@ -2174,11 +2157,23 @@ mod replay_protection_test {
         client.register_source_domain(&admin, &src);
 
         // Wrong nonce: nonce 1 when expected is 0.
-        let err = client.try_consume_inbound_message(&src, &1u64, &10i128, &0u64, &sign_msg(&env, &client, &keys, &src, *&1u64, *&10i128));
+        let err = client.try_consume_inbound_message(
+            &src,
+            &1u64,
+            &10i128,
+            &0u64,
+            &sign_msg(&env, &client, &keys, &src, 1u64, 10i128),
+        );
         assert!(matches!(err, Err(Ok(BridgeError::UnexpectedNonce))));
 
         // Nonce 0 is still available for consumption.
-        let _id = client.consume_inbound_message(&src, &0u64, &10i128, &0u64, &sign_msg(&env, &client, &keys, &src, *&0u64, *&10i128));
+        let _id = client.consume_inbound_message(
+            &src,
+            &0u64,
+            &10i128,
+            &0u64,
+            &sign_msg(&env, &client, &keys, &src, 0u64, 10i128),
+        );
         assert!(client.is_message_consumed(&src, &0u64));
         assert_eq!(client.next_inbound_nonce(&src), 1u64);
     }
@@ -2189,7 +2184,13 @@ mod replay_protection_test {
         let src = source(&env, 1);
         // Do NOT register src.
 
-        let err = client.try_consume_inbound_message(&src, &0u64, &10i128, &0u64, &sign_msg(&env, &client, &keys, &src, *&0u64, *&10i128));
+        let err = client.try_consume_inbound_message(
+            &src,
+            &0u64,
+            &10i128,
+            &0u64,
+            &sign_msg(&env, &client, &keys, &src, 0u64, 10i128),
+        );
         assert!(matches!(err, Err(Ok(BridgeError::UnregisteredSource))));
 
         // Nonce is still 0 (no mutation).
@@ -2206,14 +2207,32 @@ mod replay_protection_test {
         client.register_source_domain(&admin, &src);
 
         // Consume nonce 0.
-        client.consume_inbound_message(&src, &0u64, &10i128, &0u64, &sign_msg(&env, &client, &keys, &src, *&0u64, *&10i128));
+        client.consume_inbound_message(
+            &src,
+            &0u64,
+            &10i128,
+            &0u64,
+            &sign_msg(&env, &client, &keys, &src, 0u64, 10i128),
+        );
 
         // Skip nonce 1, try nonce 2.
-        let err = client.try_consume_inbound_message(&src, &2u64, &10i128, &0u64, &sign_msg(&env, &client, &keys, &src, *&2u64, *&10i128));
+        let err = client.try_consume_inbound_message(
+            &src,
+            &2u64,
+            &10i128,
+            &0u64,
+            &sign_msg(&env, &client, &keys, &src, 2u64, 10i128),
+        );
         assert!(matches!(err, Err(Ok(BridgeError::UnexpectedNonce))));
 
         // Nonce 1 is still consumable.
-        client.consume_inbound_message(&src, &1u64, &10i128, &0u64, &sign_msg(&env, &client, &keys, &src, *&1u64, *&10i128));
+        client.consume_inbound_message(
+            &src,
+            &1u64,
+            &10i128,
+            &0u64,
+            &sign_msg(&env, &client, &keys, &src, 1u64, 10i128),
+        );
         assert_eq!(client.next_inbound_nonce(&src), 2u64);
     }
 
@@ -2221,7 +2240,7 @@ mod replay_protection_test {
 
     #[test]
     fn source_domain_limit_enforced() {
-        let (env, client, admin, keys) = setup_bridge();
+        let (env, client, admin, _keys) = setup_bridge();
 
         // Register up to the limit.
         for i in 0..MAX_SOURCE_DOMAINS {
@@ -2280,7 +2299,7 @@ mod replay_protection_test {
 
     #[test]
     fn register_source_is_idempotent() {
-        let (env, client, admin, keys) = setup_bridge();
+        let (env, client, admin, _keys) = setup_bridge();
         let src = source(&env, 1);
 
         client.register_source_domain(&admin, &src);
@@ -2291,7 +2310,7 @@ mod replay_protection_test {
 
     #[test]
     fn unregister_source_is_idempotent() {
-        let (env, client, admin, keys) = setup_bridge();
+        let (env, client, admin, _keys) = setup_bridge();
         let src = source(&env, 1);
 
         client.register_source_domain(&admin, &src);
@@ -2311,7 +2330,13 @@ mod replay_protection_test {
         client.register_source_domain(&admin, &src);
         client.unregister_source_domain(&admin, &src);
 
-        let err = client.try_consume_inbound_message(&src, &0u64, &10i128, &0u64, &sign_msg(&env, &client, &keys, &src, *&0u64, *&10i128));
+        let err = client.try_consume_inbound_message(
+            &src,
+            &0u64,
+            &10i128,
+            &0u64,
+            &sign_msg(&env, &client, &keys, &src, 0u64, 10i128),
+        );
         assert!(matches!(err, Err(Ok(BridgeError::UnregisteredSource))));
     }
 
@@ -2326,11 +2351,23 @@ mod replay_protection_test {
         client.register_source_domain(&admin, &src_b);
 
         // Consume nonce 0 from source A.
-        client.consume_inbound_message(&src_a, &0u64, &10i128, &0u64, &sign_msg(&env, &client, &keys, &src_a, *&0u64, *&10i128));
+        client.consume_inbound_message(
+            &src_a,
+            &0u64,
+            &10i128,
+            &0u64,
+            &sign_msg(&env, &client, &keys, &src_a, 0u64, 10i128),
+        );
 
         // Source B still starts at nonce 0.
         assert_eq!(client.next_inbound_nonce(&src_b), 0u64);
-        client.consume_inbound_message(&src_b, &0u64, &10i128, &0u64, &sign_msg(&env, &client, &keys, &src_b, *&0u64, *&10i128));
+        client.consume_inbound_message(
+            &src_b,
+            &0u64,
+            &10i128,
+            &0u64,
+            &sign_msg(&env, &client, &keys, &src_b, 0u64, 10i128),
+        );
 
         // Source A nonce 0 is consumed; source B nonce 0 is also consumed.
         assert!(client.is_message_consumed(&src_a, &0u64));
@@ -2353,7 +2390,13 @@ mod replay_protection_test {
         let precomputed = client.compute_message_id(&src, &0u64);
 
         // Consume the message.
-        let consumed = client.consume_inbound_message(&src, &0u64, &10i128, &0u64, &sign_msg(&env, &client, &keys, &src, *&0u64, *&10i128));
+        let consumed = client.consume_inbound_message(
+            &src,
+            &0u64,
+            &10i128,
+            &0u64,
+            &sign_msg(&env, &client, &keys, &src, 0u64, 10i128),
+        );
 
         assert_eq!(precomputed, consumed);
     }

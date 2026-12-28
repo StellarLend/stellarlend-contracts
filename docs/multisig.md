@@ -346,7 +346,6 @@ The `stellarlend-multisig` crate ships several `#[cfg(test)]` modules:
 | `tests` (in `lib.rs`)       | Core lifecycle: initialize, create, approve, execute, cancel |
 | `quorum_edge_test`          | Quorum boundary conditions and deduplication     |
 | `signer_cooldown_test`      | Signer-set rotation edge cases                   |
-| `action_allowlist_test`     | `ProposalAction` variant dispatch correctness    |
 | `upgrade_e2e_test`          | End-to-end upgrade via `InvokeContract`          |
 | `execution_router_test`     | `dispatch_action` routing for all action variants |
 

@@ -1409,10 +1409,9 @@ mod invoke_contract_with_args_test;
 
 // Pre-existing test modules from an older API version - not wired until
 // updated to match the current contract interface:
-// quorum_edge_test, cross_contract_error_test, invoke_contract_with_args_test.
-// Note: boundary_conditions_test.rs contains placeholder code and is not yet wired.
-// Note: action_allowlist_test.rs tests removed functionality and is not wired.
-// Note: bounds.rs is not a test file (enforcing its limits tracked separately).
+// quorum_edge_test, upgrade_e2e_test, cross_contract_error_test,
+// invoke_contract_with_args_test.
+// bounds.rs contains unit tests for its validation helpers.
 
 #[cfg(test)]
 mod cross_contract_error_test;

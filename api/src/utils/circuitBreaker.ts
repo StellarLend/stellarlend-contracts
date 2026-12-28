@@ -114,7 +114,10 @@ export class CircuitBreaker {
     };
   }
 
-  public async exec<T>(fn: () => Promise<T>): Promise<T> {
+  public async exec<T>(
+    fn: () => Promise<T>,
+    opts?: { isFailure?: (err: unknown) => boolean }
+  ): Promise<T> {
     const state = this.getState();
     if (state === 'OPEN') {
       throw new Error('Circuit is open');
@@ -125,7 +128,8 @@ export class CircuitBreaker {
       this.record(true);
       return res;
     } catch (err) {
-      this.record(false);
+      const countsAsFailure = opts?.isFailure ? opts.isFailure(err) : true;
+      this.record(!countsAsFailure);
       throw err;
     }
   }

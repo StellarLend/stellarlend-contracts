@@ -78,7 +78,7 @@ fn test_floor_zero_allows_full_withdrawal() {
 fn test_floor_zero_does_not_reject_swap() {
     let (_env, client, _token_a, _token_b, lp) = setup_with_liquidity();
     let (ra0, rb0) = client.get_reserves();
-    assert!(client.swap_a_for_b(&lp, &INIT_A, &0) > 0);
+    assert!(client.swap_a_for_b(&lp, &INIT_A, &0, &u64::MAX) > 0);
     let (ra1, rb1) = client.get_reserves();
     assert!(rb1 < rb0, "swap A→B should have reduced reserve_b");
     assert!(ra1 > ra0, "swap A→B should have grown reserve_a");
@@ -227,7 +227,7 @@ fn test_swap_a_for_b_below_floor_b_rejected() {
     // The swap itself needs the trader's auth now.
     env.mock_all_auths();
 
-    let err = client.try_swap_a_for_b(&lp, &2_000_000_i128, &0);
+    let err = client.try_swap_a_for_b(&lp, &2_000_000_i128, &0, &u64::MAX);
     assert!(
         matches!(err, Err(Ok(AmmPoolError::BelowMinLiquidity))),
         "expected BelowMinLiquidity on A→B, got {:?}",
@@ -253,7 +253,7 @@ fn test_swap_a_for_b_above_floor_b_allowed() {
     env.mock_all_auths();
 
     // amount_in = 1_000 → amount_out ≈ 1_500 → new_rb above floor.
-    assert!(client.swap_a_for_b(&lp, &1_000_i128, &0) > 0);
+    assert!(client.swap_a_for_b(&lp, &1_000_i128, &0, &u64::MAX) > 0);
     let (_ra, rb) = client.get_reserves();
     assert!(
         rb >= 2_500_000,
@@ -286,7 +286,7 @@ fn test_swap_b_for_a_below_floor_a_rejected() {
     // The swap itself needs the trader's auth now.
     env.mock_all_auths();
 
-    let err = client.try_swap_b_for_a(&lp, &3_000_000_i128, &0);
+    let err = client.try_swap_b_for_a(&lp, &3_000_000_i128, &0, &u64::MAX);
     assert!(
         matches!(err, Err(Ok(AmmPoolError::BelowMinLiquidity))),
         "expected BelowMinLiquidity on B→A, got {:?}",
@@ -312,7 +312,7 @@ fn test_swap_b_for_a_above_floor_a_allowed() {
     env.mock_all_auths();
 
     // amount_in = 1_000 → amount_out ≈ 333 → new_ra above floor.
-    assert!(client.swap_b_for_a(&lp, &1_000_i128, &0) > 0);
+    assert!(client.swap_b_for_a(&lp, &1_000_i128, &0, &u64::MAX) > 0);
     let (ra, _rb) = client.get_reserves();
     assert!(
         ra >= 1_500_000,
@@ -330,7 +330,7 @@ fn test_k_invariant_non_decreasing_on_swap() {
     let (_env, client, _token_a, _token_b, lp) = setup_with_liquidity();
     let (ra0, rb0) = client.get_reserves();
     let k0 = ra0.checked_mul(rb0).unwrap();
-    let _ = client.swap_a_for_b(&lp, &10_000_i128, &0);
+    let _ = client.swap_a_for_b(&lp, &10_000_i128, &0, &u64::MAX);
     let (ra1, rb1) = client.get_reserves();
     let k1 = ra1.checked_mul(rb1).unwrap();
     assert!(

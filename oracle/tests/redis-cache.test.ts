@@ -115,4 +115,70 @@ describe('RedisPriceCache', () => {
         warning.mockRestore();
         await cache.close();
     });
+
+    it('covers setPriceIfNewer, hasPrice, recover, getStats, clear, and expired deletes', async () => {
+        const client = new RedisStub();
+        const cache = new RedisPriceCache(60, 60, {
+            redisUrl: 'redis://localhost:6379',
+            client: client.asClient(),
+        });
+        await cache.connect();
+
+        const now = Date.now();
+        expect(cache.setPriceIfNewer('XLM', 100n, now)).toBe(true);
+        expect(cache.setPriceIfNewer('XLM', 90n, now - 1000)).toBe(false);
+        expect(cache.hasPrice('XLM')).toBe(true);
+        expect(cache.getStats().size).toBe(1);
+        expect(cache.recover()).toBe(0);
+
+        // Already-expired entries delete from Redis instead of persisting.
+        cache.setPrice('OLD', 1n, 1, now - 1_000_000);
+        expect(cache.setPriceIfNewer('OLD2', 1n, now - 1_000_000, 1)).toBe(true);
+
+        cache.clear();
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(cache.getStats().size).toBe(0);
+        await cache.close();
+    });
+
+    it('handles invalid persisted entries, connect errors, ready recovery, and close edge cases', async () => {
+        const client = new RedisStub();
+        client.values.set('stellarlend:oracle:price:BAD_JSON', '{not-json');
+        client.values.set('stellarlend:oracle:price:BAD_SHAPE', JSON.stringify({ price: 'abc' }));
+        client.values.set(
+            'stellarlend:oracle:price:EXPIRED',
+            JSON.stringify({ price: '10', updatedAt: 1, ttlSeconds: 1, staleExpiresAt: 2 }),
+        );
+        const cache = new RedisPriceCache(60, 300, {
+            redisUrl: 'redis://localhost:6379',
+            client: client.asClient(),
+        });
+        await cache.connect();
+        expect(cache.getStats().size).toBe(0);
+
+        // Emit error then ready to exercise recovery path.
+        client.emit('error', new Error('blip'));
+        expect(cache.getStatus().degraded).toBe(true);
+        client.emit('ready');
+        expect(cache.getStatus().degraded).toBe(false);
+
+        // Quit failure falls back to disconnect.
+        vi.spyOn(client, 'quit').mockRejectedValueOnce(new Error('quit failed'));
+        await cache.close();
+        // Double close and connect after close are no-ops.
+        await cache.close();
+        await cache.connect();
+
+        // Connect failure marks degraded; close when status !== ready disconnects.
+        const failing = new RedisStub();
+        vi.spyOn(failing, 'connect').mockRejectedValueOnce(new Error('dial failed'));
+        const c2 = new RedisPriceCache(60, 300, {
+            redisUrl: 'redis://localhost:6379',
+            client: failing.asClient(),
+        });
+        await c2.connect();
+        expect(c2.getStatus().degraded).toBe(true);
+        await c2.close();
+    });
 });

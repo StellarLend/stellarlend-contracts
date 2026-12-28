@@ -75,7 +75,7 @@ mod price_impact_tests {
         let (_env, client, _admin, trader) = setup(1_000, 1_000);
         // ~50 % of reserve_a — huge price impact
         let out = client
-            .try_swap_a_for_b(&trader, &500, &0)
+            .try_swap_a_for_b(&trader, &500, &0, &u64::MAX)
             .expect("contract invocation failed")
             .expect("swap_a_for_b must succeed while the guard is disabled");
         assert!(out > 0);
@@ -91,7 +91,7 @@ mod price_impact_tests {
         assert_eq!(client.get_max_impact_bps(), IMPACT_GUARD_DISABLED);
 
         let out = client
-            .try_swap_a_for_b(&trader, &800, &0)
+            .try_swap_a_for_b(&trader, &800, &0, &u64::MAX)
             .expect("contract invocation failed")
             .expect("swap_a_for_b must succeed while the guard is explicitly disabled");
         assert!(out > 0);
@@ -116,7 +116,7 @@ mod price_impact_tests {
         // Set the cap 10 bps higher than the actual impact
         client.set_max_impact_bps(&admin, &((impact + 10) as u32));
         let out = client
-            .try_swap_a_for_b(&trader, &amount_in, &0)
+            .try_swap_a_for_b(&trader, &amount_in, &0, &u64::MAX)
             .expect("contract invocation failed")
             .expect("swap_a_for_b must succeed when the impact is under the cap");
 
@@ -149,7 +149,7 @@ mod price_impact_tests {
 
         client.set_max_impact_bps(&admin, &(impact as u32));
         let out = client
-            .try_swap_a_for_b(&trader, &amount_in, &0)
+            .try_swap_a_for_b(&trader, &amount_in, &0, &u64::MAX)
             .expect("contract invocation failed")
             .expect("swap_a_for_b must succeed when the impact equals the cap");
         assert!(out > 0);
@@ -173,7 +173,7 @@ mod price_impact_tests {
         // Cap is 1 bps below the actual impact
         client.set_max_impact_bps(&admin, &((impact - 1) as u32));
 
-        let res = client.try_swap_a_for_b(&trader, &amount_in, &0);
+        let res = client.try_swap_a_for_b(&trader, &amount_in, &0, &u64::MAX);
         assert_eq!(res, Err(Ok(AmmPoolError::PriceImpactExceeded)));
         assert_eq!(client.get_reserves(), (ra, rb));
     }
@@ -183,7 +183,7 @@ mod price_impact_tests {
     fn over_bound_swap_rejected_b_for_a() {
         let (_env, client, admin, trader) = setup(1_000, 1_000);
         client.set_max_impact_bps(&admin, &50_u32);
-        let res = client.try_swap_b_for_a(&trader, &500, &0);
+        let res = client.try_swap_b_for_a(&trader, &500, &0, &u64::MAX);
         assert_eq!(res, Err(Ok(AmmPoolError::PriceImpactExceeded)));
         assert_eq!(client.get_reserves(), (1_000, 1_000));
     }
@@ -199,7 +199,7 @@ mod price_impact_tests {
         let (ra_before, rb_before) = client.get_reserves();
         // tiny swap ~0.5 %
         let out = client
-            .try_swap_a_for_b(&trader, &5, &0)
+            .try_swap_a_for_b(&trader, &5, &0, &u64::MAX)
             .expect("contract invocation failed")
             .expect("swap_a_for_b must succeed under a wide cap");
         let (ra_after, rb_after) = client.get_reserves();
@@ -242,7 +242,7 @@ mod price_impact_tests {
         client.set_max_impact_bps(&admin, &50_u32);
         // amount_in = 50 → impact ≈ 50 / 1_000_050 * 10_000 ≈ 0.5 bps → passes
         let out = client
-            .try_swap_a_for_b(&trader, &50, &0)
+            .try_swap_a_for_b(&trader, &50, &0, &u64::MAX)
             .expect("contract invocation failed")
             .expect("swap_a_for_b must succeed under a tight-but-passing cap");
         assert!(out > 0);
@@ -254,7 +254,7 @@ mod price_impact_tests {
 
         client.set_max_impact_bps(&admin, &50_u32);
         // amount_in = 10_000 → impact ≈ 100 bps → fails 50 bps cap.
-        let res = client.try_swap_a_for_b(&trader, &10_000, &0);
+        let res = client.try_swap_a_for_b(&trader, &10_000, &0, &u64::MAX);
         assert_eq!(res, Err(Ok(AmmPoolError::PriceImpactExceeded)));
     }
 }

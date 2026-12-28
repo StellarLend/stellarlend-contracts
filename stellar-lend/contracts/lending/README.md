@@ -63,6 +63,20 @@ The table below reflects the **shipping** surface of `src/lib.rs` as of this bra
 | `liquidate` | `(env, liquidator: Address, borrower: Address, amount: i128) → Result<i128, LendingError>` | `liquidator` | Actual debt repaid | Repays up to 50% of an undercollateralized borrower's debt and seizes proportional collateral (+ 10% bonus). Reverts if position is healthy (`hf >= 10000`). |
 | `receive` | `(env, token_asset: Address, from: Address, amount: i128, payload: Vec<Val>) → Result<(), LendingError>` | `from` | — | Pulls approved tokens and dispatches a versioned `deposit` or `repay` payload. |
 
+### Cross-Asset Operations
+
+| Function | Signature | Auth | Returns | Errors |
+|---|---|---|---|---|
+| `deposit_collateral_asset` | `(env, user: Address, asset: Address, amount: i128) → Result<i128, LendingError>` | `user` | New collateral balance | `NotInitialized`, `InvalidAmount`, `AssetNotConfigured`, `SupplyCapExceeded`, `Overflow` |
+| `borrow_asset` | `(env, user: Address, asset: Address, amount: i128) → Result<i128, LendingError>` | `user` | Updated debt principal | `NotInitialized`, `InvalidAmount`, `AssetNotConfigured`, `BelowMinimumBorrow`, `PriceFeedNotFound`, `StaleOracleTimestamp`, `LtvExceeded`, `HealthFactorTooLow`, `DebtCeilingExceeded`, `BorrowCapExceeded`, `Overflow` |
+| `repay_asset` | `(env, user: Address, asset: Address, amount: i128) → Result<i128, LendingError>` | `user` | Remaining debt principal | `NotInitialized`, `InvalidAmount`, `AssetNotConfigured`, `Overflow` |
+| `withdraw_asset` | `(env, user: Address, asset: Address, amount: i128) → Result<i128, LendingError>` | `user` | New collateral balance | `NotInitialized`, `InvalidAmount`, `AssetNotConfigured`, `PriceFeedNotFound`, `StaleOracleTimestamp`, `HealthFactorTooLow`, `Overflow` |
+
+These operations manage collateral and debt independently for each asset while
+using the aggregate cross-asset health factor for borrowing and withdrawal
+checks. They emit `CrossDepositEvent`, `CrossBorrowEvent`, `CrossRepayEvent`,
+and `CrossWithdrawEvent` respectively.
+
 ### Flash Loans
 
 | Function | Signature | Auth | Description |
@@ -83,6 +97,7 @@ The table below reflects the **shipping** surface of `src/lib.rs` as of this bra
 | `get_health_factor` | `(env, user: Address) → i128` | `i128` | Convenience health-factor view using the same liquidation threshold scale; returns the no-debt sentinel when debt is zero. |
 | `get_protocol_metrics` | `(env) → ProtocolMetrics` | `{ total_borrow: i128, total_supply: i128, utilization_bps: i128, ledger: u32 }` | Returns aggregate borrow/supply utilization and the current ledger sequence. |
 | `get_rate_model_diagnostics` | `(env) → RateModelDiagnostics` | `RateModelDiagnostics` | Returns structured, read-only diagnostics for the borrow-rate pipeline. |
+| `get_emergency_state` | `(env) → Option<EmergencyState>` | `Option<EmergencyState>` | Returns the current emergency state, or `None` before initialization. |
 
 ### Oracle Price Controls
 
@@ -157,33 +172,29 @@ Normal ──► Shutdown ──► Recovery ──► Normal
 | `LendingError::PositionHealthy` | 1011 | Liquidation rejected — health factor is sufficient. |
 | `LendingError::DebtCeilingExceeded` | 2001 | Borrow would exceed the global debt ceiling. |
 | `LendingError::DepositCapExceeded` | 2002 | Deposit would exceed the total deposit cap. |
+| `LendingError::BorrowCapExceeded` | 2003 | Cross-asset borrow would exceed the configured per-asset borrow cap. |
 | `LendingError::InvalidFeeBps` | 2005 | Flash loan fee is outside the permitted range. |
 | `LendingError::InsufficientCollateral` | 2007 | Collateral is too low for the requested operation. |
 | `LendingError::SelfLiquidation` | 2008 | Liquidation rejected because the caller is also the borrower. |
+| `LendingError::SupplyCapExceeded` | 2018 | Cross-asset deposit would exceed the configured per-asset supply cap. |
+| `LendingError::LtvExceeded` | 2019 | Cross-asset borrow would exceed the user's loan-to-value capacity. |
+| `LendingError::AssetNotConfigured` | 3001 | The asset has no configured risk parameters. |
+| `LendingError::PriceFeedNotFound` | 3002 | A required asset price is missing or non-positive. |
+| `LendingError::HealthFactorTooLow` | 3003 | The operation would leave the aggregate position below a healthy factor. |
 | `LendingError::InvalidOracleSignature` | 5001 | Oracle price update signature is invalid. |
-| `LendingError::StaleOracleTimestamp` | 5002 | Oracle price update is too old. |
+| `LendingError::StaleOracleTimestamp` | 5002 | A required asset price is stale or has a future timestamp. |
 | `LendingError::OraclePubkeyNotSet` | 5003 | Oracle public key is missing from storage. |
-| `LendingError::UpgradeNotInitialized` | 3001 | Upgrade governance has not been initialized. |
-| `LendingError::ProposalNotFound` | 3002 | Unknown upgrade proposal id. |
-| `LendingError::ProposalNotReady` | 3003 | Timelock has not elapsed. |
-| `LendingError::ProposalExpired` | 3004 | Proposal expiry ledger has passed. |
-| `LendingError::ProposalAlreadyExecuted` | 3005 | Proposal was already executed. |
-| `LendingError::AlreadyApproved` | 3006 | Duplicate approval from the same signer. |
-| `LendingError::InsufficientUpgradeApprovals` | 3007 | Approval threshold not met. |
-| `LendingError::InvalidUpgradeVersion` | 3008 | Proposed version is not greater than the current version. |
-| `LendingError::ApproverNotFound` | 3009 | Approver is not in the configured set. |
-| `LendingError::MaxApproversReached` | 3010 | Approver set is at capacity. |
-| `LendingError::InvalidUpgradeConfig` | 3011 | Invalid upgrade configuration (e.g. zero threshold). |
-
----
-
-## 🔮 Planned Features
-
-The functions listed below appear in older documentation but are **not yet implemented** in `src/lib.rs`. They are tracked for future milestones.
-
-| Function | Description |
-|---|---|
-| `deposit_collateral(env, user, asset, amount)` | Multi-asset collateral support. |
+| `LendingError::UpgradeNotInitialized` | 4001 | Upgrade governance has not been initialized. |
+| `LendingError::ProposalNotFound` | 4002 | Unknown upgrade proposal id. |
+| `LendingError::ProposalNotReady` | 4003 | Timelock has not elapsed. |
+| `LendingError::ProposalExpired` | 4004 | Proposal expiry ledger has passed. |
+| `LendingError::ProposalAlreadyExecuted` | 4005 | Proposal was already executed. |
+| `LendingError::AlreadyApproved` | 4006 | Duplicate approval from the same signer. |
+| `LendingError::InsufficientUpgradeApprovals` | 4007 | Approval threshold not met. |
+| `LendingError::InvalidUpgradeVersion` | 4008 | Proposed version is not greater than the current version. |
+| `LendingError::ApproverNotFound` | 4009 | Approver is not in the configured set. |
+| `LendingError::MaxApproversReached` | 4010 | Approver set is at capacity. |
+| `LendingError::InvalidUpgradeConfig` | 4011 | Invalid upgrade configuration (e.g. zero threshold). |
 
 ---
 
@@ -211,6 +222,10 @@ All events carry a `schema_version` field for safe decoding across contract upgr
 - **BorrowEvent**: Emitted when a user borrows against collateral. Contains user address, amount borrowed, new debt principal, and timestamp.
 - **RepayEvent**: Emitted when a user repays debt. Contains user address, amount repaid, new debt principal, and timestamp.
 - **LiquidateEvent**: Emitted when a liquidator liquidates an undercollateralized position. Contains liquidator address, borrower address, repaid debt amount, seized collateral amount, borrower's remaining debt, borrower's remaining collateral, and timestamp.
+- **CrossDepositEvent**: Emitted when `deposit_collateral_asset` succeeds. Contains `schema_version`, user, asset, and amount.
+- **CrossBorrowEvent**: Emitted when `borrow_asset` succeeds. Contains `schema_version`, user, asset, and borrowed amount.
+- **CrossRepayEvent**: Emitted when `repay_asset` succeeds. Contains `schema_version`, user, asset, and amount.
+- **CrossWithdrawEvent**: Emitted when `withdraw_asset` succeeds. Contains `schema_version`, user, asset, and amount.
 
 ### Event Guarantees
 
@@ -223,6 +238,8 @@ All events carry a `schema_version` field for safe decoding across contract upgr
 
 For detailed guidance on consuming these events in indexers and handling schema migrations, see:
 - [Event Schema Versioning Guide](../../../docs/EVENT_SCHEMA_VERSIONING.md)
+- [Cross-Asset Health Factor Specification](CROSS_ASSET_HEALTH.md)
+- [Cross-Asset Borrow Cap](CROSS_ASSET_BORROW_CAP.md)
 
 Example: Decoding a DepositEvent in TypeScript
 ```typescript

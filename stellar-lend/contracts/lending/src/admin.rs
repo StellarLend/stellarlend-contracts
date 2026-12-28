@@ -79,7 +79,11 @@ pub(crate) fn check_emergency_status(env: &Env, action: ProtocolAction) -> Resul
 
 pub(crate) fn propose_admin(env: &Env, new_admin: Address) -> Result<(), LendingError> {
     require_initialized(env)?;
-    let current_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+    let current_admin: Address = env
+        .storage()
+        .instance()
+        .get(&DataKey::Admin)
+        .ok_or(LendingError::NotInitialized)?;
     current_admin.require_auth();
     env.storage()
         .instance()
@@ -90,7 +94,11 @@ pub(crate) fn propose_admin(env: &Env, new_admin: Address) -> Result<(), Lending
 
 pub(crate) fn accept_admin(env: &Env) -> Result<(), LendingError> {
     require_initialized(env)?;
-    let old_admin: Address = env.storage().instance().get(&DataKey::Admin).unwrap();
+    let old_admin: Address = env
+        .storage()
+        .instance()
+        .get(&DataKey::Admin)
+        .ok_or(LendingError::NotInitialized)?;
     let pending_admin: Address = env
         .storage()
         .instance()

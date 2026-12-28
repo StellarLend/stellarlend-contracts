@@ -5,13 +5,13 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { BinanceProvider, createBinanceProvider } from '../src/providers/binance.js';
 
+import { createMockAxiosError } from './helpers/axios-mock.js';
+
 // Mock axios
-vi.mock('axios', () => ({
-    default: {
-        get: vi.fn(),
-        isAxiosError: vi.fn(),
-    },
-}));
+vi.mock('axios', async () => {
+    const { createAxiosMock } = await import('./helpers/axios-mock.js');
+    return { default: createAxiosMock() };
+});
 
 import axios from 'axios';
 const mockedAxios = vi.mocked(axios);
@@ -20,12 +20,15 @@ describe('BinanceProvider', () => {
     let provider: BinanceProvider;
 
     beforeEach(() => {
+        vi.useFakeTimers();
+        vi.setSystemTime(1705900000000);
         provider = createBinanceProvider();
         vi.clearAllMocks();
         mockedAxios.isAxiosError.mockReturnValue(false);
     });
 
     afterEach(() => {
+        vi.useRealTimers();
         vi.restoreAllMocks();
     });
 
@@ -113,23 +116,20 @@ describe('BinanceProvider', () => {
             await expect(provider.fetchPrice('XLM')).rejects.toThrow();
         });
 
-        it('should handle zero price as a boundary value', async () => {
+        it('should reject zero price', async () => {
             mockedAxios.get.mockResolvedValueOnce({
                 data: { symbol: 'XLMUSDT', lastPrice: '0.00000000', closeTime: 1705900000000, quoteVolume: '0.00' },
             });
 
-            const result = await provider.fetchPrice('XLM');
-            expect(result.price).toBe(0);
-            expect(result.volume24h).toBe(0n);
+            await expect(provider.fetchPrice('XLM')).rejects.toThrow(/invalid price/i);
         });
 
-        it('should handle negative price as a boundary value', async () => {
+        it('should reject negative price', async () => {
             mockedAxios.get.mockResolvedValueOnce({
                 data: { symbol: 'XLMUSDT', lastPrice: '-1.00000000', closeTime: 1705900000000, quoteVolume: '1.00' },
             });
 
-            const result = await provider.fetchPrice('XLM');
-            expect(result.price).toBe(-1);
+            await expect(provider.fetchPrice('XLM')).rejects.toThrow(/invalid price/i);
         });
 
         it('should handle very large quoteVolume without precision loss', async () => {
@@ -142,10 +142,7 @@ describe('BinanceProvider', () => {
         });
 
         it('should propagate axios error with response status', async () => {
-            const axiosErr = Object.assign(new Error('Request failed with status code 429'), {
-                isAxiosError: true,
-                response: { status: 429, data: { msg: 'rate limited' } },
-            });
+            const axiosErr = createMockAxiosError(429, {}, { msg: 'rate limited' });
             mockedAxios.isAxiosError.mockReturnValue(true);
             mockedAxios.get.mockRejectedValueOnce(axiosErr);
 
@@ -153,10 +150,7 @@ describe('BinanceProvider', () => {
         });
 
         it('should not leak sensitive data in thrown error messages', async () => {
-            const axiosErr = Object.assign(new Error('Request failed with status code 401'), {
-                isAxiosError: true,
-                response: { status: 401, data: { apiKey: 'SECRET-API-KEY' } },
-            });
+            const axiosErr = createMockAxiosError(401, {}, { apiKey: 'SECRET-API-KEY' });
             mockedAxios.isAxiosError.mockReturnValue(true);
             mockedAxios.get.mockRejectedValueOnce(axiosErr);
 
@@ -210,8 +204,8 @@ describe('BinanceProvider', () => {
         });
 
         it('should handle concurrent fetches for different assets', async () => {
-            mockedAxios.get.mockImplementation(async (_url: string, config: { params?: { symbol?: string } }) => {
-                const symbol = config?.params?.symbol ?? 'XLMUSDT';
+            mockedAxios.get.mockImplementation(async (url: string) => {
+                const symbol = new URL(url).searchParams.get('symbol') ?? 'XLMUSDT';
                 const map: Record<string, string> = {
                     XLMUSDT: '0.15',
                     BTCUSDT: '50000',
