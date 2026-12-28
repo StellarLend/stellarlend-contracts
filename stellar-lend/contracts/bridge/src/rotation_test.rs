@@ -12,6 +12,8 @@
 /// | Churn above `set_max_churn` rejected | `churn_above_limit_rejected` |
 /// | `max_churn = 0` means unlimited | `max_churn_zero_means_unlimited` |
 /// | Quorum proof from old set required | `outsider_proof_rejected`, `insufficient_quorum_rejected` |
+extern crate std;
+
 #[cfg(test)]
 use super::*;
 

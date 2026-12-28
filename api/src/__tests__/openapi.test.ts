@@ -61,7 +61,7 @@ function collectMountedRoutes(stack: ExpressLayer[], prefix = ''): Set<string> {
       for (const path of paths) {
         for (const [method, enabled] of Object.entries(layer.route.methods)) {
           if (enabled && routeMethods.has(method)) {
-            mountedRoutes.add(`${method.toUpperCase()} ${prefix}${openApiPath(path)}`);
+            mountedRoutes.add(`${method.toUpperCase()} ${openApiPath(`${prefix}${path}`)}`);
           }
         }
       }
