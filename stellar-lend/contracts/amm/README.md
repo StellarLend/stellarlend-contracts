@@ -47,7 +47,8 @@ client.add_liquidity(
 // `SlippageExceeded` if the output is below `min_amount_out`.
 // Reserves equal the pool's token balances (fees stay inside the reserves);
 // fee-on-transfer tokens are unsupported.
-let out = client.swap_a_for_b(&trader, &100_i128, &min_amount_out);
+let deadline = u64::MAX;
+let out = client.swap_a_for_b(&trader, &100_i128, &min_amount_out, &deadline);
 
 // Flash swap (two ops in a single multi-op transaction)
 client.flash_swap_a_for_b(&100_i128, &30_i128, &Bytes::new(&env));

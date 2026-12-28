@@ -59,7 +59,7 @@ fn liquidity_and_swap_writes_receive_persistent_ttl() {
     client.init_pool(&trader, &1_000_000, &1_000_000, &token_a, &token_b);
     crate::swap_test_util::fund_pool(&env, &contract_id, &token_a, &token_b, 1_000_000, 1_000_000);
     client.add_liquidity(&trader, &10_000, &10_000, &0, &0, &0, &u64::MAX);
-    client.swap_a_for_b(&trader, &1_000, &0);
+    client.swap_a_for_b(&trader, &1_000, &0, &u64::MAX);
 
     env.as_contract(&contract_id, || {
         assert!(env.storage().persistent().get_ttl(&("pool", "a")) > 0);
