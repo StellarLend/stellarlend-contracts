@@ -53,7 +53,7 @@ impl UpgradeTargetContract {
 fn make_env() -> Env {
     let env = Env::default();
     env.mock_all_auths();
-    env.ledger().set_sequence_number(START_LEDGER);
+    env.ledger().set_sequence_number(START_LEDGER as u32);
     env
 }
 
@@ -123,7 +123,7 @@ fn assert_timelock_nonce_and_replay(
 ) {
     let executable_at = START_LEDGER + INITIAL_DELAY as u64;
 
-    env.ledger().set_sequence_number(executable_at - 1);
+    env.ledger().set_sequence_number((executable_at - 1) as u32);
     assert_eq!(
         client.try_execute_proposal(caller, &id, payload_hash),
         Err(Ok(MultisigError::TimelockNotElapsed))
@@ -131,7 +131,7 @@ fn assert_timelock_nonce_and_replay(
     assert_eq!(client.get_proposal(&id).status, ProposalStatus::Passed);
     assert!(!client.is_nonce_consumed(&nonce));
 
-    env.ledger().set_sequence_number(executable_at);
+    env.ledger().set_sequence_number(executable_at as u32);
     assert_eq!(
         client.try_execute_proposal(caller, &id, payload_hash),
         Ok(Ok(()))
@@ -139,7 +139,7 @@ fn assert_timelock_nonce_and_replay(
     assert_eq!(client.get_proposal(&id).status, ProposalStatus::Executed);
     assert!(client.is_nonce_consumed(&nonce));
 
-    env.ledger().set_sequence_number(executable_at + 1);
+    env.ledger().set_sequence_number((executable_at + 1) as u32);
     assert_eq!(
         client.try_execute_proposal(reexecute_caller, &id, payload_hash),
         Err(Ok(MultisigError::AlreadyExecuted))
@@ -299,7 +299,7 @@ fn test_upgrade_e2e_execute_rejects_payload_hash_mismatch() {
     let (id, nonce) = create_and_pass(&env, &client, &signers, &action, &payload_hash);
 
     env.ledger()
-        .set_sequence_number(START_LEDGER + INITIAL_DELAY as u64);
+        .set_sequence_number((START_LEDGER + INITIAL_DELAY as u64) as u32);
     let caller = signers.get(0).unwrap();
     assert_eq!(
         client.try_execute_proposal(&caller, &id, &wrong_hash),
@@ -326,7 +326,7 @@ fn test_upgrade_e2e_execute_with_scoped_signer_auth() {
 
     let caller = signers.get(0).unwrap();
     env.ledger()
-        .set_sequence_number(START_LEDGER + INITIAL_DELAY as u64);
+        .set_sequence_number((START_LEDGER + INITIAL_DELAY as u64) as u32);
 
     env.mock_auths(&[MockAuth {
         address: &caller,
@@ -360,7 +360,7 @@ fn test_upgrade_e2e_execute_without_signer_auth_panics() {
 
     let caller = signers.get(0).unwrap();
     env.ledger()
-        .set_sequence_number(START_LEDGER + INITIAL_DELAY as u64);
+        .set_sequence_number((START_LEDGER + INITIAL_DELAY as u64) as u32);
 
     env.mock_auths(&[]);
     client.execute_proposal(&caller, &id, &payload_hash);

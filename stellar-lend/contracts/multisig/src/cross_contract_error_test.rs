@@ -171,7 +171,7 @@ fn target_contract_error_reverts_execution() {
         b"err_hash",
     );
     let nonce = client.get_proposal_nonce(&id);
-    let events_before = env.events().all().len();
+    let events_before = env.events().all().events().len();
 
     let res = client.try_execute_proposal(&signers.get(0).unwrap(), &id, &payload_hash);
     assert_eq!(
@@ -184,7 +184,7 @@ fn target_contract_error_reverts_execution() {
     // Proposal remains Passed, nonce is not consumed, and no execution event was emitted.
     assert_eq!(client.get_proposal(&id).status, ProposalStatus::Passed);
     assert!(!client.is_nonce_consumed(&nonce));
-    assert_eq!(env.events().all().len(), events_before);
+    assert_eq!(env.events().all().events().len(), events_before);
     assert_eq!(target_client.get_call_count(), 0);
 }
 
@@ -206,7 +206,7 @@ fn target_panic_reverts_execution() {
         b"panic_hash",
     );
     let nonce = client.get_proposal_nonce(&id);
-    let events_before = env.events().all().len();
+    let events_before = env.events().all().events().len();
 
     let res = client.try_execute_proposal(&signers.get(0).unwrap(), &id, &payload_hash);
     assert_eq!(res, Err(Err(InvokeError::Abort)));
@@ -214,7 +214,7 @@ fn target_panic_reverts_execution() {
     // Proposal remains Passed, nonce is not consumed, and no execution event was emitted.
     assert_eq!(client.get_proposal(&id).status, ProposalStatus::Passed);
     assert!(!client.is_nonce_consumed(&nonce));
-    assert_eq!(env.events().all().len(), events_before);
+    assert_eq!(env.events().all().events().len(), events_before);
 }
 
 #[test]
@@ -238,7 +238,7 @@ fn target_budget_exceeded_reverts_execution() {
         b"budget_hash",
     );
     let nonce = client.get_proposal_nonce(&id);
-    let events_before = env.events().all().len();
+    let events_before = env.events().all().events().len();
 
     // Reset to default finite Soroban budget so the target's loop exhausts CPU instructions.
     env.cost_estimate().budget().reset_default();
@@ -250,7 +250,7 @@ fn target_budget_exceeded_reverts_execution() {
 
     assert_eq!(client.get_proposal(&id).status, ProposalStatus::Passed);
     assert!(!client.is_nonce_consumed(&nonce));
-    assert_eq!(env.events().all().len(), events_before);
+    assert_eq!(env.events().all().events().len(), events_before);
 }
 
 // ===========================================================================
@@ -291,7 +291,7 @@ fn proposal_retryable_after_target_failure() {
 
     // Resolve the target condition and retry execution.
     target_client.set_should_fail(&false);
-    let events_before_retry = env.events().all().len();
+    let events_before_retry = env.events().all().events().len();
     let second = client.try_execute_proposal(&signers.get(0).unwrap(), &id, &payload_hash);
     assert_eq!(second, Ok(Ok(())));
 
@@ -299,7 +299,7 @@ fn proposal_retryable_after_target_failure() {
     assert_eq!(client.get_proposal(&id).status, ProposalStatus::Executed);
     assert!(client.is_nonce_consumed(&nonce));
     assert_eq!(target_client.get_call_count(), 1);
-    assert!(env.events().all().len() > events_before_retry);
+    assert!(env.events().all().events().len() > events_before_retry);
 
     // Subsequent replay is rejected with AlreadyExecuted.
     let replay = client.try_execute_proposal(&signers.get(0).unwrap(), &id, &payload_hash);
@@ -365,7 +365,7 @@ fn batch_with_failing_target_is_atomic() {
     hashes.push_back(hash1);
     hashes.push_back(hash2);
 
-    let events_before = env.events().all().len();
+    let events_before = env.events().all().events().len();
 
     let res = client.try_batch_execute(&signers.get(0).unwrap(), &ids, &hashes);
     assert_eq!(
@@ -382,7 +382,7 @@ fn batch_with_failing_target_is_atomic() {
         assert_eq!(client.get_proposal(&id).status, ProposalStatus::Passed);
         assert!(!client.is_nonce_consumed(&nonce));
     }
-    assert_eq!(env.events().all().len(), events_before);
+    assert_eq!(env.events().all().events().len(), events_before);
 
     // Once the failing target is fixed, the entire batch can be retried and succeeds atomically.
     target_client.set_should_fail(&false);
@@ -393,7 +393,7 @@ fn batch_with_failing_target_is_atomic() {
         assert_eq!(client.get_proposal(&id).status, ProposalStatus::Executed);
         assert!(client.is_nonce_consumed(&nonce));
     }
-    assert!(env.events().all().len() > events_before);
+    assert!(env.events().all().events().len() > events_before);
 }
 
 #[test]
@@ -435,7 +435,7 @@ fn batch_with_panicking_target_is_atomic() {
     hashes.push_back(hash0);
     hashes.push_back(hash1);
 
-    let events_before = env.events().all().len();
+    let events_before = env.events().all().events().len();
 
     let res = client.try_batch_execute(&signers.get(0).unwrap(), &ids, &hashes);
     assert_eq!(res, Err(Err(InvokeError::Abort)));
@@ -445,5 +445,5 @@ fn batch_with_panicking_target_is_atomic() {
     assert_eq!(client.get_proposal(&id1).status, ProposalStatus::Passed);
     assert!(!client.is_nonce_consumed(&nonce0));
     assert!(!client.is_nonce_consumed(&nonce1));
-    assert_eq!(env.events().all().len(), events_before);
+    assert_eq!(env.events().all().events().len(), events_before);
 }

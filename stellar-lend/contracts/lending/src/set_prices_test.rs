@@ -29,7 +29,7 @@ fn setup() -> (Env, LendingContractClient<'static>) {
     client.initialize(&admin);
     // Use the deterministic test keypair so signatures are reproducible.
     let keypair = chrono_keypair();
-    let pubkey = BytesN::from_array(&env, &keypair.public.to_bytes());
+    let pubkey = BytesN::from_array(&env, &keypair.verifying_key().to_bytes());
     client.set_oracle_pubkey(&pubkey);
     // Place ledger at a timestamp that leaves room for a fresh oracle price.
     env.ledger().set_timestamp(1_000_000);
