@@ -1,0 +1,16 @@
+{
+  "name": "deposit-unknown-version",
+  "topic": [
+    "AAAADwAAAAdEZXBvc2l0AA==",
+    "AAAAEgAAAAAAAAAAXcb08il3dkY4wUymu9AhEYEwcy1omj2y0XoPwhNpIdY="
+  ],
+  "value": "AAAAEAAAAAEAAAADAAAAAwAAAGMAAAAKAAAAAAAAAAAAAAAAAAAQkgAAAAoAAAAAAAAAAAAAAAAAACcQ",
+  "event": {
+    "id": "fixture-deposit-unknown-version",
+    "ledgerClosedAt": "2026-01-01T00:00:00Z",
+    "txHash": "tx-deposit-unknown-version",
+    "ledger": 12345,
+    "eventIndex": 0
+  },
+  "expected": null
+}

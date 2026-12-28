@@ -197,6 +197,33 @@ The legacy `submitTransaction` and `monitorTransaction` service methods post to 
 
 All amounts in stroops (1 XLM = 10,000,000 stroops)
 
+### Lending activity event decoding
+
+The activity feed decodes the contract's `Deposit`, `Withdraw`, `Borrow`, `Repay`,
+`CrossDepositEvent`, `CrossWithdrawEvent`, `CrossBorrowEvent`, `CrossRepayEvent`,
+`LiquidationEventV1`, and `CrossLiquidationEvent` topics. Unknown event names are
+ignored; known events with unsupported `schema_version` values are skipped and
+logged.
+
+Single-asset events do not include an asset address, so their activity `asset`
+field is empty. Cross-asset events use the asset address in their contract topic.
+For liquidation activity, `user` is the borrower and `amount` is the repaid
+amount; cross-asset liquidation reports the debt asset in `asset`.
+
+The committed XDR fixtures mirror the event layouts and representative values
+covered by `stellar-lend/contracts/lending/tests/events_coverage_test.rs`,
+`stellar-lend/contracts/lending/src/cross_asset_test.rs`, and
+`stellar-lend/contracts/lending/src/liquidate_event_test.rs`. Regenerate the
+fixture files with:
+
+```bash
+cd api
+node scripts/generate-lending-event-fixtures.js
+```
+
+The decoder fixtures are exercised by
+`src/services/__tests__/lendingEventDecoder.test.ts`.
+
 ### Lending contract ABI fixture
 
 Transaction building maps each operation to its contract entrypoint via `LENDING_METHODS` in `src/services/stellar.service.ts`:

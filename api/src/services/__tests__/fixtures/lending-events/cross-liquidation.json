@@ -1,0 +1,24 @@
+{
+  "name": "cross-liquidation",
+  "topic": [
+    "AAAADwAAABVDcm9zc0xpcXVpZGF0aW9uRXZlbnQAAAA=",
+    "AAAAEgAAAAAAAAAA6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=",
+    "AAAAEgAAAAAAAAAAXcb08il3dkY4wUymu9AhEYEwcy1omj2y0XoPwhNpIdY=",
+    "AAAAEgAAAAAAAAAA/RckOFqgx1tk+3jNYC+h2ZH96/drE8WO1wLqyDXp9hg=",
+    "AAAAEgAAAAAAAAAAE5j2LG0aRXxRumpLXz29L2n8qTIWIY3ImX5Ba9F9k8o="
+  ],
+  "value": "AAAAEAAAAAEAAAAFAAAAAwAAAAIAAAAKAAAAAAAAAAAAAAAAAAAQkgAAAAoAAAAAAAAAAAAAAAAAABH4AAAACgAAAAAAAAAAAAAAAAAAH0AAAAAKAAAAAAAAAAAAAAAAAAAAAA==",
+  "event": {
+    "id": "fixture-cross-liquidation",
+    "ledgerClosedAt": "2026-01-01T00:00:00Z",
+    "txHash": "tx-cross-liquidation",
+    "ledger": 12345,
+    "eventIndex": 0
+  },
+  "expected": {
+    "type": "liquidate",
+    "user": "GBO4N5HSFF3XMRRYYFGKNO6QEEIYCMDTFVUJUPNS2F5A7QQTNEQ5NWWK",
+    "amount": "4242",
+    "asset": "GD6ROJBYLKQMOW3E7N4M2YBPUHMZD7PL65VRHRMO24BOVSBV5H3BQRSL"
+  }
+}
