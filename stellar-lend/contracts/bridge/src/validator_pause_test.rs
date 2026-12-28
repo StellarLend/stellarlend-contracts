@@ -7,10 +7,11 @@ use soroban_sdk::{testutils::Address as _, Bytes, BytesN, Env, Vec};
 
 #[test]
 fn validator_pause_test_compile_smoke() {}
-fn sign_payload(signing_key: &SigningKey, payload_bytes: &BytesN<32>) -> BytesN<64> {
+
+fn sign_payload(env: &Env, signing_key: &SigningKey, payload_bytes: &BytesN<32>) -> BytesN<64> {
     let msg: [u8; 32] = payload_bytes.into();
     let signature = signing_key.sign(&msg);
-    BytesN::from_array(&Env::default(), &signature.to_bytes())
+    BytesN::from_array(env, &signature.to_bytes())
 }
 
 fn make_validators(env: &Env) -> Vec<BytesN<32>> {
@@ -28,8 +29,7 @@ fn test_guardian_pause_unpause_happy_path() {
     let contract_id = env.register(Bridge, ());
     let client = BridgeClient::new(&env, &contract_id);
 
-    let mut csprng = rand::rngs::OsRng;
-    let guardian_signing_key = SigningKey::generate(&mut csprng);
+    let guardian_signing_key = SigningKey::from_bytes(&[42u8; 32]);
     let guardian_pk_bytes = guardian_signing_key.verifying_key().to_bytes();
     let guardian_pk = BytesN::from_array(&env, &guardian_pk_bytes);
 
@@ -43,22 +43,22 @@ fn test_guardian_pause_unpause_happy_path() {
     let bridge_id = Bytes::from_slice(&env, b"test_bridge");
     let admin = Address::generate(&env);
     client.initialize(&admin, &validators, &bridge_id);
-    client.set_guardian(&admin, &guardian_pk).unwrap();
+    client.set_guardian(&admin, &guardian_pk);
 
     assert_eq!(client.get_guardian_nonce(), 0);
 
     // Pause validator
     let expires_at = u64::MAX;
-    let payload = client.guardian_action_payload(&1u32, &validator.clone(), &expires_at);
-    let sig = sign_payload(&guardian_signing_key, &payload);
+    let payload = client.guardian_action_payload(&1u32, &validator, &expires_at);
+    let sig = sign_payload(&env, &guardian_signing_key, &payload);
 
     client.pause_validator(&validator, &sig, &expires_at);
     assert!(client.is_paused(&validator));
     assert_eq!(client.get_guardian_nonce(), 1);
 
     // Unpause validator
-    let payload_unpause = client.guardian_action_payload(&2u32, &validator.clone(), &expires_at);
-    let sig_unpause = sign_payload(&guardian_signing_key, &payload_unpause);
+    let payload_unpause = client.guardian_action_payload(&2u32, &validator, &expires_at);
+    let sig_unpause = sign_payload(&env, &guardian_signing_key, &payload_unpause);
 
     client.unpause_validator(&validator, &sig_unpause, &expires_at);
     assert!(!client.is_paused(&validator));
@@ -74,8 +74,7 @@ fn test_guardian_replay_and_cross_bridge() {
     let client_a = BridgeClient::new(&env, &contract_id_a);
     let client_b = BridgeClient::new(&env, &contract_id_b);
 
-    let mut csprng = rand::rngs::OsRng;
-    let guardian_key = SigningKey::generate(&mut csprng);
+    let guardian_key = SigningKey::from_bytes(&[43u8; 32]);
     let guardian_pk = BytesN::from_array(&env, &guardian_key.verifying_key().to_bytes());
 
     let val = BytesN::from_array(&env, &[1u8; 32]);
@@ -85,14 +84,14 @@ fn test_guardian_replay_and_cross_bridge() {
     let admin_b = Address::generate(&env);
 
     client_a.initialize(&admin_a, &validators, &Bytes::from_slice(&env, b"bridge_a"));
-    client_a.set_guardian(&admin_a, &guardian_pk).unwrap();
+    client_a.set_guardian(&admin_a, &guardian_pk);
 
     client_b.initialize(&admin_b, &validators, &Bytes::from_slice(&env, b"bridge_b"));
-    client_b.set_guardian(&admin_b, &guardian_pk).unwrap();
+    client_b.set_guardian(&admin_b, &guardian_pk);
 
     let expires = u64::MAX;
     let payload_a = client_a.guardian_action_payload(&1u32, &val, &expires);
-    let sig_a = sign_payload(&guardian_key, &payload_a);
+    let sig_a = sign_payload(&env, &guardian_key, &payload_a);
 
     // Successful pause on A
     client_a.pause_validator(&val, &sig_a, &expires);
@@ -110,19 +109,28 @@ fn test_guardian_replay_and_cross_bridge() {
 #[test]
 fn test_set_guardian_requires_admin() {
     let env = Env::default();
-    // No mock_all_auths — auth must come from the caller.
     let contract_id = env.register(Bridge, ());
     let client = BridgeClient::new(&env, &contract_id);
 
-    let validators = make_validators(&env);
-    client.initialize(&validators, &Bytes::from_slice(&env, b"bridge_auth_test"));
-
     let guardian_pk = BytesN::from_array(&env, &[9u8; 32]);
 
-    // No admin set yet — must fail.
+    // No admin configured yet (uninitialized bridge) — must fail with NotAdmin.
     let no_admin_caller = Address::generate(&env);
+    env.mock_all_auths();
     let result = client.try_set_guardian(&no_admin_caller, &guardian_pk);
-    assert!(result.is_err());
+    assert_eq!(result, Err(Ok(BridgeError::NotAdmin)));
+
+    // After initialization, calling set_guardian without admin auth must fail.
+    let admin = Address::generate(&env);
+    let validators = make_validators(&env);
+    client.initialize(
+        &admin,
+        &validators,
+        &Bytes::from_slice(&env, b"bridge_auth_test"),
+    );
+    env.mock_auths(&[]);
+    let unauth_result = client.try_set_guardian(&admin, &guardian_pk);
+    assert!(unauth_result.is_err());
 }
 
 #[test]

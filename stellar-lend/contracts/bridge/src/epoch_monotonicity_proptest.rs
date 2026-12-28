@@ -12,10 +12,12 @@ fn test_epoch_overflow_returns_error() {
     let contract_id = env.register(Bridge, ());
     let client = BridgeClient::new(&env, &contract_id);
 
-    client.set_epoch_for_test(&u64::MAX);
+    env.as_contract(&contract_id, || {
+        Bridge::set_epoch_for_test(env.clone(), u64::MAX);
+    });
     assert_eq!(client.get_epoch(), u64::MAX);
 
-    let res = client.try_advance_epoch();
-    assert_eq!(res, Err(Ok(BridgeError::EpochOverflow)));
+    let res = env.as_contract(&contract_id, || Bridge::advance_epoch(env.clone()));
+    assert_eq!(res, Err(BridgeError::EpochOverflow));
     assert_eq!(client.get_epoch(), u64::MAX);
 }

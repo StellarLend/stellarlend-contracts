@@ -19,7 +19,6 @@ use soroban_sdk::{
 };
 
 #[test]
-#[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
 fn happy_path() {
     let env = Env::default();
     env.mock_all_auths();
@@ -41,6 +40,9 @@ fn happy_path() {
     let amount = 100i128;
 
     let (nonce, message_hash) = client.send(&sender, &dest_chain, &recipient, &token, &amount);
+    // Capture events immediately after `send()` because subsequent client calls
+    // (get_escrowed / balance) replace the last-invocation event log.
+    let events = env.events().all();
 
     // Verify nonce
     assert_eq!(nonce, 0, "first nonce should be 0");
@@ -84,8 +86,10 @@ fn happy_path() {
         )
     ];
 
+    // Filter out the SAC token's `transfer` event emitted during escrow so we
+    // assert the exact structure of the bridge's own `outbound` event.
     assert_eq!(
-        env.events().all(),
+        events.filter_by_contract(&bridge_addr),
         expected_events,
         "outbound event should match expected structure"
     );
@@ -384,14 +388,13 @@ fn message_hash_is_deterministic() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with HostError Error(Auth, InvalidAction)"]
 fn sender_auth_required() {
     let env = Env::default();
+    env.mock_all_auths();
 
     let (_, client, admin) = setup_bridge(&env);
 
     let token = register_token(&env);
-    env.mock_all_auths();
     client.set_allowed_token(&admin, &token, &true);
 
     let sender = Address::generate(&env);
