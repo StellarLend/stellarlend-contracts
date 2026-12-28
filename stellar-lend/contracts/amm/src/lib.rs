@@ -1283,8 +1283,9 @@ impl AmmContract {
         trader: Address,
         amount_in: i128,
         min_amount_out: i128,
+        deadline: u64,
     ) -> Result<i128, AmmPoolError> {
-        Self::swap_internal(&env, &trader, amount_in, min_amount_out, true)
+        Self::swap_internal(&env, &trader, amount_in, min_amount_out, deadline, true)
     }
 
     /// Swap from B -> A using the same Uniswap-v2 constant-product formula and
@@ -1334,8 +1335,9 @@ impl AmmContract {
         trader: Address,
         amount_in: i128,
         min_amount_out: i128,
+        deadline: u64,
     ) -> Result<i128, AmmPoolError> {
-        Self::swap_internal(&env, &trader, amount_in, min_amount_out, false)
+        Self::swap_internal(&env, &trader, amount_in, min_amount_out, deadline, false)
     }
 
     /// Shared implementation of both swap directions so every guard is
@@ -1345,8 +1347,12 @@ impl AmmContract {
         trader: &Address,
         amount_in: i128,
         min_amount_out: i128,
+        deadline: u64,
         a_for_b: bool,
     ) -> Result<i128, AmmPoolError> {
+        if env.ledger().timestamp() > deadline {
+            return Err(AmmPoolError::DeadlineExpired);
+        }
         ttl::bump_persistent(env, &KEY_MIN_SWAP_IN);
         ttl::bump_persistent(env, &KEY_FEE_BPS);
         ttl::bump_persistent(env, &KEY_MAX_IMPACT_BPS);
@@ -2445,7 +2451,7 @@ mod inline_test {
                         &env, &client, &admin, &token_a, &token_b, ra, rb,
                     );
                     // swap using stored fee (default 30 bps)
-                    let res = client.try_swap_a_for_b(&trader, &amt, &0);
+                    let res = client.try_swap_a_for_b(&trader, &amt, &0, &u64::MAX);
                     if res == Err(Ok(AmmPoolError::ZeroOutput)) {
                         // Dust input that floors to zero output (e.g. a
                         // small amt against a much larger ra) is rejected

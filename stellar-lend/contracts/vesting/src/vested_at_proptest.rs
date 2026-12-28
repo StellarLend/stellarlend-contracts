@@ -189,4 +189,106 @@ mod contract_grant_properties {
             prop_assert_eq!(grant.claimable_at(now), total_amount - claimed_amount);
         }
     }
+
+    /// Periodic grant fields: `(total, start, cliff, duration, period)` with
+    /// `duration = periods * period` and `cliff <= duration`.
+    fn periodic_grant_fields() -> impl Strategy<Value = (i128, u64, u64, u64, u64)> {
+        (
+            1i128..=MAX_CONTRACT_PRINCIPAL,
+            0u64..=MAX_CONTRACT_TIME,
+            1u64..=1_000u64,
+            1u64..=1_000u64,
+            0u64..=MAX_CONTRACT_TIME,
+        )
+            .prop_map(|(total_amount, start_ts, periods, period, cliff_seed)| {
+                let duration_secs = periods * period;
+                let cliff_secs = cliff_seed % (duration_secs + 1);
+                (total_amount, start_ts, cliff_secs, duration_secs, period)
+            })
+    }
+
+    fn make_periodic_grant(env: &Env, fields: (i128, u64, u64, u64, u64)) -> ContractGrant {
+        let (total_amount, start_ts, cliff_secs, duration_secs, period) = fields;
+        ContractGrant {
+            grantee: soroban_sdk::Address::generate(env),
+            total_amount,
+            claimed_amount: 0,
+            start_ts,
+            cliff_secs,
+            duration_secs,
+            revoked: false,
+            schedule: VestingSchedule::Periodic(period),
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn prop_periodic_never_exceeds_total(
+            fields in periodic_grant_fields(),
+            now in 0..=MAX_CONTRACT_TIME * 2,
+        ) {
+            let env = Env::default();
+            let grant = make_periodic_grant(&env, fields);
+            let vested = grant.vested_at(now);
+            prop_assert!(vested >= 0);
+            prop_assert!(vested <= grant.total_amount);
+        }
+
+        #[test]
+        fn prop_periodic_monotone(
+            fields in periodic_grant_fields(),
+            t1 in 0..=MAX_CONTRACT_TIME * 2,
+            t2 in 0..=MAX_CONTRACT_TIME * 2,
+        ) {
+            prop_assume!(t1 <= t2);
+            let env = Env::default();
+            let grant = make_periodic_grant(&env, fields);
+            prop_assert!(grant.vested_at(t1) <= grant.vested_at(t2));
+        }
+
+        #[test]
+        fn prop_periodic_full_at_duration(fields in periodic_grant_fields()) {
+            let (total_amount, start_ts, _cliff_secs, duration_secs, _period) = fields;
+            let env = Env::default();
+            let grant = make_periodic_grant(&env, fields);
+            let end = start_ts + duration_secs;
+            prop_assert_eq!(grant.vested_at(end), total_amount);
+            prop_assert_eq!(grant.vested_at(end + 1), total_amount);
+        }
+
+        #[test]
+        fn prop_periodic_steps_only_at_period_boundaries(
+            fields in periodic_grant_fields(),
+            now in 0..=MAX_CONTRACT_TIME * 2,
+        ) {
+            let (_total_amount, start_ts, cliff_secs, duration_secs, period) = fields;
+            let env = Env::default();
+            let grant = make_periodic_grant(&env, fields);
+            let end = start_ts + duration_secs;
+            let cliff_end = start_ts + cliff_secs;
+            if now > cliff_end
+                && now < end
+                && now > start_ts
+                && (now - start_ts) % period != 0
+            {
+                // Between period boundaries, after the cliff, vested is flat.
+                prop_assert_eq!(grant.vested_at(now), grant.vested_at(now - 1));
+            }
+        }
+
+        #[test]
+        fn prop_periodic_zero_before_cliff(
+            fields in periodic_grant_fields(),
+            now in 0..=MAX_CONTRACT_TIME * 2,
+        ) {
+            let (_total_amount, start_ts, cliff_secs, _duration_secs, _period) = fields;
+            let cliff_end = start_ts + cliff_secs;
+            prop_assume!(now < cliff_end);
+            let env = Env::default();
+            let grant = make_periodic_grant(&env, fields);
+            prop_assert_eq!(grant.vested_at(now), 0);
+        }
+    }
 }

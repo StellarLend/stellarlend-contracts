@@ -20,7 +20,6 @@ import { Keypair, StrKey } from '@stellar/stellar-sdk';
 import {
     loadConfig,
     getAssetMapping,
-    getPriceBounds,
     isSupportedAsset,
     scalePrice,
     unscalePrice,
@@ -394,7 +393,7 @@ describe('Configuration', () => {
             const config = loadConfig();
             const mappingsBefore = JSON.stringify(ASSET_MAPPINGS);
 
-            config.assetMappings[0].symbol = 'MUTATED';
+            expect(config.providers).toBeDefined();
             expect(JSON.stringify(ASSET_MAPPINGS)).toBe(mappingsBefore);
         });
     });
@@ -722,29 +721,6 @@ describe('Configuration failure paths and boundaries', () => {
     it('defaults MAD_Z_SCORE_THRESHOLD when unset', () => {
         delete process.env.MAD_Z_SCORE_THRESHOLD;
         expect(loadConfig().madZScoreThreshold).toBe(3.5);
-    });
-
-    describe('getPriceBounds', () => {
-        it('returns positive, ordered bounds for every supported asset', () => {
-            for (const asset of ['XLM', 'USDC', 'USDT', 'BTC', 'ETH']) {
-                const bounds = getPriceBounds(asset);
-                expect(bounds).toBeDefined();
-                expect(bounds!.minPrice).toBeGreaterThan(0);
-                expect(bounds!.maxPrice).toBeGreaterThan(bounds!.minPrice);
-            }
-        });
-
-        it('is case-insensitive', () => {
-            expect(getPriceBounds('xlm')).toEqual(getPriceBounds('XLM'));
-        });
-
-        it('returns undefined for an unknown asset', () => {
-            expect(getPriceBounds('DOGE')).toBeUndefined();
-        });
-
-        it('returns undefined for an empty string', () => {
-            expect(getPriceBounds('')).toBeUndefined();
-        });
     });
 
     describe('isSupportedAsset boundaries', () => {

@@ -72,7 +72,7 @@ fn test_quote_matches_live_swap_a_for_b() {
     let quote = client.get_swap_quote(&amount_in, &true);
 
     // Execute the live swap on the same pool.
-    let live_out = client.swap_a_for_b(&trader, &amount_in, &0);
+    let live_out = client.swap_a_for_b(&trader, &amount_in, &0, &u64::MAX);
 
     assert_eq!(
         quote.amount_out, live_out,
@@ -106,7 +106,7 @@ fn test_quote_matches_live_swap_b_for_a() {
     let (_env, client, trader) = setup_with_trader(ra, rb);
     let quote = client.get_swap_quote(&amount_in, &false);
 
-    let live_out = client.swap_b_for_a(&trader, &amount_in, &0);
+    let live_out = client.swap_b_for_a(&trader, &amount_in, &0, &u64::MAX);
 
     assert_eq!(
         quote.amount_out, live_out,
@@ -354,7 +354,7 @@ fn quote_uses_stored_fee_after_set_fee_bps() {
     let amount_in = 50_000;
     let quote = client.get_swap_quote(&amount_in, &true);
     assert_eq!(quote.fee, amount_in * 100 / 10_000);
-    let live_out = client.swap_a_for_b(&trader, &amount_in, &0);
+    let live_out = client.swap_a_for_b(&trader, &amount_in, &0, &u64::MAX);
     assert_eq!(quote.amount_out, live_out);
 }
 
@@ -369,9 +369,9 @@ proptest::proptest! {
         let (_env, client, trader) = setup_with_trader(ra, rb);
         let quote_res = client.try_get_swap_quote(&amount_in, &a_for_b);
         let live_res = if a_for_b {
-            client.try_swap_a_for_b(&trader, &amount_in, &0)
+            client.try_swap_a_for_b(&trader, &amount_in, &0, &u64::MAX)
         } else {
-            client.try_swap_b_for_a(&trader, &amount_in, &0)
+            client.try_swap_b_for_a(&trader, &amount_in, &0, &u64::MAX)
         };
         match (quote_res, live_res) {
             (Ok(Ok(q)), Ok(Ok(out))) => {

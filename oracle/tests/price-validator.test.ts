@@ -2,10 +2,18 @@
  * Tests for Price Validator Service
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
-import { PriceValidator, createValidator } from '../src/services/price-validator.js';import { DEFAULT_PRICE_BOUNDS } from '../src/config.js';
-import type { RawPriceData } from '../src/types/index.js';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { PriceValidator, createValidator } from '../src/services/price-validator.js';
+import type { AssetPriceBounds, RawPriceData, SupportedAsset } from '../src/types/index.js';
 import { Keypair } from '@stellar/stellar-sdk';
+
+const DEFAULT_PRICE_BOUNDS: Record<SupportedAsset, AssetPriceBounds> = {
+    XLM: { minPrice: 0.00001, maxPrice: 1000000 },
+    USDC: { minPrice: 0.9, maxPrice: 1.1 },
+    USDT: { minPrice: 0.9, maxPrice: 1.1 },
+    BTC: { minPrice: 1000, maxPrice: 200000 },
+    ETH: { minPrice: 100, maxPrice: 20000 },
+};
 
 describe('PriceValidator', () => {
     let validator: PriceValidator;
@@ -271,10 +279,7 @@ describe('PriceValidator', () => {
                 source: 'coingecko',
             };
 
-            const result = validator.validate(rawPrice);
-
-            expect(result.isValid).toBe(false);
-            expect(result.errors.length).toBeGreaterThan(0);
+            expect(() => validator.validate(rawPrice)).toThrow(/finite/);
         });
 
         it('should reject Infinity price', () => {
@@ -285,10 +290,7 @@ describe('PriceValidator', () => {
                 source: 'coingecko',
             };
 
-            const result = validator.validate(rawPrice);
-
-            expect(result.isValid).toBe(false);
-            expect(result.errors.length).toBeGreaterThan(0);
+            expect(() => validator.validate(rawPrice)).toThrow(/finite/);
         });
 
         it('should reject future timestamp beyond clock skew tolerance', () => {
@@ -421,7 +423,8 @@ describe('PriceValidator', () => {
             const result = validator.validate(badPrice);
 
             expect(result.isValid).toBe(false);
-            expect(validator.getCacheState()['SON']).toBe(100);
+            expect(validator.getCachedPrice('SON')).toBeUndefined();
+            expect(validator.getCachedPrice('SOL')?.price).toBe(100);
         });
 
         it('should not update cache on invalid signature', () => {
@@ -444,7 +447,7 @@ describe('PriceValidator', () => {
             const result = signedValidator.validate(rawPrice);
 
             expect(result.isValid).toBe(false);
-            expect(signedValidator.getCacheState()['XLM')).toBeUndefined();
+            expect(signedValidator.getCachedPrice('XLM')).toBeUndefined();
         });
 
         it('should not mutate cache when deviation check fails', () => {
@@ -465,7 +468,7 @@ describe('PriceValidator', () => {
             const result = validator.validate(newPrice);
 
             expect(result.isValid).toBe(false);
-            expect(validator.getCacheState()['ADA']).toBe(1);
+            expect(validator.getCachedPrice('ADA')?.price).toBe(1);
         });
 
         it('should reject when signer is not trusted for the source', () => {
@@ -527,8 +530,9 @@ describe('PriceValidator', () => {
         });
 
         it('should reject deviation against zero cache price without division by zero', () => {
-            // Manually seed cache with zero to exercise defensive code path
-            validator.setCachePrice('XLM', 0);
+            // Seed the internal cache directly with zero to exercise the defensive guard
+            (validator as unknown as { cachedPrices: Map<string, { price: number; timestamp: number }> })
+                .cachedPrices.set('XLM', { price: 0, timestamp: Math.floor(Date.now() / 1000) });
             const rawPrice: RawPriceData = {
                 asset: 'XLM',
                 price: 0.15,
@@ -590,7 +594,7 @@ describe('PriceValidator', () => {
             expect(results[0].isValid).toBe(true);
             expect(results[1].isValid).toBe(false);
             // Invalid item must not create a cache entry
-            expect(validator.getCacheState()['BTC']).toBeUndefined();
+            expect(validator.getCachedPrice('BTC')).toBeUndefined();
         });
     });
 
@@ -605,11 +609,10 @@ describe('PriceValidator', () => {
 
             validator.validate(rawPrice);
 
-            const cacheState = validator.getCacheState();
-            expect(cacheState['SOL']).toBe(100);
+            expect(validator.getCachedPrice('SOL')?.price).toBe(100);
         });
 
-        it('should clear specific asset from cache', () => {
+        it('should reset cached prices', () => {
             const rawPrice: RawPriceData = {
                 asset: 'DOT',
                 price: 10,
@@ -618,10 +621,9 @@ describe('PriceValidator', () => {
             };
 
             validator.validate(rawPrice);
-            validator.clearCache('DOT');
+            validator.reset();
 
-            const cacheState = validator.getCacheState();
-            expect(cacheState['DOT']).toBeUndefined();
+            expect(validator.getCachedPrice('DOT')).toBeUndefined();
         });
 
         it('should clear all cache', () => {
@@ -631,15 +633,20 @@ describe('PriceValidator', () => {
             ];
 
             prices.forEach(p => validator.validate(p));
-            validator.clearCache();
+            validator.reset();
 
-            const cacheState = validator.getCacheState();
-            expect(Object.keys(cacheState)).toHaveLength(0);
+            expect(validator.getCachedPrice('XLM')).toBeUndefined();
+            expect(validator.getCachedPrice('BTC')).toBeUndefined();
         });
 
-        it('should allow manual cache update', () => {
-            validator.setCachePrice('LINK', 20);
-            expect(validator.getCacheState()['LINK']).toBe(20);
+        it('should allow reading cached entry after validation', () => {
+            validator.validate({
+                asset: 'LINK',
+                price: 20,
+                timestamp: Math.floor(Date.now() / 1000),
+                source: 'coingecko',
+            });
+            expect(validator.getCachedPrice('LINK')?.price).toBe(20);
         });
 
         it('should not create cache entry for invalid price', () => {
@@ -651,11 +658,11 @@ describe('PriceValidator', () => {
             };
 
             validator.validate(rawPrice);
-            expect(validator.getCacheState()['ADA']).toBeUndefined();
+            expect(validator.getCachedPrice('ADA')).toBeUndefined();
         });
 
-        it('should not throw when clearing non-existent asset', () => {
-            expect(() => validator.clearCache('NOPE'), ).not.toThrow();
+        it('should not throw when resetting an empty cache', () => {
+            expect(() => validator.reset()).not.toThrow();
         });
     });
 
@@ -672,11 +679,7 @@ describe('PriceValidator', () => {
                 source: 'coingecko',
             };
 
-            const result = validator.validate(rawPrice);
-
-            expect(result.isValid).toBe(false);
-            expect(result.price).toBeUndefined();
-            expect(result.errors.length).toBeGreaterThan(0);
+            expect(() => validator.validate(rawPrice)).toThrow(/finite/);
         });
 
         it('should reject Infinity price deterministically', () => {
@@ -687,10 +690,7 @@ describe('PriceValidator', () => {
                 source: 'coingecko',
             };
 
-            const result = validator.validate(rawPrice);
-
-            expect(result.isValid).toBe(false);
-            expect(result.price).toBeUndefined();
+            expect(() => validator.validate(rawPrice)).toThrow(/finite/);
         });
 
         it('should reject negative Infinity price deterministically', () => {
@@ -701,9 +701,7 @@ describe('PriceValidator', () => {
                 source: 'coingecko',
             };
 
-            const result = validator.validate(rawPrice);
-
-            expect(result.isValid).toBe(false);
+            expect(() => validator.validate(rawPrice)).toThrow(/finite/);
         });
 
         it('should reject empty asset identifier', () => {
@@ -827,8 +825,7 @@ describe('PriceValidator', () => {
 
             validator.validate(invalidPrice);
 
-            const cacheState = validator.getCacheState();
-            expect(cacheState['XLM']).toBeUndefined();
+            expect(validator.getCachedPrice('XLM')).toBeUndefined();
         });
 
         it('should handle duplicate valid prices idempotently', () => {
@@ -844,20 +841,20 @@ describe('PriceValidator', () => {
 
             expect(first.isValid).toBe(true);
             expect(second.isValid).toBe(true);
-            expect(validator.getCacheState()['XLM']).toBe(0.15);
+            expect(validator.getCachedPrice('XLM')?.price).toBe(0.15);
         });
 
         it('should not mutate cache on partial failure in validateMany', () => {
             const prices: RawPriceData[] = [
                 { asset: 'XLM', price: 0.15, timestamp: Math.floor(Date.now() / 1000), source: 'coingecko' },
-                { asset: 'BTC', price: NaN, timestamp: Math.floor(Date.now() / 1000), source: 'coingecko' },
+                { asset: 'BTC', price: 0, timestamp: Math.floor(Date.now() / 1000), source: 'coingecko' },
             ];
 
             const results = validator.validateMany(prices);
 
             expect(results[0].isValid).toBe(true);
             expect(results[1].isValid).toBe(false);
-            expect(validator.getCacheState()['BTC']).toBeUndefined();
+            expect(validator.getCachedPrice('BTC')).toBeUndefined();
         });
 
         it('should reject price with trusted signer but wrong signer field', () => {
@@ -911,6 +908,214 @@ describe('PriceValidator', () => {
             const result = signedValidator.validate(rawPrice);
 
             expect(result.isValid).toBe(false);
+        });
+    });
+
+    describe('validateWithFallback, config, bounds, pending, and verifySignature', () => {
+        it('returns live price when valid', () => {
+            const ts = Math.floor(Date.now() / 1000);
+            const result = validator.validateWithFallback({
+                asset: 'XLM',
+                price: 0.15,
+                timestamp: ts,
+                source: 'coingecko',
+            });
+            expect(result.isValid).toBe(true);
+            expect(result.price?.source).toBe('coingecko');
+        });
+
+        it('falls back to cached price when live price is stale only', () => {
+            const now = Math.floor(Date.now() / 1000);
+            validator.validate({
+                asset: 'XLM',
+                price: 0.15,
+                timestamp: now - 10,
+                source: 'coingecko',
+                volume24h: 1000n,
+            });
+
+            const result = validator.validateWithFallback({
+                asset: 'XLM',
+                price: 0.15,
+                timestamp: now - 400,
+                source: 'coingecko',
+            });
+
+            expect(result.isValid).toBe(true);
+            expect(result.price?.source).toBe('cached:coingecko');
+            expect(result.price?.volume24h).toBe(1000n);
+        });
+
+        it('does not fall back when non-staleness error occurs or cache is missing', () => {
+            const now = Math.floor(Date.now() / 1000);
+            expect(
+                validator.validateWithFallback({
+                    asset: 'XLM',
+                    price: 0.15,
+                    timestamp: now - 400,
+                    source: 'coingecko',
+                }).isValid,
+            ).toBe(false);
+
+            validator.validate({ asset: 'XLM', price: 0.15, timestamp: now, source: 'coingecko' });
+            expect(
+                validator.validateWithFallback({
+                    asset: 'XLM',
+                    price: -1,
+                    timestamp: now - 400,
+                    source: 'coingecko',
+                }).isValid,
+            ).toBe(false);
+        });
+
+        it('does not fall back when cached price exceeds fallback staleness or bounds', () => {
+            const now = Math.floor(Date.now() / 1000);
+            const v = createValidator({
+                maxDeviationPercent: 10,
+                maxStalenessSeconds: 60,
+                maxFallbackStalenessSeconds: 120,
+                minPrice: 0.0001,
+                maxPrice: 1000000,
+            });
+            v.validate({ asset: 'XLM', price: 0.15, timestamp: now - 50, source: 'coingecko' });
+            v.reloadConfig({ maxFallbackStalenessSeconds: 10 });
+            expect(
+                v.validateWithFallback({ asset: 'XLM', price: 0.15, timestamp: now - 100, source: 'coingecko' }).isValid,
+            ).toBe(false);
+
+            v.reloadConfig({ maxFallbackStalenessSeconds: 300 }, { XLM: { minPrice: 1, maxPrice: 2 } });
+            expect(
+                v.validateWithFallback({ asset: 'XLM', price: 1.5, timestamp: now - 100, source: 'coingecko' }).isValid,
+            ).toBe(false);
+        });
+
+        it('exposes config, bounds, fallback staleness, trusted signers, and domain', () => {
+            const kp = Keypair.random();
+            const v = new PriceValidator(
+                { maxDeviationPercent: 5, maxStalenessSeconds: 60, minPrice: 0.01, maxPrice: 100 },
+                { xlm: { minPrice: 0.1, maxPrice: 10 } },
+                { XLM: [kp.publicKey(), kp.publicKey(), ''], BAD: 'not-array' as unknown as string[] },
+                'CustomDomain',
+            );
+            expect(v.getConfig().maxDeviationPercent).toBe(5);
+            expect(v.getFallbackStalenessSeconds()).toBe(180);
+            expect(v.getBounds('xlm')).toEqual({ minPrice: 0.1, maxPrice: 10 });
+            expect(v.getBounds('UNKNOWN')).toEqual({ minPrice: 0.01, maxPrice: 100 });
+            expect(v.getTrustedSigners('xlm')).toEqual([kp.publicKey()]);
+            expect(v.getTrustedSigners('BTC')).toEqual([]);
+            expect(v.getSignatureDomain()).toBe('CustomDomain');
+        });
+
+        it('validates config and bounds inputs in constructor', () => {
+            expect(() => createValidator({ maxDeviationPercent: -1 })).toThrow();
+            expect(() => createValidator({ maxStalenessSeconds: -1 })).toThrow();
+            expect(() => createValidator({ minPrice: 0 })).toThrow();
+            expect(() => createValidator({ minPrice: 10, maxPrice: 5 })).toThrow();
+            expect(() => createValidator({ maxFallbackStalenessSeconds: -1 })).toThrow();
+            expect(() => createValidator({}, { XLM: { minPrice: NaN, maxPrice: 1 } })).toThrow();
+            expect(() => createValidator({}, { XLM: { minPrice: 5, maxPrice: 1 } })).toThrow();
+        });
+
+        it('handles pending price duplicate, conflict, commit, and rollback', () => {
+            const now = Math.floor(Date.now() / 1000);
+            const pendingMap = (validator as unknown as {
+                pendingPrices: Map<string, { price: number; timestamp: number }>;
+            }).pendingPrices;
+            pendingMap.set('XLM', { price: 0.15, timestamp: now });
+
+            expect(validator.getPendingPrice('xlm')).toEqual({ price: 0.15, timestamp: now });
+            expect(
+                validator.validate({ asset: 'XLM', price: 0.15, timestamp: now, source: 'coingecko' }).isValid,
+            ).toBe(false);
+            expect(
+                validator.validate({ asset: 'XLM', price: 0.16, timestamp: now, source: 'coingecko' }).isValid,
+            ).toBe(false);
+
+            validator.commit('XLM');
+            expect(validator.getPendingPrice('XLM')).toBeUndefined();
+            expect(validator.getCachedPrice('XLM')?.price).toBe(0.15);
+
+            pendingMap.set('XLM', { price: 0.2, timestamp: now + 1 });
+            validator.rollback('XLM');
+            expect(validator.getPendingPrice('XLM')).toBeUndefined();
+        });
+
+        it('verifies signatures via verifySignature()', () => {
+            const kp = Keypair.random();
+            const other = Keypair.random();
+            const v = new PriceValidator({}, {}, { XLM: [kp.publicKey()] }, 'TestDomain');
+            const ts = Math.floor(Date.now() / 1000);
+
+            expect(v.verifySignature({ asset: 'BTC', price: 50000, timestamp: ts, source: 'cg' })).toBe(true);
+            expect(v.verifySignature({ asset: 'XLM', price: 0.15, timestamp: ts, source: 'cg' })).toBe(false);
+            expect(
+                v.verifySignature({
+                    asset: 'XLM',
+                    price: 0.15,
+                    timestamp: ts,
+                    source: 'cg',
+                    signer: other.publicKey(),
+                    signature: 'invalid',
+                }),
+            ).toBe(false);
+
+            const payload = `TestDomain|XLM|0.15|${ts}|cg`;
+            const goodSig = kp.sign(Buffer.from(payload, 'utf8')).toString('base64');
+            expect(
+                v.verifySignature({
+                    asset: 'XLM',
+                    price: 0.15,
+                    timestamp: ts,
+                    source: 'cg',
+                    signer: kp.publicKey(),
+                    signature: goodSig,
+                }),
+            ).toBe(true);
+
+            const badSig = other.sign(Buffer.from(payload, 'utf8')).toString('base64');
+            expect(
+                v.verifySignature({
+                    asset: 'XLM',
+                    price: 0.15,
+                    timestamp: ts,
+                    source: 'cg',
+                    signer: kp.publicKey(),
+                    signature: badSig,
+                }),
+            ).toBe(false);
+
+            expect(
+                v.verifySignature({
+                    asset: 'XLM',
+                    price: 0.15,
+                    timestamp: ts,
+                    source: 'cg',
+                    signer: kp.publicKey(),
+                    signature: '!!!',
+                }),
+            ).toBe(false);
+        });
+
+        it('rejects timestamp older than last cached timestamp', () => {
+            const now = Math.floor(Date.now() / 1000);
+            validator.validate({ asset: 'XLM', price: 0.15, timestamp: now, source: 'coingecko' });
+            const res = validator.validate({ asset: 'XLM', price: 0.15, timestamp: now - 5, source: 'coingecko' });
+            expect(res.isValid).toBe(false);
+            expect(res.errors.some((e) => e.code === 'PRICE_STALE')).toBe(true);
+        });
+
+        it('handles malformed signature verification errors in validate()', () => {
+            const v = new PriceValidator({}, DEFAULT_PRICE_BOUNDS, { coingecko: ['INVALID_KEY'] });
+            const res = v.validate({
+                asset: 'XLM',
+                price: 0.15,
+                timestamp: Math.floor(Date.now() / 1000),
+                source: 'coingecko',
+                signer: 'INVALID_KEY',
+                signature: 'abc',
+            });
+            expect(res.isValid).toBe(false);
+            expect(res.errors[0].message).toContain('Signature verification failed');
         });
     });
 });

@@ -159,3 +159,30 @@ fn re_propose_overwrites_previous_pending_admin() {
         env.storage().instance().has(&DataKey::PendingAdmin)
     }));
 }
+
+#[test]
+fn accept_admin_on_uninitialized_contract_returns_not_initialized() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(LendingContract, ());
+    let client = LendingContractClient::new(&env, &contract_id);
+
+    assert_eq!(
+        client.try_accept_admin(),
+        Err(Ok(LendingError::NotInitialized))
+    );
+}
+
+#[test]
+fn propose_admin_on_uninitialized_contract_returns_not_initialized() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register(LendingContract, ());
+    let client = LendingContractClient::new(&env, &contract_id);
+    let new_admin = Address::generate(&env);
+
+    assert_eq!(
+        client.try_propose_admin(&new_admin),
+        Err(Ok(LendingError::NotInitialized))
+    );
+}

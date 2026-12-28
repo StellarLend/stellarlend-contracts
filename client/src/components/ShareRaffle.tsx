@@ -1,6 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 
-
 interface ShareRaffleProps {
   title: string;
   text: string;

@@ -30,14 +30,14 @@ fn setup(ra: i128, rb: i128) -> (Env, AmmContractClient<'static>, Address) {
 #[test]
 fn test_swap_b_for_a_returns_nonzero() {
     let (_env, client, admin) = setup(10_000, 10_000);
-    let out = client.swap_b_for_a(&admin, &1_000_i128, &0);
+    let out = client.swap_b_for_a(&admin, &1_000_i128, &0, &u64::MAX);
     assert!(out > 0, "expected positive output");
 }
 
 #[test]
 fn test_swap_b_for_a_reduces_reserve_a() {
     let (_env, client, admin) = setup(10_000, 10_000);
-    client.swap_b_for_a(&admin, &1_000_i128, &0);
+    client.swap_b_for_a(&admin, &1_000_i128, &0, &u64::MAX);
     let (ra, _rb) = client.get_reserves();
     assert!(ra < 10_000, "reserve_a must decrease after B->A swap");
 }
@@ -45,7 +45,7 @@ fn test_swap_b_for_a_reduces_reserve_a() {
 #[test]
 fn test_swap_b_for_a_increases_reserve_b() {
     let (_env, client, admin) = setup(10_000, 10_000);
-    client.swap_b_for_a(&admin, &1_000_i128, &0);
+    client.swap_b_for_a(&admin, &1_000_i128, &0, &u64::MAX);
     let (_ra, rb) = client.get_reserves();
     assert!(rb > 10_000, "reserve_b must increase after B->A swap");
 }
@@ -58,7 +58,7 @@ fn test_swap_b_for_a_increases_reserve_b() {
 fn test_swap_b_for_a_k_monotonic() {
     let (_env, client, admin) = setup(10_000, 10_000);
     let k_before = 10_000_i128 * 10_000;
-    client.swap_b_for_a(&admin, &500_i128, &0);
+    client.swap_b_for_a(&admin, &500_i128, &0, &u64::MAX);
     let (ra, rb) = client.get_reserves();
     assert!(ra * rb >= k_before, "k must not decrease after B->A swap");
 }
@@ -68,7 +68,7 @@ fn test_swap_a_for_b_k_monotonic_unchanged() {
     // Regression: existing path still satisfies invariant.
     let (_env, client, admin) = setup(10_000, 10_000);
     let k_before = 10_000_i128 * 10_000;
-    client.swap_a_for_b(&admin, &500_i128, &0);
+    client.swap_a_for_b(&admin, &500_i128, &0, &u64::MAX);
     let (ra, rb) = client.get_reserves();
     assert!(ra * rb >= k_before);
 }
@@ -83,9 +83,9 @@ fn test_round_trip_trader_does_not_profit() {
     // After two fee-bearing swaps the trader must end with <= 1 000 A.
     let (_env, client, admin) = setup(100_000, 100_000);
     let start_a = 1_000_i128;
-    let b_out = client.swap_a_for_b(&admin, &start_a, &0);
+    let b_out = client.swap_a_for_b(&admin, &start_a, &0, &u64::MAX);
     assert!(b_out > 0);
-    let a_back = client.swap_b_for_a(&admin, &b_out, &0);
+    let a_back = client.swap_b_for_a(&admin, &b_out, &0, &u64::MAX);
     assert!(
         a_back <= start_a,
         "round-trip profit impossible: started={}, ended={}",
@@ -98,10 +98,10 @@ fn test_round_trip_trader_does_not_profit() {
 fn test_round_trip_k_monotonic() {
     let (_env, client, admin) = setup(100_000, 100_000);
     let k_start = 100_000_i128 * 100_000;
-    let b_out = client.swap_a_for_b(&admin, &1_000_i128, &0);
+    let b_out = client.swap_a_for_b(&admin, &1_000_i128, &0, &u64::MAX);
     let (ra1, rb1) = client.get_reserves();
     assert!(ra1 * rb1 >= k_start);
-    client.swap_b_for_a(&admin, &b_out, &0);
+    client.swap_b_for_a(&admin, &b_out, &0, &u64::MAX);
     let (ra2, rb2) = client.get_reserves();
     assert!(
         ra2 * rb2 >= k_start,
@@ -130,8 +130,8 @@ fn test_symmetric_output_equal_reserves() {
     fund_pool(&env, &id_ab, &token_a, &token_b, 50_000, 50_000);
     fund_pool(&env, &id_ba, &token_a, &token_b, 50_000, 50_000);
 
-    let out_ab = c_ab.swap_a_for_b(&admin, &1_000_i128, &0);
-    let out_ba = c_ba.swap_b_for_a(&admin, &1_000_i128, &0);
+    let out_ab = c_ab.swap_a_for_b(&admin, &1_000_i128, &0, &u64::MAX);
+    let out_ba = c_ba.swap_b_for_a(&admin, &1_000_i128, &0, &u64::MAX);
     assert_eq!(out_ab, out_ba, "symmetric pool must give equal outputs");
 }
 
@@ -142,21 +142,21 @@ fn test_symmetric_output_equal_reserves() {
 #[test]
 fn test_swap_b_for_a_zero_amount_panics() {
     let (_env, client, admin) = setup(10_000, 10_000);
-    let res = client.try_swap_b_for_a(&admin, &0_i128, &0);
+    let res = client.try_swap_b_for_a(&admin, &0_i128, &0, &u64::MAX);
     assert_eq!(res, Err(Ok(AmmPoolError::NonPositiveAmount)));
 }
 
 #[test]
 fn test_swap_b_for_a_negative_amount_panics() {
     let (_env, client, admin) = setup(10_000, 10_000);
-    let res = client.try_swap_b_for_a(&admin, &(-1_i128), &0);
+    let res = client.try_swap_b_for_a(&admin, &(-1_i128), &0, &u64::MAX);
     assert_eq!(res, Err(Ok(AmmPoolError::NonPositiveAmount)));
 }
 
 #[test]
 fn test_swap_b_for_a_empty_pool_panics() {
     let (_env, client, admin) = setup(0, 0);
-    let res = client.try_swap_b_for_a(&admin, &100_i128, &0);
+    let res = client.try_swap_b_for_a(&admin, &100_i128, &0, &u64::MAX);
     assert_eq!(res, Err(Ok(AmmPoolError::EmptyPool)));
 }
 
@@ -165,11 +165,11 @@ fn test_swap_b_for_a_zero_fee() {
     // Admin sets fee to 0 -> output maximised (no fee deducted).
     let (_env, client, admin) = setup(10_000, 10_000);
     client.set_fee_bps(&admin, &0);
-    let out_zero_fee = client.swap_b_for_a(&admin, &1_000, &0);
+    let out_zero_fee = client.swap_b_for_a(&admin, &1_000, &0, &u64::MAX);
 
     // Compare with default-fee pool (30 bps).
     let (_env2, client2, admin2) = setup(10_000, 10_000);
-    let out_with_fee = client2.swap_b_for_a(&admin2, &1_000_i128, &0);
+    let out_with_fee = client2.swap_b_for_a(&admin2, &1_000_i128, &0, &u64::MAX);
     assert!(
         out_zero_fee >= out_with_fee,
         "zero-fee output must be >= fee output"
@@ -182,10 +182,10 @@ fn test_swap_b_for_a_max_fee_gives_reduced_output() {
     use crate::MAX_FEE_BPS;
     let (_env, client, admin) = setup(10_000, 10_000);
     client.set_fee_bps(&admin, &MAX_FEE_BPS);
-    let out_max_fee = client.swap_b_for_a(&admin, &1_000, &0);
+    let out_max_fee = client.swap_b_for_a(&admin, &1_000, &0, &u64::MAX);
 
     let (_env2, client2, admin2) = setup(10_000, 10_000);
-    let out_default_fee = client2.swap_b_for_a(&admin2, &1_000, &0);
+    let out_default_fee = client2.swap_b_for_a(&admin2, &1_000, &0, &u64::MAX);
     assert!(
         out_max_fee < out_default_fee,
         "max fee output must be less than default fee output"
@@ -198,7 +198,7 @@ fn test_swap_b_for_a_dust_input_rounds_down() {
     // dust-swap guard rejects outright rather than silently consuming
     // input for no economic exchange. See DUST_SWAP_GUARD.md.
     let (_env, client, admin) = setup(1_000_000, 1_000_000);
-    let res = client.try_swap_b_for_a(&admin, &1, &0);
+    let res = client.try_swap_b_for_a(&admin, &1, &0, &u64::MAX);
     assert_eq!(res, Err(Ok(AmmPoolError::ZeroOutput)));
 }
 
@@ -218,7 +218,7 @@ fn fuzz_swap_b_for_a_k_monotonic() {
                     continue; // skip if amount_in would drain reserve_b entirely
                 }
                 let (_env, client, admin) = setup(ra, rb);
-                let res = client.try_swap_b_for_a(&admin, &amt, &0);
+                let res = client.try_swap_b_for_a(&admin, &amt, &0, &u64::MAX);
                 if res == Err(Ok(AmmPoolError::ZeroOutput)) {
                     // Dust input that floors to zero output is rejected by
                     // the dust-swap guard before touching reserves; nothing

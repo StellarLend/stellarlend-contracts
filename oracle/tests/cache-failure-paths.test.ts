@@ -43,12 +43,14 @@ afterEach(() => {
 
 describe('Cache: construction and configuration failure paths', () => {
     it('rejects a negative default TTL', () => {
-        expect(() => createCache({ defaultTtlSeconds: -1 })).toThrow('TTL values must be non-negative');
+        expect(() => createCache({ defaultTtlSeconds: -1 })).toThrow(
+            'defaultTtlSeconds must be a non-negative finite number',
+        );
     });
 
     it('rejects a negative stale TTL even when the default TTL is valid', () => {
         expect(() => createCache({ defaultTtlSeconds: 30, staleTtlSeconds: -1 })).toThrow(
-            'TTL values must be non-negative',
+            'staleTtlSeconds must be a non-negative finite number',
         );
     });
 
@@ -85,43 +87,20 @@ describe('Cache: construction and configuration failure paths', () => {
         expect(stats).toEqual({ size: 0, hits: 0, misses: 0, hitRate: 0 });
     });
 
-    it('accepts an explicit undefined TTL, which yields non-expiring entries', () => {
-        // `{ ...DEFAULT_CONFIG, ...config }` copies an explicit `undefined`
-        // over the default, and `ttlSeconds ?? config.defaultTtlSeconds`
-        // then resolves to `undefined` -> `expiresAt` becomes NaN -> the entry
-        // can never expire. Documented here as a known configuration hazard.
-        const cache = createCache({ defaultTtlSeconds: undefined });
-
-        cache.set('immortal', 'value');
-        advance(10 * 365 * 24 * 60 * 60 * 1000);
-
-        expect(cache.get('immortal')).toBe('value');
-        expect(cache.cleanup()).toBe(0);
+    it('rejects an explicit undefined default TTL', () => {
+        expect(() => createCache({ defaultTtlSeconds: undefined })).toThrow(
+            'defaultTtlSeconds must be a non-negative finite number',
+        );
     });
 });
 
 describe('Cache: capacity and eviction boundaries', () => {
-    it('holds exactly one entry when maxEntries is zero', () => {
-        const cache = createCache({ maxEntries: 0 });
-
-        cache.set('first', 1);
-        expect(cache.getStats().size).toBe(1);
-
-        cache.set('second', 2);
-        expect(cache.getStats().size).toBe(1);
-        expect(cache.get('first')).toBeUndefined();
-        expect(cache.get('second')).toBe(2);
+    it('rejects zero maxEntries', () => {
+        expect(() => createCache({ maxEntries: 0 })).toThrow('maxEntries must be a positive integer');
     });
 
-    it('behaves as a single-slot cache when maxEntries is negative', () => {
-        const cache = createCache({ maxEntries: -1 });
-
-        cache.set('first', 1);
-        cache.set('second', 2);
-
-        expect(cache.getStats().size).toBe(1);
-        expect(cache.get('first')).toBeUndefined();
-        expect(cache.get('second')).toBe(2);
+    it('rejects negative maxEntries', () => {
+        expect(() => createCache({ maxEntries: -1 })).toThrow('maxEntries must be a positive integer');
     });
 
     it('does not evict when a full cache is written with an existing key', () => {
@@ -643,13 +622,12 @@ describe('Cache: degenerate TTL values', () => {
         expect(cache.getStale('key')).toEqual({ data: 'value', isStale: true });
     });
 
-    it('treats a negative TTL as expired on write', () => {
+    it('rejects a negative TTL on write', () => {
         const cache = createCache({ defaultTtlSeconds: 10, staleTtlSeconds: 60 });
 
-        cache.set('key', 'value', -30);
-
-        expect(cache.get('key')).toBeUndefined();
-        expect(cache.getStale('key')).toEqual({ data: 'value', isStale: true });
+        expect(() => cache.set('key', 'value', -30)).toThrow(
+            'TTL must be a non-negative finite number',
+        );
     });
 
     it('supports a sub-millisecond TTL and honours its exact boundary', () => {
@@ -666,31 +644,26 @@ describe('Cache: degenerate TTL values', () => {
         expect(cache.getStale('key')).toBeUndefined();
     });
 
-    it('never expires an entry written with an infinite TTL', () => {
+    it('rejects an infinite TTL on write', () => {
         const cache = createCache({ defaultTtlSeconds: 10, staleTtlSeconds: 60 });
 
-        cache.set('forever', 'value', Number.POSITIVE_INFINITY);
-        advance(10 * 365 * 24 * 60 * 60 * 1000);
-
-        expect(cache.get('forever')).toBe('value');
-        expect(cache.has('forever')).toBe(true);
-        expect(cache.cleanup()).toBe(0);
+        expect(() => cache.set('forever', 'value', Number.POSITIVE_INFINITY)).toThrow(
+            'TTL must be a non-negative finite number',
+        );
     });
 
-    it('never expires an entry written with a NaN TTL', () => {
-        // NaN comparisons are always false, so `expiresAt = NaN` disables expiry
-        // entirely. Documented as a hazard of unvalidated caller input.
+    it('rejects a NaN TTL on write', () => {
         const cache = createCache({ defaultTtlSeconds: 10, staleTtlSeconds: 60 });
 
-        cache.set('broken', 'value', Number.NaN);
-        advance(10 * 365 * 24 * 60 * 60 * 1000);
-
-        expect(cache.get('broken')).toBe('value');
-        expect(cache.cleanup()).toBe(0);
+        expect(() => cache.set('broken', 'value', Number.NaN)).toThrow(
+            'TTL must be a non-negative finite number',
+        );
     });
 
-    it('accepts a NaN default TTL without throwing', () => {
-        expect(() => createCache({ defaultTtlSeconds: Number.NaN })).not.toThrow();
+    it('rejects a NaN default TTL on construction', () => {
+        expect(() => createCache({ defaultTtlSeconds: Number.NaN })).toThrow(
+            'defaultTtlSeconds must be a non-negative finite number',
+        );
     });
 
     it('expires an entry backdated through an explicit cachedAt', () => {
@@ -937,7 +910,7 @@ describe('PriceCache: lifecycle and boundary behaviour', () => {
     });
 
     it('flags a price as stale inside the grace window and drops it after', () => {
-        const priceCache = createPriceCache(10);
+        const priceCache = createPriceCache(10, 60);
         const updatedAt = T0;
 
         priceCache.setPrice('XLM', 150_000n, 10, updatedAt);
@@ -979,7 +952,7 @@ describe('PriceCache: lifecycle and boundary behaviour', () => {
     });
 
     it('recovers by purging entries past the hard expiry', () => {
-        const priceCache = createPriceCache(1);
+        const priceCache = createPriceCache(1, 60);
 
         priceCache.setPrice('A', 1n, 1);
         priceCache.setPrice('B', 2n, 1);
@@ -1025,7 +998,7 @@ describe('PriceCache: lifecycle and boundary behaviour', () => {
     });
 
     it('hasPrice stays true inside the stale window and false after it', () => {
-        const priceCache = createPriceCache(10);
+        const priceCache = createPriceCache(10, 60);
 
         priceCache.setPrice('XLM', 1n, 10);
         advance(10_001);
@@ -1106,7 +1079,7 @@ describe('PriceCache: setPriceIfNewer ordering guarantees', () => {
     });
 
     it('accepts any update once the previous entry has hard-expired', () => {
-        const priceCache = createPriceCache(1);
+        const priceCache = createPriceCache(1, 60);
 
         priceCache.setPrice('XLM', 100n, 1, T0 - 120_000);
         advance(121_000);
@@ -1200,21 +1173,17 @@ describe('PriceCache: constructor configuration', () => {
     });
 
     it('applies the supplied stale TTL to the grace window', () => {
-        // DEFECT (reported, not fixed here): the `Cache` options object passed by
-        // the `PriceCache` constructor declares `staleTtlSeconds` twice, so the
-        // hard-coded value always wins and the constructor argument is ignored.
-        // This test pins the current behaviour; the intended behaviour is
-        // asserted by the `it.fails` case below.
         const priceCache = new PriceCache(10, 5);
 
         priceCache.setPrice('XLM', 1n, 10);
-        advance(16_000);
-
-        // Intended: the 5s grace window has closed. Actual: still served stale.
+        advance(15_000);
         expect(priceCache.getPriceWithState('XLM')?.isStale).toBe(true);
+
+        advance(1);
+        expect(priceCache.getPriceWithState('XLM')).toBeUndefined();
     });
 
-    it.fails('fails today: the stale TTL argument is ignored by PriceCache', () => {
+    it('honors the stale TTL constructor argument after expiry', () => {
         const priceCache = new PriceCache(10, 5);
 
         priceCache.setPrice('XLM', 1n, 10);
