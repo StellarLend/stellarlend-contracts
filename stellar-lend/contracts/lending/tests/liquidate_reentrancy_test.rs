@@ -1,6 +1,6 @@
 use soroban_sdk::{
-    contract, contractimpl, testutils::Address as _, token::StellarAssetClient, Address, Bytes, Env,
-    Symbol,
+    contract, contractimpl, testutils::Address as _, token::StellarAssetClient, Address, Bytes,
+    Env, Symbol,
 };
 use stellarlend_lending::{
     DataKey, LendingContract, LendingContractClient, LendingError, PriceRecord,

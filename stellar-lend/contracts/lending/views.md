@@ -200,3 +200,13 @@ let metrics = client.get_protocol_metrics();
 // metrics.ledger          =>    123_456
 ```
 
+---
+
+## 8. `get_supply_rate() -> i128`
+
+Current depositor supply rate (APR) in basis points, computed by `debt::effective_supply_rate`
+from utilization, the borrow rate accrual would apply in the current ledger, and the reserve factor.
+
+- Returns `0` when there is no borrow, and is never negative.
+- Read-only: no storage writes, and the borrow index is not touched.
+- Covers the single-asset pool only, not cross-asset pools.

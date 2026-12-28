@@ -6,7 +6,7 @@
 //! informational (a subset of the reserves), not extra balances.
 
 use proptest::prelude::*;
-use soroban_sdk::testutils::Address as _;
+use soroban_sdk::testutils::{Address as _, Ledger as _};
 use soroban_sdk::token::{Client as TokenClient, StellarAssetClient};
 use soroban_sdk::{Address, Bytes, Env};
 use stellarlend_amm::{AmmContract, AmmContractClient, AmmPoolError};
@@ -75,21 +75,39 @@ fn swap_requires_auth() {
     // Drop every mocked authorization: nobody has signed anything.
     f.env.mock_auths(&[]);
 
-    assert!(f
-        .client
-        .try_swap_a_for_b(&f.trader, &1_000, &0)
-        .is_err());
-    assert!(f
-        .client
-        .try_swap_b_for_a(&f.trader, &1_000, &0)
-        .is_err());
+    assert!(f.client.try_swap_a_for_b(&f.trader, &1_000, &0, &u64::MAX).is_err());
+    assert!(f.client.try_swap_b_for_a(&f.trader, &1_000, &0, &u64::MAX).is_err());
     assert_eq!(f.client.get_reserves(), (RESERVE, RESERVE));
+}
+
+#[test]
+fn swap_deadline_boundaries_and_state_unchanged() {
+    let f = setup(RESERVE, RESERVE);
+    f.env.ledger().set_timestamp(1_000);
+    let trader_a = f.bal_a(&f.trader);
+    let trader_b = f.bal_b(&f.trader);
+
+    assert!(f.client.swap_a_for_b(&f.trader, &1_000, &0, &1_000) > 0);
+    assert_eq!(f.client.get_reserves().0, RESERVE + 1_000);
+    assert_ne!(f.bal_a(&f.trader), trader_a);
+    assert_ne!(f.bal_b(&f.trader), trader_b);
+
+    f.env.ledger().set_timestamp(1_001);
+    let reserves = f.client.get_reserves();
+    let trader_a = f.bal_a(&f.trader);
+    let trader_b = f.bal_b(&f.trader);
+    assert_eq!(
+        f.client.try_swap_b_for_a(&f.trader, &1_000, &0, &1_000),
+        Err(Ok(AmmPoolError::DeadlineExpired))
+    );
+    assert_eq!(f.client.get_reserves(), reserves);
+    assert_eq!((f.bal_a(&f.trader), f.bal_b(&f.trader)), (trader_a, trader_b));
 }
 
 #[test]
 fn swap_rejects_pool_as_trader() {
     let f = setup(RESERVE, RESERVE);
-    let res = f.client.try_swap_a_for_b(&f.pool, &1_000, &0);
+    let res = f.client.try_swap_a_for_b(&f.pool, &1_000, &0, &u64::MAX);
     assert_eq!(res, Err(Ok(AmmPoolError::InvalidTrader)));
 }
 
@@ -101,7 +119,7 @@ fn swap_moves_exact_tokens() {
     let (t_a0, t_b0) = (f.bal_a(&f.trader), f.bal_b(&f.trader));
     let (p_a0, p_b0) = (f.bal_a(&f.pool), f.bal_b(&f.pool));
 
-    let out = f.client.swap_a_for_b(&f.trader, &amount_in, &0);
+    let out = f.client.swap_a_for_b(&f.trader, &amount_in, &0, &u64::MAX);
     assert!(out > 0);
     assert_eq!(f.bal_a(&f.trader), t_a0 - amount_in);
     assert_eq!(f.bal_b(&f.trader), t_b0 + out);
@@ -113,7 +131,7 @@ fn swap_moves_exact_tokens() {
     // And the mirror direction.
     let (t_a1, t_b1) = (f.bal_a(&f.trader), f.bal_b(&f.trader));
     let (p_a1, p_b1) = (f.bal_a(&f.pool), f.bal_b(&f.pool));
-    let out_back = f.client.swap_b_for_a(&f.trader, &amount_in, &0);
+    let out_back = f.client.swap_b_for_a(&f.trader, &amount_in, &0, &u64::MAX);
     assert_eq!(f.bal_b(&f.trader), t_b1 - amount_in);
     assert_eq!(f.bal_a(&f.trader), t_a1 + out_back);
     assert_eq!(f.bal_b(&f.pool), p_b1 + amount_in);
@@ -127,18 +145,21 @@ fn slippage_bound_enforced() {
     let f = setup(RESERVE, RESERVE);
     let amount_in = 10_000_i128;
     let fee_bps = f.client.get_fee_bps();
-    let quoted = f.client.get_swap_quote(&amount_in, &fee_bps, &true).amount_out;
+    let quoted = f
+        .client
+        .get_swap_quote(&amount_in, &true)
+        .amount_out;
 
     let reserves = f.client.get_reserves();
     let (t_a, t_b) = (f.bal_a(&f.trader), f.bal_b(&f.trader));
 
     let res = f
         .client
-        .try_swap_a_for_b(&f.trader, &amount_in, &(quoted + 1));
+        .try_swap_a_for_b(&f.trader, &amount_in, &(quoted + 1), &u64::MAX);
     assert_eq!(res, Err(Ok(AmmPoolError::SlippageExceeded)));
     let res = f
         .client
-        .try_swap_b_for_a(&f.trader, &amount_in, &(quoted + 1));
+        .try_swap_b_for_a(&f.trader, &amount_in, &(quoted + 1), &u64::MAX);
     assert_eq!(res, Err(Ok(AmmPoolError::SlippageExceeded)));
 
     // Nothing moved.
@@ -146,7 +167,10 @@ fn slippage_bound_enforced() {
     assert_eq!((f.bal_a(&f.trader), f.bal_b(&f.trader)), (t_a, t_b));
 
     // Exactly the quoted amount is accepted.
-    assert_eq!(f.client.swap_a_for_b(&f.trader, &amount_in, &quoted), quoted);
+    assert_eq!(
+        f.client.swap_a_for_b(&f.trader, &amount_in, &quoted, &u64::MAX),
+        quoted
+    );
 }
 
 #[test]
@@ -156,9 +180,9 @@ fn b_for_a_blocked_during_flash() {
     f.client
         .flash_swap_a_for_b(&caller, &100, &Bytes::new(&f.env));
 
-    let res = f.client.try_swap_b_for_a(&f.trader, &1_000, &0);
+    let res = f.client.try_swap_b_for_a(&f.trader, &1_000, &0, &u64::MAX);
     assert_eq!(res, Err(Ok(AmmPoolError::ReentrantFlashSwap)));
-    let res = f.client.try_swap_a_for_b(&f.trader, &1_000, &0);
+    let res = f.client.try_swap_a_for_b(&f.trader, &1_000, &0, &u64::MAX);
     assert_eq!(res, Err(Ok(AmmPoolError::ReentrantFlashSwap)));
 }
 
@@ -169,9 +193,9 @@ fn impact_guard_returns_typed_error() {
 
     let reserves = f.client.get_reserves();
     // ~10% of the pool: far above a 50 bps cap, in both directions.
-    let res = f.client.try_swap_a_for_b(&f.trader, &100_000, &0);
+    let res = f.client.try_swap_a_for_b(&f.trader, &100_000, &0, &u64::MAX);
     assert_eq!(res, Err(Ok(AmmPoolError::PriceImpactExceeded)));
-    let res = f.client.try_swap_b_for_a(&f.trader, &100_000, &0);
+    let res = f.client.try_swap_b_for_a(&f.trader, &100_000, &0, &u64::MAX);
     assert_eq!(res, Err(Ok(AmmPoolError::PriceImpactExceeded)));
     assert_eq!(f.client.get_reserves(), reserves);
 }
@@ -179,7 +203,7 @@ fn impact_guard_returns_typed_error() {
 #[test]
 fn overflow_returns_typed_error() {
     let f = setup(RESERVE, RESERVE);
-    let res = f.client.try_swap_a_for_b(&f.trader, &(i128::MAX / 2), &0);
+    let res = f.client.try_swap_a_for_b(&f.trader, &(i128::MAX / 2), &0, &u64::MAX);
     assert_eq!(res, Err(Ok(AmmPoolError::Overflow)));
 }
 
@@ -188,13 +212,17 @@ fn quote_matches_execution() {
     let f = setup(RESERVE, 3 * RESERVE);
     let fee_bps = f.client.get_fee_bps();
 
-    for (amount_in, a_for_b) in [(10_000_i128, true), (7_777, false), (123, true), (50_000, false)]
-    {
-        let quote = f.client.get_swap_quote(&amount_in, &fee_bps, &a_for_b);
+    for (amount_in, a_for_b) in [
+        (10_000_i128, true),
+        (7_777, false),
+        (123, true),
+        (50_000, false),
+    ] {
+        let quote = f.client.get_swap_quote(&amount_in, &a_for_b);
         let out = if a_for_b {
-            f.client.swap_a_for_b(&f.trader, &amount_in, &0)
+            f.client.swap_a_for_b(&f.trader, &amount_in, &0, &u64::MAX)
         } else {
-            f.client.swap_b_for_a(&f.trader, &amount_in, &0)
+            f.client.swap_b_for_a(&f.trader, &amount_in, &0, &u64::MAX)
         };
         assert_eq!(quote.amount_out, out);
         let (ra, rb) = f.client.get_reserves();
@@ -230,9 +258,9 @@ proptest! {
                 }
                 2 | 3 => {
                     let ok = if op == 2 {
-                        f.client.try_swap_a_for_b(&f.trader, &amt, &0).is_ok()
+                        f.client.try_swap_a_for_b(&f.trader, &amt, &0, &u64::MAX).is_ok()
                     } else {
-                        f.client.try_swap_b_for_a(&f.trader, &amt, &0).is_ok()
+                        f.client.try_swap_b_for_a(&f.trader, &amt, &0, &u64::MAX).is_ok()
                     };
                     if ok {
                         let (ra1, rb1) = f.client.get_reserves();
@@ -240,7 +268,7 @@ proptest! {
                     }
                 }
                 _ => {
-                    let _ = f.client.try_swap_a_for_b(&f.trader, &amt, &i128::MAX);
+                    let _ = f.client.try_swap_a_for_b(&f.trader, &amt, &i128::MAX, &u64::MAX);
                 }
             }
             let (ra, rb) = f.client.get_reserves();

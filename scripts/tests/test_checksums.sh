@@ -4,7 +4,11 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SCRIPTS_DIR="$REPO_ROOT/scripts"
 DEPLOY_SCRIPT="$SCRIPTS_DIR/deploy.sh"
-WASM_DIR="$REPO_ROOT/stellar-lend/target/wasm32-unknown-unknown/release"
+
+# shellcheck source=scripts/wasm_artifacts.sh
+source "$SCRIPTS_DIR/wasm_artifacts.sh"
+
+WASM_DIR="$REPO_ROOT/stellar-lend/target/$TARGET/release"
 DEPLOYED_DIR="$SCRIPTS_DIR/deployed/testnet"
 CHECKSUM_FILE="$DEPLOYED_DIR/checksums.txt"
 
@@ -22,8 +26,8 @@ rm -rf "$WASM_DIR" "$DEPLOYED_DIR"
 mkdir -p "$WASM_DIR"
 
 # Create fake WASM artefacts
-echo "hello world" > "$WASM_DIR/hello_world.optimized.wasm"
-echo "amm" > "$WASM_DIR/stellarlend_amm.optimized.wasm"
+echo "lending" > "$WASM_DIR/$LENDING_WASM_NAME"
+echo "amm" > "$WASM_DIR/$AMM_WASM_NAME"
 
 # Provide fake admin creds to bypass derivation
 export ADMIN_SECRET_KEY="SFAKESECRETKEYXXXXXXXXXXXXXXXXXXXXX"
@@ -51,7 +55,7 @@ echo "OK"
 baseline1="$(cat "$CHECKSUM_FILE")"
 
 echo "Test 3: modify artifact -> mismatch detected"
-echo "modified" >> "$WASM_DIR/hello_world.optimized.wasm"
+echo "modified" >> "$WASM_DIR/$LENDING_WASM_NAME"
 set +e
 bash "$DEPLOY_SCRIPT" --network testnet --dry-run
 rc=$?

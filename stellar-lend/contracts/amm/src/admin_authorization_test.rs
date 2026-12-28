@@ -132,8 +132,12 @@ fn stored_admin_cannot_reinitialize_pool() {
     let client = AmmContractClient::new(&env, &id);
 
     let admin = Address::generate(&env);
-    let token_a = env.register_stellar_asset_contract_v2(Address::generate(&env)).address();
-    let token_b = env.register_stellar_asset_contract_v2(Address::generate(&env)).address();
+    let token_a = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    let token_b = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
     soroban_sdk::token::StellarAssetClient::new(&env, &token_a).mint(&admin, &1_000);
     soroban_sdk::token::StellarAssetClient::new(&env, &token_b).mint(&admin, &1_000);
 

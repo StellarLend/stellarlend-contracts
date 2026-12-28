@@ -12,6 +12,7 @@ jest.mock('../controllers/lending.controller', () => ({
   borrow: jest.fn(),
   repay: jest.fn(),
   withdraw: jest.fn(),
+  getActivity: jest.fn(),
   healthCheck: jest.fn(),
   deepHealthCheck: jest.fn(),
 }));
@@ -87,5 +88,48 @@ describe('API app authorization and validation', () => {
     expect(response.body.error).toContain('valid Stellar');
     expect(JSON.stringify(response.body)).not.toContain('submitted-secret');
     expect(mockDeposit).not.toHaveBeenCalled();
+  });
+
+  it('rejects an oversized JSON body with 413 before invoking the controller', async () => {
+    const response = await request(app)
+      .post('/api/lending/deposit')
+      .send({
+        userAddress: 'GBO4N5HSFF3XMRRYYFGKNO6QEEIYCMDTFVUJUPNS2F5A7QQTNEQ5NWWK',
+        amount: '1000000',
+        userSecret: 'x'.repeat(200 * 1024),
+      });
+
+    expect(response.status).toBe(413);
+    expect(response.body).toEqual({ error: 'Payload too large' });
+    expect(mockDeposit).not.toHaveBeenCalled();
+  });
+
+  it('keeps independent per-client counters when TRUST_PROXY=1', async () => {
+    process.env.TRUST_PROXY = '1';
+    process.env.RATE_LIMIT_MAX_REQUESTS = '2';
+
+    jest.resetModules();
+    const proxiedApp = require('../app').default;
+
+    try {
+      const clientA = '198.51.100.10';
+      const clientB = '203.0.113.20';
+
+      await request(proxiedApp).get('/api/rate-limit-test').set('X-Forwarded-For', clientA);
+      await request(proxiedApp).get('/api/rate-limit-test').set('X-Forwarded-For', clientA);
+
+      const exhaustedA = await request(proxiedApp)
+        .get('/api/rate-limit-test')
+        .set('X-Forwarded-For', clientA);
+      expect(exhaustedA.status).toBe(429);
+
+      const allowedB = await request(proxiedApp)
+        .get('/api/rate-limit-test')
+        .set('X-Forwarded-For', clientB);
+      expect(allowedB.status).not.toBe(429);
+    } finally {
+      delete process.env.TRUST_PROXY;
+      delete process.env.RATE_LIMIT_MAX_REQUESTS;
+    }
   });
 });

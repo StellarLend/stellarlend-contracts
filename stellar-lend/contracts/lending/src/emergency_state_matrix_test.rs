@@ -17,7 +17,7 @@
 
 use crate::{
     debt::DebtPosition, DataKey, EmergencyState, EmergencyStateChangedEvent, LendingContract,
-    LendingContractClient,
+    LendingContractClient, LendingError,
 };
 use soroban_sdk::{
     events::Event,
@@ -226,41 +226,49 @@ fn no_guardian_random_cannot_set_shutdown() {
 
 /// Deposit is blocked in Shutdown state.
 #[test]
-#[should_panic(expected = "OperationDisabledDuringShutdown")]
 fn shutdown_blocks_deposit() {
     let (_env, client, _cid, _admin, _guardian, user) = setup_with_guardian();
     client.set_emergency_state(&client.get_admin().unwrap(), &EmergencyState::Shutdown);
-    client.deposit(&user, &100);
+    assert_eq!(
+        client.try_deposit(&user, &100),
+        Err(Ok(LendingError::OperationDisabledDuringShutdown))
+    );
 }
 
 /// Withdraw is blocked in Shutdown state.
 #[test]
-#[should_panic(expected = "OperationDisabledDuringShutdown")]
 fn shutdown_blocks_withdraw() {
     let (_env, client, _cid, _admin, _guardian, user) = setup_with_guardian();
     client.deposit(&user, &100);
     client.set_emergency_state(&client.get_admin().unwrap(), &EmergencyState::Shutdown);
-    client.withdraw(&user, &10);
+    assert_eq!(
+        client.try_withdraw(&user, &10),
+        Err(Ok(LendingError::OperationDisabledDuringShutdown))
+    );
 }
 
 /// Borrow is blocked in Shutdown state.
 #[test]
-#[should_panic(expected = "OperationDisabledDuringShutdown")]
 fn shutdown_blocks_borrow() {
     let (_env, client, _cid, _admin, _guardian, user) = setup_with_guardian();
     client.set_emergency_state(&client.get_admin().unwrap(), &EmergencyState::Shutdown);
-    client.borrow(&user, &50);
+    assert_eq!(
+        client.try_borrow(&user, &50),
+        Err(Ok(LendingError::OperationDisabledDuringShutdown))
+    );
 }
 
 /// Repay is blocked in Shutdown state.
 #[test]
-#[should_panic(expected = "OperationDisabledDuringShutdown")]
 fn shutdown_blocks_repay() {
     let (_env, client, _cid, _admin, _guardian, user) = setup_with_guardian();
     client.deposit(&user, &250);
     client.borrow(&user, &100);
     client.set_emergency_state(&client.get_admin().unwrap(), &EmergencyState::Shutdown);
-    client.repay(&user, &10);
+    assert_eq!(
+        client.try_repay(&user, &10),
+        Err(Ok(LendingError::OperationDisabledDuringShutdown))
+    );
 }
 
 /// `liquidate` does not call `check_emergency_status` and therefore proceeds
@@ -304,20 +312,24 @@ fn shutdown_does_not_block_liquidation() {
 
 /// Deposit is blocked in Recovery; users may only unwind positions.
 #[test]
-#[should_panic(expected = "ActionBlockedInRecovery")]
 fn recovery_blocks_deposit() {
     let (_env, client, _cid, _admin, _guardian, user) = setup_with_guardian();
     client.set_emergency_state(&client.get_admin().unwrap(), &EmergencyState::Recovery);
-    client.deposit(&user, &100);
+    assert_eq!(
+        client.try_deposit(&user, &100),
+        Err(Ok(LendingError::ActionBlockedInRecovery))
+    );
 }
 
 /// Borrow is blocked in Recovery; no new debt may be taken.
 #[test]
-#[should_panic(expected = "ActionBlockedInRecovery")]
 fn recovery_blocks_borrow() {
     let (_env, client, _cid, _admin, _guardian, user) = setup_with_guardian();
     client.set_emergency_state(&client.get_admin().unwrap(), &EmergencyState::Recovery);
-    client.borrow(&user, &50);
+    assert_eq!(
+        client.try_borrow(&user, &50),
+        Err(Ok(LendingError::ActionBlockedInRecovery))
+    );
 }
 
 // ─── Lifecycle matrix: Recovery allows unwind operations ─────────────────────
@@ -548,4 +560,30 @@ fn rotated_out_guardian_cannot_set_shutdown() {
     // Old guardian's auth is mocked; the contract now requires new_guardian.
     mock_only_for_state_transition(&env, &cid, &old_guardian, EmergencyState::Shutdown);
     client.set_emergency_state(&old_guardian, &EmergencyState::Shutdown);
+}
+
+// ─── Typed-error regression tests ────────────────────────────────────────────
+
+/// deposit during Shutdown must return the typed `OperationDisabledDuringShutdown`
+/// error so integrators can match on it rather than receiving an opaque host panic.
+#[test]
+fn deposit_during_shutdown_returns_typed_error() {
+    let (_env, client, _cid, _admin, _guardian, user) = setup_with_guardian();
+    client.set_emergency_state(&client.get_admin().unwrap(), &EmergencyState::Shutdown);
+    assert_eq!(
+        client.try_deposit(&user, &100),
+        Err(Ok(LendingError::OperationDisabledDuringShutdown))
+    );
+}
+
+/// borrow in Recovery must return the typed `ActionBlockedInRecovery` error
+/// so integrators can match on it rather than receiving an opaque host panic.
+#[test]
+fn borrow_in_recovery_returns_typed_error() {
+    let (_env, client, _cid, _admin, _guardian, user) = setup_with_guardian();
+    client.set_emergency_state(&client.get_admin().unwrap(), &EmergencyState::Recovery);
+    assert_eq!(
+        client.try_borrow(&user, &50),
+        Err(Ok(LendingError::ActionBlockedInRecovery))
+    );
 }

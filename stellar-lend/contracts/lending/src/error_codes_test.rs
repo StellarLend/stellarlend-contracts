@@ -14,7 +14,7 @@ fn lending_error_is_common_type() {
     // This function signature enforces that the lending crate's LendingError
     // is compatible with the common crate's type
     fn accepts_common_error(_err: stellar_lend_common::LendingError) {}
-    
+
     // If this compiles, the re-export works correctly
     accepts_common_error(LendingError::InvalidAmount);
     accepts_common_error(LendingError::DebtCeilingExceeded);
@@ -49,8 +49,7 @@ fn all_common_errors_accessible() {
     for &(variant, expected_code) in stellar_lend_common::error_codes_test::ALL_LENDING_ERRORS {
         // Verify the code matches through the re-export
         assert_eq!(
-            variant as u32,
-            expected_code,
+            variant as u32, expected_code,
             "Error code mismatch for {:?}",
             variant
         );
@@ -62,15 +61,15 @@ fn all_common_errors_accessible() {
 #[test]
 fn error_conversion_works() {
     use soroban_sdk::{Env, Error};
-    
-    let env = Env::default();
-    
+
+    let _env = Env::default();
+
     // Test conversion from LendingError to soroban_sdk::Error
     let sdk_error: Error = LendingError::InvalidAmount.into();
-    
+
     // The error should encode with the expected discriminant
     assert!(sdk_error.is_type(soroban_sdk::xdr::ScErrorType::Contract));
-    
+
     // Test a few more to ensure conversion works for all ranges
     let _: Error = LendingError::IsolationCeilingBelowDebt.into();
     let _: Error = LendingError::UpgradeProposalCancelled.into();

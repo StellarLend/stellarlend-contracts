@@ -7,6 +7,10 @@ publish = false
 [package.metadata]
 cargo-fuzz = true
 
+[[bin]]
+name = "fuzz_cross_asset"
+path = "fuzz_targets/fuzz_cross_asset.rs"
+
 [workspace]
 
 [dependencies]

@@ -9,3 +9,4 @@ target
 test_snapshots/
 **/test_snapshots/
 **/test_snapshots/
+!contracts/bridge/test_snapshots/

@@ -32,8 +32,12 @@ fn setup_pool(ra: i128, rb: i128) -> (Env, Address) {
     env.mock_all_auths();
     let amm_id = env.register(AmmContract, ());
     let client = AmmContractClient::new(&env, &amm_id);
-    let token_a = env.register_stellar_asset_contract_v2(Address::generate(&env)).address();
-    let token_b = env.register_stellar_asset_contract_v2(Address::generate(&env)).address();
+    let token_a = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    let token_b = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
     let admin = Address::generate(&env);
     if ra > 0 {
         soroban_sdk::token::StellarAssetClient::new(&env, &token_a).mint(&admin, &ra);
@@ -57,7 +61,7 @@ fn test_try_repay_success_returns_ok_and_clears_flag() {
     client.flash_swap_a_for_b(&caller, &amount_out, &Bytes::new(&env));
     assert!(client.is_flash_active());
 
-    let amount_in: i128 = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS);
+    let amount_in: i128 = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS).unwrap();
     let res = client.try_repay_flash_swap(&caller, &amount_in);
     assert_eq!(res, Ok(Ok(())), "typed success must be Ok(Ok(()))");
 
@@ -124,7 +128,7 @@ fn test_try_repay_underpayment_is_invariant() {
     let amount_out: i128 = 200;
     client.flash_swap_a_for_b(&caller, &amount_out, &Bytes::new(&env));
 
-    let exact_in: i128 = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS);
+    let exact_in: i128 = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS).unwrap();
     let under_in: i128 = exact_in - 1;
     assert_eq!(
         client.try_repay_flash_swap(&caller, &under_in),
@@ -144,7 +148,7 @@ fn test_try_repay_non_initiator_is_unauthorized() {
     let amount_out: i128 = 200;
     client.flash_swap_a_for_b(&alice, &amount_out, &Bytes::new(&env));
 
-    let amount_in: i128 = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS);
+    let amount_in: i128 = inverse_swap_in(1_000, 1_000, amount_out, FEE_BPS).unwrap();
     assert_eq!(
         client.try_repay_flash_swap(&bob, &amount_in),
         Err(Ok(AmmPoolError::UnauthorizedCaller))
@@ -164,7 +168,7 @@ fn test_try_repay_after_success_is_invariant() {
 
     let (ra_pre, rb_pre) = client.get_reserves();
     let rb_before_debit = rb_pre + amount_out;
-    let amount_in: i128 = inverse_swap_in(ra_pre, rb_before_debit, amount_out, FEE_BPS);
+    let amount_in: i128 = inverse_swap_in(ra_pre, rb_before_debit, amount_out, FEE_BPS).unwrap();
 
     assert_eq!(
         client.try_repay_flash_swap(&caller, &amount_in),

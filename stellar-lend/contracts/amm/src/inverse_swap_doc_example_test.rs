@@ -6,13 +6,17 @@
 //! the returned `amount_in` preserves the constant product `k = ra · rb`, while
 //! `amount_in − 1` would violate it.
 //!
+//! `inverse_swap_in` returns `Option<i128>`; every documented example is in the
+//! valid domain, so each is unwrapped explicitly with `expect` in *test* code
+//! only where the input is known valid.
+//!
 //! Run with: `cargo test -p stellarlend-amm inverse_swap_doc_example`
 
 use crate::inverse_swap_in;
 
 /// Asserts one documented row of the `INVERSE_SWAP_MATH.md` worked-example table.
 ///
-/// * Checks `inverse_swap_in(ra, rb, amount_out, fee_bps) == expected`.
+/// * Checks `inverse_swap_in(ra, rb, amount_out, fee_bps) == Some(expected)`.
 /// * Checks the verify-k invariant **holds** at `expected`
 ///   (`(ra + expected)·(rb − amount_out) ≥ ra·rb`), i.e. the pool is not
 ///   under-paid.
@@ -22,23 +26,24 @@ use crate::inverse_swap_in;
 fn assert_documented_min(ra: i128, rb: i128, amount_out: i128, fee_bps: i128, expected: i128) {
     let got = inverse_swap_in(ra, rb, amount_out, fee_bps);
     assert_eq!(
-        got, expected,
-        "inverse_swap_in({ra}, {rb}, {amount_out}, {fee_bps}) = {got}, doc says {expected}"
+        got,
+        Some(expected),
+        "inverse_swap_in({ra}, {rb}, {amount_out}, {fee_bps}) = {got:?}, doc says Some({expected})"
     );
 
     let k_before = ra * rb;
-    let k_at = (ra + got) * (rb - amount_out);
+    let k_at = (ra + expected) * (rb - amount_out);
     assert!(
         k_at >= k_before,
-        "verify-k must hold at amount_in={got}: {k_at} < {k_before}"
+        "verify-k must hold at amount_in={expected}: {k_at} < {k_before}"
     );
 
-    if got > 0 {
-        let k_below = (ra + got - 1) * (rb - amount_out);
+    if expected > 0 {
+        let k_below = (ra + expected - 1) * (rb - amount_out);
         assert!(
-            k_below < k_before,
-            "amount_in={got} is not minimal: amount_in-1 still preserves k ({k_below} >= {k_before})"
-        );
+ k_below < k_before,
+ "amount_in={expected} is not minimal: amount_in-1 still preserves k ({k_below} >= {k_before})"
+ );
     }
 }
 
@@ -76,8 +81,8 @@ fn doc_example_fee_independent() {
     let mid_fee = inverse_swap_in(1000, 1000, 100, 30);
     let max_fee = inverse_swap_in(1000, 1000, 100, 9999);
 
-    assert_eq!(zero_fee, 112, "row 2 (zero fee)");
-    assert_eq!(max_fee, 112, "row 3 (max fee)");
+    assert_eq!(zero_fee, Some(112), "row 2 (zero fee)");
+    assert_eq!(max_fee, Some(112), "row 3 (max fee)");
     assert_eq!(
         zero_fee, mid_fee,
         "fee_bps must not affect the minimum repayment"

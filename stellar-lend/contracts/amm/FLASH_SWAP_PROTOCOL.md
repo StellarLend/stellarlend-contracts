@@ -10,6 +10,150 @@
 
 ## Overview
 
+The StellarLend AMM implements **Uniswap-v2-style flash swaps** in both
+directions using an "optimistic transfer → verify-k repay" pattern adapted
+for the Soroban execution model.
+
+A flash swap lets a caller borrow one asset from the pool **without upfront
+collateral**, execute arbitrary logic, and repay the pool in the other asset —
+all within a single atomic Soroban multi-operation transaction.
+
+**Two directions are supported:**
+- `flash_swap_a_for_b` — borrow asset B, repay in asset A.
+- `flash_swap_b_for_a` — borrow asset A, repay in asset B.
+
+Both share the same reentrancy guard (`KEY_FLASH_ACTIVE`), caller binding
+(`KEY_FLASH_INITIATOR`), k-snapshot (`KEY_K_BEFORE`), and TWAP protection
+(`KEY_FLASH_PRE_RESERVES`). The direction is recorded in `KEY_FLASH_DIR` so
+`repay_flash_swap` knows which reserve to credit and which formula to apply.
+
+If the repayment is insufficient the entire transaction is rolled back,
+leaving the pool exactly as it started.
+
+---
+
+## Entry Points
+
+| Entry Point | Visibility | Role |
+|---|---|---|
+| `flash_swap_a_for_b(caller, amount_out, params)` | `pub` | Step 1 — optimistic debit of reserve_b |
+| `flash_swap_b_for_a(caller, amount_out, params)` | `pub` | Step 1 — optimistic debit of reserve_a |
+| `repay_flash_swap(caller, amount_in)` | `pub` | Step 2 — verify-k repayment (both directions) |
+| `assert_no_active_flash_swap(env)` | `fn` (internal) | Reentrancy guard |
+| `is_flash_active()` | `pub` | Read-only guard inspection |
+| `inverse_swap_in(ra, rb, amount_out, fee_bps)` | `pub(crate)` / test | Min repay for A→B |
+| `inverse_swap_in_b_for_a(ra, rb, amount_out, fee_bps)` | `pub(crate)` / test | Min repay for B→A |
+
+---
+
+## Call Sequence
+
+Both directions follow the same two-operation sequence:
+
+```
+┌──────────────────────────────────────────────────────────────────┐
+│              Single Soroban Multi-Operation Transaction           │
+│                                                                  │
+│  Op 1  AMM.flash_swap_a_for_b(caller, amount_out, params)         │
+│    OR  AMM.flash_swap_b_for_a(caller, amount_out, params)         │
+│         • Validates: amount_out > 0, reserves > 0               │
+│         •            amount_out < outgoing_reserve              │
+│         • Snapshots  k_before = reserve_a × reserve_b           │
+│         • Debits     outgoing_reserve − amount_out              │
+│         • Sets       KEY_FLASH_ACTIVE = true                    │
+│         • Sets       KEY_FLASH_INITIATOR = caller               │
+│         • Sets       KEY_FLASH_DIR = (true for A→B, false for B→A) │
+│         • Returns    Ok(amount_out)                             │
+│                                                                  │
+│  Op 2  <Caller executes arbitrary logic with borrowed asset>     │
+│         State-mutating AMM calls are blocked by the guard        │
+│                                                                  │
+│  Op 3  AMM.repay_flash_swap(caller, amount_in)                  │
+│         • Validates  KEY_FLASH_ACTIVE == true, amount_in > 0    │
+│         • Validates  caller == KEY_FLASH_INITIATOR              │
+│         • Reads      KEY_FLASH_DIR to know which side to credit  │
+│         • Credits    incoming_reserve += amount_in              │
+│         • Verifies   new_ra × new_rb ≥ k_before (k-monotonicity) │
+│         • Clears     KEY_FLASH_ACTIVE, initiator, dir           │
+│         • Returns    Ok(())                                     │
+└──────────────────────────────────────────────────────────────────┘
+```
+
+**A→B direction** (borrow asset B, repay asset A):
+- Debit: `reserve_b -= amount_out`
+- Repay credits: `reserve_a += amount_in`
+- k-check: `(ra + amount_in) × (rb − amount_out) ≥ k_before`
+
+**B→A direction** (borrow asset A, repay asset B):
+- Debit: `reserve_a -= amount_out`
+- Repay credits: `reserve_b += amount_in`
+- k-check: `(ra − amount_out) × (rb + amount_in) ≥ k_before`
+
+---
+
+## Minimum Repayment Formulas
+
+### A→B direction
+
+```
+amount_in_min = ⌈ ra × amount_out / (rb − amount_out) ⌉
+```
+
+Implemented by `inverse_swap_in(ra, rb, amount_out, fee_bps)`.
+
+### B→A direction
+
+```
+amount_in_min = ⌈ rb × amount_out / (ra − amount_out) ⌉
+```
+
+Implemented by `inverse_swap_in_b_for_a(ra, rb, amount_out, fee_bps)`,
+which is `inverse_swap_in(rb, ra, amount_out, fee_bps)` with the reserve
+arguments swapped.
+
+---
+
+## Reentrancy Guard
+
+`KEY_FLASH_ACTIVE` blocks every state-mutating entry point while either
+direction of flash swap is in flight. Opening a second flash swap of either
+direction while one is already active returns `ReentrantFlashSwap`.
+
+---
+
+## Storage Key Reference
+
+| Key | Storage | Type | Purpose |
+|---|---|---|---|
+| `KEY_FLASH_ACTIVE` | Instance | `bool` | Reentrancy guard |
+| `KEY_FLASH_INITIATOR` | Instance | `Address` | Caller binding |
+| `KEY_FLASH_DIR` | Instance | `bool` | `true` = A→B, `false` = B→A |
+| `KEY_K_BEFORE` | Persistent | `i128` | Pre-debit k snapshot |
+| `KEY_FLASH_PRE_RESERVES` | Persistent | `(i128, i128)` | Pre-flash reserves for TWAP |
+
+---
+
+## Test Coverage
+
+| Test file | What is covered |
+|---|---|
+| `src/flash_swap_test.rs` | A→B direction: input validation, happy paths, reentrancy, rollback |
+| `src/flash_swap_atomicity_test.rs` | A→B direction: atomicity via proxy contracts |
+| `src/flash_swap_caller_binding_test.rs` | A→B direction: initiator binding security |
+| `src/flash_swap_reverse_test.rs` | B→A direction: mirror of A→B tests plus proptest |
+| `src/repay_flash_swap_contract_test.rs` | Typed `Result` contract for `repay_flash_swap` |
+
+
+> **Cross-references:**
+> [SWAP_BOUND_INVARIANTS.md](./SWAP_BOUND_INVARIANTS.md) ·
+> [AMM_MATH.md](./AMM_MATH.md) ·
+> [FEE_ACCOUNTING.md](./FEE_ACCOUNTING.md) ·
+> [README.md](./README.md)
+
+---
+
+## Overview
+
 The StellarLend AMM implements a **Uniswap-v2-style flash swap** using an
 "optimistic transfer → verify-k repay" pattern adapted for the Soroban
 execution model.

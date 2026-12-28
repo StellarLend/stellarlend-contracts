@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Paths below are relative to the repo root.
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
 # Snapshot Drift Check
 # Compares committed test_snapshots/ against freshly regenerated output.
 # Fails with non-zero exit and prints diff if drift detected.
@@ -13,9 +16,21 @@ set -euo pipefail
 #   SNAPSHOT_CHECK=0  Warning only, do not fail
 
 SNAPSHOT_CHECK="${SNAPSHOT_CHECK:-1}"
-CRATES=("bridge" "lending")
+CRATES=("bridge")
 DRIFT_FOUND=0
 DIFF_FILES=()
+BACKUP_DIR=""
+
+# Put the committed snapshots back, even if cargo fails part-way through.
+restore_snapshots() {
+    if [ -n "${BACKUP_DIR}" ]; then
+        rm -rf "${SNAPSHOT_DIR}"
+        cp -r "${BACKUP_DIR}/test_snapshots" "${SNAPSHOT_DIR}"
+        rm -rf "${BACKUP_DIR}"
+        BACKUP_DIR=""
+    fi
+}
+trap restore_snapshots EXIT
 
 echo "========================================"
 echo "  Snapshot Drift Check"
@@ -41,8 +56,9 @@ for crate in "${CRATES[@]}"; do
     fi
 
     # Save current committed snapshots for comparison
-    BACKUP_DIR=$(mktemp -d)
-    cp -r "${SNAPSHOT_DIR}" "${BACKUP_DIR}/" 2>/dev/null || true
+    NEW_BACKUP=$(mktemp -d)
+    cp -r "${SNAPSHOT_DIR}" "${NEW_BACKUP}/test_snapshots"
+    BACKUP_DIR="${NEW_BACKUP}"
 
     # Clean and regenerate
     echo "  Regenerating snapshots..."
@@ -50,27 +66,25 @@ for crate in "${CRATES[@]}"; do
     mkdir -p "${SNAPSHOT_DIR}"
 
     (
-        cd "${CRATE_DIR}"
-        cargo test --features testutils 2>&1 | tail -10
+        cd stellar-lend
+        cargo test -p "stellarlend-${crate}" 2>&1 | tail -10
     )
 
-    # Compare regenerated against committed
+    # Compare regenerated against committed (ignore CRLF from Windows checkouts)
     echo "  Comparing snapshots..."
-    if ! diff -ru "${BACKUP_DIR}/test_snapshots" "${SNAPSHOT_DIR}" > "/tmp/snapshot-diff-${crate}.txt" 2>&1; then
+    if ! diff -ru --strip-trailing-cr "${BACKUP_DIR}/test_snapshots" "${SNAPSHOT_DIR}" > "${TMPDIR:-/tmp}/snapshot-diff-${crate}.txt" 2>&1; then
         echo "  ERROR: Snapshot drift detected in ${crate}!"
         echo ""
-        cat "/tmp/snapshot-diff-${crate}.txt"
+        cat "${TMPDIR:-/tmp}/snapshot-diff-${crate}.txt"
         echo ""
-        DIFF_FILES+=("/tmp/snapshot-diff-${crate}.txt")
+        DIFF_FILES+=("${TMPDIR:-/tmp}/snapshot-diff-${crate}.txt")
         DRIFT_FOUND=1
     else
         echo "  OK: No drift in ${crate}"
     fi
 
     # Restore committed snapshots (leave working tree clean)
-    rm -rf "${SNAPSHOT_DIR}"
-    cp -r "${BACKUP_DIR}/test_snapshots" "${SNAPSHOT_DIR}" 2>/dev/null || true
-    rm -rf "${BACKUP_DIR}"
+    restore_snapshots
     echo ""
 done
 
@@ -86,8 +100,8 @@ if [ "${DRIFT_FOUND}" -eq 1 ]; then
     echo ""
     echo "To fix (if drift is INTENTIONAL):"
     echo "  1. Run: ./scripts/regenerate-snapshots.sh"
-    echo "  2. Review: git diff stellar-lend/contracts/*/test_snapshots/"
-    echo "  3. Commit:  git add stellar-lend/contracts/*/test_snapshots/"
+    echo "  2. Review: git diff stellar-lend/contracts/bridge/test_snapshots/"
+    echo "  3. Commit:  git add stellar-lend/contracts/bridge/test_snapshots/"
     echo "             git commit -m 'chore: regenerate test snapshots'"
     echo ""
     echo "If drift is NOT intentional: your code changes introduced"

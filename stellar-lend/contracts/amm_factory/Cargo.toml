@@ -1,0 +1,20 @@
+[package]
+name = "stellarlend-amm-factory"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "stellarlend_amm_factory"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+soroban-sdk = { workspace = true }
+stellar-lend-common = { path = "../common" }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+stellarlend-amm = { path = "../amm", features = ["testutils"] }
+
+[features]
+testutils = ["soroban-sdk/testutils"]

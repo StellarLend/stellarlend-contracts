@@ -27,7 +27,7 @@ returned.  It also tests post-init happy paths and view-function safety.
 | **deposit / withdraw** | 2 | Return `NotInitialized` before init |
 | **borrow / repay** | 4 | `borrow`, `repay`, `borrow_against_collateral`, `repay_against_collateral` all return `NotInitialized` before init |
 | **liquidate** | 1 | Returns `NotInitialized` before init |
-| **flash_loan / repay_flash_loan** | 2 | Panic with `"NotInitialized"` before init |
+| **flash_loan / repay_flash_loan** | 2 | Return `LendingError::NotInitialized` before init (verified through `try_*` clients) |
 | **admin setters** | 14 | All admin-only setters return / panic with `NotInitialized` before init |
 | **cross-asset entry points** | 5 | `set_asset_params`, `deposit/borrow/repay/withdraw_asset` return `NotInitialized` before init |
 | **view functions** | 9 | Read-only views return safe defaults (0 / `None`) without panicking |
@@ -133,4 +133,4 @@ cargo test -p stellarlend-lending
 
 - Guard implementation: `stellar-lend/contracts/lending/src/lib.rs` — `require_initialized`
 - Guard test suite: `stellar-lend/contracts/lending/src/initialization_guard_test.rs`
-- Security notes: `stellar-lend/contracts/hello-world/INITIALIZATION_SECURITY_NOTES.md`
+- Security notes: `stellar-lend/contracts/lending/INITIALIZATION_SECURITY_NOTES.md`

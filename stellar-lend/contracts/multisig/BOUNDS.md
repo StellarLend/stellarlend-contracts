@@ -233,16 +233,20 @@ fn create_proposal(
 ---
 
 ### B10: Upgrade Minimum Timelock Delay
-**Bound**: `MIN_THRESHOLD_DELAY_LEDGERS = 600,000 ledgers ≈ 7 days`
+**Bound**: `MIN_UPGRADE_THRESHOLD_DELAY_LEDGERS = 600,000 ledgers ≈ 7 days`
 
 **Rationale**:
 - Mandatory delay for manual operator review
 - Prevents flash-loan attacks or governance exploits
 - Community can stage rollback procedures
+- Enforced for `UpgradeSelf`: `create_proposal` rejects the action with
+  `InvalidDelay` when the configured execution delay is below this bound, and
+  dispatch re-checks the live delay so `SetExecutionDelay` cannot bypass it.
+  `batch_execute` additionally rejects `UpgradeSelf` with `InvalidAction`.
 
 **Enforcement**:
 ```rust
-pub const MIN_THRESHOLD_DELAY_LEDGERS: u32 = 600_000;  // ≈7 days
+pub const MIN_UPGRADE_THRESHOLD_DELAY_LEDGERS: u32 = 600_000;  // ≈7 days
 
 fn upgrade_propose(env: Env, new_wasm_hash: BytesN<32>, new_version: u32) -> Result<u64, UpgradeError> {
     let eta_ledger = env.ledger().sequence() + MIN_THRESHOLD_DELAY_LEDGERS;
@@ -563,5 +567,6 @@ fn emit_bounds_violation(env: &Env, violation: BoundsViolation) {
 | **B14** | ≤ 1 MB (Soroban limit) | Cross-contract arguments |
 | **B15** | Failed calls: nonce not consumed | Retry safety |
 | **B16** | Approval snapshot per proposal | Threshold race prevention |
+| **B17** | `UpgradeSelf` exclusive to `execute_proposal` | Upgrade must be last effect of a transaction |
 
 All bounds are enforced at contract execution time and verified by comprehensive test coverage.

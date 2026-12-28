@@ -203,6 +203,19 @@ calculation.
 
 ## Configuration Parameters
 
+### Redis Price Cache
+
+Set `REDIS_URL` to a `redis://` or `rediss://` endpoint to share cached oracle
+prices across service instances and retain them across restarts. When omitted,
+the oracle uses its in-memory cache. Each Redis price entry expires after the
+configured fresh cache TTL plus the stale fallback window. Prices are stored as
+decimal strings to preserve bigint precision.
+
+If Redis becomes unavailable, the oracle logs the outage once, serves prices
+from its in-memory shadow, and reports the cache as degraded through service
+status. It resumes Redis-backed operation after the connection recovers.
+`recoveryPolicy.statePersistence: "redis"` also requires `REDIS_URL`.
+
 ### Oracle Safety Parameters
 
 ```rust
@@ -236,6 +249,22 @@ interface ProviderConfig {
     };
 }
 ```
+
+### Off-Chain Oracle Service Environment Variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `ASSET_ADDRESSES` | unset | JSON object mapping asset symbols to Stellar contract addresses, e.g. `{"XLM":"C...","USDC":"C..."}`. |
+| `ASSET_ADDRESS_<SYMBOL>` | unset | Per-asset contract address, e.g. `ASSET_ADDRESS_XLM=C...`. Overrides the same symbol from `ASSET_ADDRESSES`. |
+| `ORACLE_REQUIRE_ASSET_ADDRESSES` | `false` | When `true`, startup fails if any enabled asset (`XLM`, `USDC`, `BTC`, `ETH`, `USDT`) lacks an address mapping; otherwise startup logs a warning. |
+| `ORACLE_MAX_RETRIES` | `3` | Retries after the initial submission attempt, integer `0..10`. `0` means a single attempt. |
+| `ORACLE_RETRY_BASE_MS` | `1000` | Base backoff delay in milliseconds for retrying a submission, integer `>= 1`. |
+
+Every configured asset address must be a valid Stellar contract address
+(`StrKey.isValidContract`); invalid values fail configuration loading at startup.
+`set_price` takes a contract `Address` for the asset, so the oracle service refuses
+to submit an asset symbol that has no mapping instead of falling back to a symbol
+`ScVal`.
 
 ## Configuration Procedures
 
@@ -704,8 +733,8 @@ Read-only views remain callable with stale prices. Use `get_position_v2` to insp
 
 | File                   | Location                                      |
 |------------------------|-----------------------------------------------|
-| `amm_twap.rs`          | `stellar-lend/contracts/hello-world/src/`     |
-| `twap_tests.rs`        | `stellar-lend/contracts/hello-world/src/`     |
+| `amm_twap.rs`          | `stellar-lend/contracts/lending/src/`     |
+| `twap_tests.rs`        | `stellar-lend/contracts/lending/src/`     |
 | `missing_price_test.rs` | `stellar-lend/contracts/lending/src/`         |
-| Modified: `amm.rs`     | `stellar-lend/contracts/hello-world/src/`     |
-| Modified: `oracle.rs`  | `stellar-lend/contracts/hello-world/src/`     |
+| Modified: `amm.rs`     | `stellar-lend/contracts/lending/src/`     |
+| Modified: `oracle.rs`  | `stellar-lend/contracts/lending/src/`     |

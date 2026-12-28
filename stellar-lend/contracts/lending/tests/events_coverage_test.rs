@@ -1,81 +1,244 @@
+//! Coverage tests verifying that protocol operations emit the correct events.
+//!
+//! Uses the soroban-sdk 25 events API: `env.events().all()` returns a typed
+//! `Events` value whose `.events()` method yields a `Vec` of `ContractEvent`.
+//! Events are compared using the `Event::to_xdr(&env, &contract_id)` pattern
+//! established in `tests/liquidation_accounting_test.rs`.
+
 #![cfg(test)]
 
-use soroban_sdk::{testutils::Events, symbol_short, Env, IntoVal, Val, Vec as SdkVec};
-use stellarlend_lending::{LendingContract, LendingContractClient};
+use soroban_sdk::{
+    testutils::{Address as _, Events as _},
+    token::StellarAssetClient,
+    Address, Env, Event as _,
+};
+use stellarlend_lending::{
+    events::{
+        AdminAcceptedEvent, AdminProposedEvent, BorrowEvent, DepositEvent, RepayEvent, WithdrawEvent,
+    },
+    DataKey, LendingContract, LendingContractClient, PriceRecord,
+};
 
-/// Helper to check that an event with the expected topic exists in the event log.
-fn assert_event_emitted(env: &Env, expected_topic: &str) {
-    let events = env.events().all();
-    let found = events.iter().any(|(_contract_id, event)| {
-        if let Ok(topics) = event.topics.try_into_val::<SdkVec<Val>>(env) {
-            if topics.len() > 0 {
-                if let Ok(first_topic) = topics.get(0).unwrap().try_into_val::<soroban_sdk::Symbol>(env) {
-                    return first_topic == symbol_short!(expected_topic);
-                }
-            }
-        }
-        false
+// ── Helpers ──────────────────────────────────────────────────────────────────
+
+fn new_asset(env: &Env) -> Address {
+    env.register_stellar_asset_contract_v2(Address::generate(env))
+        .address()
+}
+
+fn set_price(env: &Env, contract_id: &Address, asset: &Address, price: i128) {
+    env.as_contract(contract_id, || {
+        env.storage().persistent().set(
+            &DataKey::OraclePrice(asset.clone()),
+            &PriceRecord {
+                price,
+                timestamp: env.ledger().timestamp(),
+            },
+        );
     });
-    assert!(found, "Event with topic '{}' not found", expected_topic);
 }
 
-#[test]
-fn test_governance_events_emitted() {
+fn setup() -> (Env, LendingContractClient<'static>, Address, Address) {
     let env = Env::default();
     env.mock_all_auths();
-
-    let contract_id = env.register_contract(None, LendingContract);
-    let client = LendingContractClient::new(&env, &contract_id);
-
-    let admin = soroban_sdk::Address::generate(&env);
-    
-    // Initialize the contract
+    let id = env.register(LendingContract, ());
+    let client = LendingContractClient::new(&env, &id);
+    let admin = Address::generate(&env);
     client.initialize(&admin);
-    
-    // Test propose_admin event
-    let new_admin = soroban_sdk::Address::generate(&env);
-    let _ = client.propose_admin(&new_admin);
-    assert_event_emitted(&env, "AdminProposed");
-    
-    // Test accept_admin event
-    let _ = client.accept_admin();
-    assert_event_emitted(&env, "AdminAccepted");
+    (env, client, id, admin)
 }
 
+// ── Event helper: find the last event matching the XDR of a typed event ──────
+
+fn has_event<E: soroban_sdk::Event>(env: &Env, contract_id: &Address, expected: &E) -> bool {
+    let xdr = expected.to_xdr(env, contract_id);
+    env.events().all().events().iter().any(|ev| ev == &xdr)
+}
+
+// ── Tests ─────────────────────────────────────────────────────────────────────
+
+/// `initialize` emits a `SchemaVersionEvent` via `env.events().publish`.
+/// We verify at least one event was published whose topic is "SchemaVersionEvent".
 #[test]
-fn test_deposit_event_has_user_topic() {
-    let env = Env::default();
-    env.mock_all_auths();
-
-    let contract_id = env.register_contract(None, LendingContract);
-    let client = LendingContractClient::new(&env, &contract_id);
-
-    let admin = soroban_sdk::Address::generate(&env);
-    client.initialize(&admin);
-    
-    let user = soroban_sdk::Address::generate(&env);
-    
-    // Assuming deposit is available - this test verifies the event structure
-    // In actual implementation, you'd call client.deposit and verify the event has user as topic
-    assert_event_emitted(&env, "DepositEvent");
+fn test_schema_version_event_emitted_on_init() {
+    use soroban_sdk::{xdr::ContractEventBody, IntoVal};
+    let (env, _client, _id, _admin) = setup();
+    let events = env.events().all();
+    let expected_sym_xdr: soroban_sdk::xdr::ScVal =
+        soroban_sdk::Symbol::new(&env, "SchemaVersionEvent").into_val(&env);
+    let has_schema = events.events().iter().any(|ev| match &ev.body {
+        ContractEventBody::V0(v0) => v0.topics.iter().any(|topic| topic == &expected_sym_xdr),
+    });
+    assert!(has_schema, "SchemaVersionEvent must be emitted on initialize");
 }
 
+/// `propose_admin` emits `AdminProposedEvent`.
+#[test]
+fn test_propose_admin_emits_event() {
+    let (env, client, id, admin) = setup();
+    let new_admin = Address::generate(&env);
+    client.propose_admin(&new_admin);
+
+    let expected = AdminProposedEvent {
+        schema_version: stellarlend_lending::events::EVENT_SCHEMA_VERSION,
+        old_admin: admin.clone(),
+        proposed_admin: new_admin.clone(),
+    };
+    assert!(
+        has_event(&env, &id, &expected),
+        "AdminProposedEvent must be emitted after propose_admin"
+    );
+}
+
+/// `accept_admin` emits `AdminAcceptedEvent`.
+#[test]
+fn test_accept_admin_emits_event() {
+    let (env, client, id, admin) = setup();
+    let new_admin = Address::generate(&env);
+    client.propose_admin(&new_admin);
+    client.accept_admin();
+
+    let expected = AdminAcceptedEvent {
+        schema_version: stellarlend_lending::events::EVENT_SCHEMA_VERSION,
+        old_admin: admin.clone(),
+        new_admin: new_admin.clone(),
+    };
+    assert!(
+        has_event(&env, &id, &expected),
+        "AdminAcceptedEvent must be emitted after accept_admin"
+    );
+}
+
+/// `deposit` emits `DepositEvent` with the correct user, amount, and balance.
+#[test]
+fn test_deposit_emits_event() {
+    let (env, client, id, _admin) = setup();
+    let asset = new_asset(&env);
+    client.set_collateral_asset(&asset);
+    set_price(&env, &id, &asset, 10_000_000);
+
+    let depositor = Address::generate(&env);
+    StellarAssetClient::new(&env, &asset).mint(&id, &10_000);
+    client.deposit(&depositor, &1_000);
+
+    let expected = DepositEvent {
+        schema_version: stellarlend_lending::events::EVENT_SCHEMA_VERSION,
+        user: depositor.clone(),
+        amount: 1_000,
+        new_balance: 1_000,
+    };
+    assert!(
+        has_event(&env, &id, &expected),
+        "DepositEvent must be emitted after deposit"
+    );
+}
+
+/// `withdraw` emits `WithdrawEvent` with the correct fields.
+#[test]
+fn test_withdraw_emits_event() {
+    let (env, client, id, _admin) = setup();
+    let asset = new_asset(&env);
+    client.set_collateral_asset(&asset);
+    set_price(&env, &id, &asset, 10_000_000);
+
+    let user = Address::generate(&env);
+    StellarAssetClient::new(&env, &asset).mint(&id, &10_000);
+    client.deposit(&user, &1_000);
+    client.withdraw(&user, &500);
+
+    let expected = WithdrawEvent {
+        schema_version: stellarlend_lending::events::EVENT_SCHEMA_VERSION,
+        user: user.clone(),
+        amount: 500,
+        new_balance: 500,
+    };
+    assert!(
+        has_event(&env, &id, &expected),
+        "WithdrawEvent must be emitted after withdraw"
+    );
+}
+
+/// `borrow` emits `BorrowEvent` with the correct fields.
+#[test]
+fn test_borrow_emits_event() {
+    let (env, client, id, _admin) = setup();
+    let col_asset = new_asset(&env);
+    let dbt_asset = new_asset(&env);
+    client.set_collateral_asset(&col_asset);
+    client.set_debt_asset(&dbt_asset);
+    set_price(&env, &id, &col_asset, 10_000_000);
+    set_price(&env, &id, &dbt_asset, 10_000_000);
+
+    let user = Address::generate(&env);
+    StellarAssetClient::new(&env, &col_asset).mint(&id, &10_000);
+    StellarAssetClient::new(&env, &dbt_asset).mint(&id, &10_000);
+
+    client.deposit(&user, &1_000);
+    client.borrow(&user, &500);
+
+    let expected = BorrowEvent {
+        schema_version: stellarlend_lending::events::EVENT_SCHEMA_VERSION,
+        user: user.clone(),
+        amount: 500,
+        new_debt: 500,
+    };
+    assert!(
+        has_event(&env, &id, &expected),
+        "BorrowEvent must be emitted after borrow"
+    );
+}
+
+/// `repay` emits `RepayEvent` with the correct fields.
+#[test]
+fn test_repay_emits_event() {
+    let (env, client, id, _admin) = setup();
+    let col_asset = new_asset(&env);
+    let dbt_asset = new_asset(&env);
+    client.set_collateral_asset(&col_asset);
+    client.set_debt_asset(&dbt_asset);
+    set_price(&env, &id, &col_asset, 10_000_000);
+    set_price(&env, &id, &dbt_asset, 10_000_000);
+
+    let user = Address::generate(&env);
+    StellarAssetClient::new(&env, &col_asset).mint(&id, &10_000);
+    StellarAssetClient::new(&env, &dbt_asset).mint(&id, &10_000);
+
+    client.deposit(&user, &1_000);
+    client.borrow(&user, &500);
+    client.repay(&user, &200);
+
+    let expected = RepayEvent {
+        schema_version: stellarlend_lending::events::EVENT_SCHEMA_VERSION,
+        user: user.clone(),
+        amount: 200,
+        new_debt: 300,
+    };
+    assert!(
+        has_event(&env, &id, &expected),
+        "RepayEvent must be emitted after repay"
+    );
+}
+
+/// Failed calls must not emit business events (e.g. calling propose_admin
+/// before initialization panics — no AdminProposedEvent in a fresh env).
 #[test]
 fn test_no_event_on_failed_call() {
     let env = Env::default();
     env.mock_all_auths();
+    let id = env.register(LendingContract, ());
+    let client = LendingContractClient::new(&env, &id);
+    let new_admin = Address::generate(&env);
 
-    let contract_id = env.register_contract(None, LendingContract);
-    let client = LendingContractClient::new(&env, &contract_id);
+    let result = client.try_propose_admin(&new_admin);
+    assert!(
+        result.is_err(),
+        "propose_admin without initialization must fail"
+    );
 
-    let admin = soroban_sdk::Address::generate(&env);
-    
-    // Try to call propose_admin without initialization - should fail and emit no event
-    let events_before = env.events().all().len();
-    let result = client.try_propose_admin(&admin);
-    assert!(result.is_err());
-    let events_after = env.events().all().len();
-    
-    // Only the error event (if any) should be present, no AdminProposed event
-    assert_eq!(events_before, events_after, "Failed calls should not emit business events");
+    // No events at all should have been emitted (contract not initialized).
+    assert_eq!(
+        env.events().all().events().len(),
+        0,
+        "Failed calls should not emit business events"
+    );
 }

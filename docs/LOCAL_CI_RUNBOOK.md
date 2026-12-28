@@ -11,24 +11,25 @@ Run from the repo root:
     chmod +x local-ci.sh
     ./local-ci.sh
 
-`local-ci.sh` mirrors the 5-job pipeline in `.github/workflows/ci-cd.yml`. By
-default it runs every section in pipeline order:
+`local-ci.sh` mirrors the workflow jobs and steps in `.github/workflows/ci-cd.yml`. By
+default it runs the primary CI sections:
 
-    check  →  soroban-checks  →  build-and-test  →  audit  →  coverage
+    check  →  build-and-test  →  wasm  →  api-service  →  oracle-service
 
 Exit code `0` = all green. Any failure prints ❌ and stops the script.
 
 ### Run a single CI job locally
 
-`local-ci.sh` accepts `--only <section>` to run exactly one CI job in
+`local-ci.sh` accepts `--only <section>` to run exactly one CI job or group in
 isolation — useful when a single PR check is failing and you want to focus on
 that step without reproducing unrelated setup:
 
     ./local-ci.sh --only check
-    ./local-ci.sh --only soroban-checks
     ./local-ci.sh --only build-and-test
-    ./local-ci.sh --only audit
-    ./local-ci.sh --only coverage
+    ./local-ci.sh --only wasm
+    ./local-ci.sh --only fuzz-smoke
+    ./local-ci.sh --only api-service
+    ./local-ci.sh --only oracle-service
 
 > Note: ci-cd.yml's `build-and-test` job runs on `macos-latest`. The same
 > commands reproduced here on Linux can exhibit rare platform-specific flakes
@@ -56,17 +57,61 @@ Verify your setup:
 ## Mapping of CI jobs to local commands
 
 Each CI job has a labeled section in `local-ci.sh`. The table below maps the
-job name to the equivalent manual command(s) (run from `stellar-lend/`).
+job name to the equivalent manual command(s).
 
 | CI job | Local section | Manual command(s) |
 |--------|--------------|-------------------|
 | `check` | `--only check` | `cargo fmt --all -- --check`<br>`cargo clippy --all-targets --all-features --workspace -- -D warnings …` (allow flags retained, see `local-ci.sh`) |
-| `soroban-checks` | `--only soroban-checks` | `stellar contract build --verbose`<br>for each `target/wasm32-unknown-unknown/release/*.wasm`: `stellar contract optimize --wasm <file>` then `stellar contract inspect --wasm <file> --output json` |
-| `build-and-test` (macos-latest) | `--only build-and-test` | `cargo build --verbose`<br>`cargo test --lib --verbose`<br>`cargo test --tests --verbose` |
-| `audit` | `--only audit` | `cargo audit --ignore RUSTSEC-2026-0049 --ignore RUSTSEC-2025-0009 --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2024-0363 --ignore RUSTSEC-2024-0344 --ignore RUSTSEC-2022-0093` |
-| `coverage` | `--only coverage` | `cargo tarpaulin --verbose --out Xml --workspace`<br>`python3 ../scripts/enforce_coverage.py cobertura.xml --thresholds-json ../scripts/coverage_thresholds.json` |
+| `build-and-test` | `--only build-and-test` | `cargo check --workspace --lib --keep-going`<br>`cargo test -p stellarlend-vesting`<br>`cargo test -p stellarlend-multisig`<br>`bash scripts/tests/test_check_wasm_sizes.sh`<br>`cargo build --release --target wasm32v1-none -p stellarlend-lending -p stellarlend-amm -p stellarlend-vesting -p stellarlend-multisig`<br>`bash scripts/check_wasm_sizes.sh` |
+| `wasm` | `--only wasm` | `bash scripts/tests/test_check_wasm_sizes.sh`<br>`cargo build --release --target wasm32v1-none -p stellarlend-lending -p stellarlend-amm -p stellarlend-vesting -p stellarlend-multisig`<br>`bash scripts/check_wasm_sizes.sh` |
+| `fuzz-smoke` | `--only fuzz-smoke` | `cargo +nightly fuzz build`<br>`cargo +nightly fuzz run fuzz_entrypoints -- -max_total_time=60`<br>`cargo +nightly fuzz run fuzz_liquidate_close_factor -- -max_total_time=60`<br>`cargo +nightly fuzz run fuzz_borrow_rate -- -max_total_time=60`<br>`cargo test -p stellarlend-bridge`<br>`cargo build -p stellarlend-bridge --target wasm32v1-none --release` |
+| `api-service` | `--only api-service` | `cd api && npm ci && npm run lint && npm run build && npm test` |
+| `oracle-service` | `--only oracle-service` | `cd oracle && npm ci && npm run build && npx vitest run --config vitest.config.ts --exclude '<glob>'` (exclude glob copied exactly from the CI `oracle-service` job; keep them in sync) |
+
+> Note: the `oracle-service` section skips with a yellow warning when
+> `node`/`npm` are missing, and `--only oracle-service` does not require Rust.
 
 ## Running individual checks manually
+
+## Interface documentation sync check
+
+`scripts/check_interface_sync.py` (also invocable via the wrapper `docs/scripts/check_interface_sync.sh`) compares the `#[contractimpl] impl LendingContract` `pub fn` surface in `stellar-lend/contracts/lending/src/lib.rs` against the implemented and Planned markdown tables in `stellar-lend/contracts/lending/README.md` and `docs/interface_quick_reference.md`.
+
+Run it locally from the repo root:
+
+    python3 scripts/check_interface_sync.py
+    # or via the compatibility wrapper:
+    bash docs/scripts/check_interface_sync.sh
+
+Run its unit tests:
+
+    python3 scripts/tests/test_check_interface_sync.py
+
+## Snapshot drift check
+
+`scripts/check-snapshots.sh` compares the committed
+`stellar-lend/contracts/bridge/test_snapshots/` directory against output freshly
+regenerated by `cargo test -p stellarlend-bridge` (run from `stellar-lend/`), then
+restores the committed files. Only `bridge` is covered: every other crate's
+`test_snapshots/` directory, including lending's, is still gitignored.
+
+The matching step in the CI `build-and-test` job is currently disabled
+(`if: false`). It can be re-enabled by a maintainer now that a baseline is committed.
+
+Run it locally from the repo root:
+
+    SNAPSHOT_CHECK=1 bash scripts/check-snapshots.sh
+
+Exit code `0` means the snapshots match. On drift the script prints the diff and
+exits `1`; it also exits non-zero if the bridge tests themselves fail.
+
+To accept intentional snapshot changes, regenerate the snapshots and commit them:
+
+    bash scripts/regenerate-snapshots.sh
+    git add stellar-lend/contracts/bridge/test_snapshots
+    git commit -m "test: regenerate snapshots"
+
+Do not hand-edit files under `test_snapshots/`.
 
 All commands below run from `stellar-lend/`:
 
@@ -263,7 +308,7 @@ Per-crate thresholds live in `scripts/coverage_thresholds.json`:
   "flat_threshold": 95.0,
   "per_crate": {
     "contracts/lending/src": 95.0,
-    "contracts/hello-world/src": 95.0,
+    "contracts/lending/src": 95.0,
     "contracts/common/src": 95.0,
     "contracts/multisig/src": 95.0,
     "contracts/amm/src": 95.0,
@@ -277,7 +322,7 @@ Per-crate thresholds live in `scripts/coverage_thresholds.json`:
 - `flat_threshold` — fallback for any crate not listed in `per_crate`
 - `per_crate` — crate-specific minimum line-rate percentages
 
-> Note: `contracts/hello-world` is intentionally excluded from the workspace
+> Note: `contracts/lending` is intentionally excluded from the workspace
 > (`stellar-lend/Cargo.toml`) because it is in a broken mid-migration state;
 > tarpaulin will not produce a cobertura entry for it until after the crate
 > is restored to the workspace. The threshold entry above is preserved so
@@ -321,11 +366,11 @@ the offending crate:
 ```
 Crate                                           Coverage  Threshold  Status
 --------------------------------------------------------------------------------
-  contracts/hello-world/src                         0.00%     95.00%  FAIL
+  contracts/lending/src                         0.00%     95.00%  FAIL
   contracts/lending/src                           100.00%     95.00%  OK
 
 Coverage check FAILED:
-  contracts/hello-world/src: 0.00% < 95.00%
+  contracts/lending/src: 0.00% < 95.00%
 ```
 
 ### Unit tests
@@ -343,7 +388,7 @@ python3 scripts/tests/test_enforce_coverage.py
 ## References
 
 - `.github/workflows/ci-cd.yml` — authoritative CI pipeline
-- `local-ci.sh` — local reproduction, mirrors the 5-job pipeline
+- `local-ci.sh` — local reproduction, mirrors the CI job pipeline
 - [CI_OVERVIEW.md](CI_OVERVIEW.md) — CI pipeline architecture overview
 - Clippy lints index: https://rust-lang.github.io/rust-clippy/master/
 - Soroban SDK docs: https://docs.rs/soroban-sdk/latest/soroban_sdk/

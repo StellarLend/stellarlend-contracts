@@ -1,5 +1,8 @@
 use soroban_sdk::{
-    testutils::{storage::{Instance as _, Persistent as _}, Address as _, Ledger as _},
+    testutils::{
+        storage::{Instance as _, Persistent as _},
+        Address as _, Ledger as _,
+    },
     Address, Env,
 };
 use stellarlend_lending::{
@@ -9,7 +12,13 @@ use stellarlend_lending::{
     DataKey, LendingContract, LendingContractClient,
 };
 
-fn setup() -> (Env, LendingContractClient<'static>, Address, Address, Address) {
+fn setup() -> (
+    Env,
+    LendingContractClient<'static>,
+    Address,
+    Address,
+    Address,
+) {
     let env = Env::default();
     env.mock_all_auths();
 
@@ -207,7 +216,7 @@ fn instance_ttl_extended_on_every_mutation() {
     let (env, client, id, _admin, user) = setup();
 
     // Helper closure to advance sequence and assert instance TTL drops then recovers
-    let mut assert_mutation_extends_instance = |mutation_name: &str, mut action: Box<dyn FnMut()>| {
+    let assert_mutation_extends_instance = |mutation_name: &str, mut action: Box<dyn FnMut()>| {
         env.ledger().with_mut(|l| {
             l.sequence_number += 600_000;
         });
@@ -231,42 +240,66 @@ fn instance_ttl_extended_on_every_mutation() {
     };
 
     // 1. deposit
-    assert_mutation_extends_instance("deposit", Box::new(|| {
-        client.deposit(&user, &100_000);
-    }));
+    assert_mutation_extends_instance(
+        "deposit",
+        Box::new(|| {
+            client.deposit(&user, &100_000);
+        }),
+    );
 
     // 2. borrow
-    assert_mutation_extends_instance("borrow", Box::new(|| {
-        client.borrow(&user, &10_000);
-    }));
+    assert_mutation_extends_instance(
+        "borrow",
+        Box::new(|| {
+            client.borrow(&user, &10_000);
+        }),
+    );
 
     // 3. repay
-    assert_mutation_extends_instance("repay", Box::new(|| {
-        client.repay(&user, &1_000);
-    }));
+    assert_mutation_extends_instance(
+        "repay",
+        Box::new(|| {
+            client.repay(&user, &1_000);
+        }),
+    );
 
     // 4. withdraw
-    assert_mutation_extends_instance("withdraw", Box::new(|| {
-        client.withdraw(&user, &1_000);
-    }));
+    assert_mutation_extends_instance(
+        "withdraw",
+        Box::new(|| {
+            client.withdraw(&user, &1_000);
+        }),
+    );
 
     // 5. set_min_borrow
-    assert_mutation_extends_instance("set_min_borrow", Box::new(|| {
-        client.set_min_borrow(&50);
-    }));
+    assert_mutation_extends_instance(
+        "set_min_borrow",
+        Box::new(|| {
+            client.set_min_borrow(&50);
+        }),
+    );
 
     // 6. set_close_factor_bps
-    assert_mutation_extends_instance("set_close_factor_bps", Box::new(|| {
-        client.set_close_factor_bps(&5_000);
-    }));
+    assert_mutation_extends_instance(
+        "set_close_factor_bps",
+        Box::new(|| {
+            client.set_close_factor_bps(&5_000);
+        }),
+    );
 
     // 7. set_liquidation_threshold_bps
-    assert_mutation_extends_instance("set_liquidation_threshold_bps", Box::new(|| {
-        client.set_liquidation_threshold_bps(&8_500);
-    }));
+    assert_mutation_extends_instance(
+        "set_liquidation_threshold_bps",
+        Box::new(|| {
+            client.set_liquidation_threshold_bps(&8_500);
+        }),
+    );
 
     // 8. set_deposit_cap
-    assert_mutation_extends_instance("set_deposit_cap", Box::new(|| {
-        client.set_deposit_cap(&500_000);
-    }));
+    assert_mutation_extends_instance(
+        "set_deposit_cap",
+        Box::new(|| {
+            client.set_deposit_cap(&500_000);
+        }),
+    );
 }

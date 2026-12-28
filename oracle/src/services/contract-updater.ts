@@ -1,17 +1,38 @@
 /**
  * Contract Updater Service
  *
- * Submits price updates through an adapter. Public updatePrice/updatePrices
- * methods return results instead of throwing; submitPriceUpdate remains the
- * lower-level adapter-based method that throws on failure.
+ * Submits price updates through an adapter (defaulting to SorobanAdapter when
+ * constructed via createContractUpdater with RPC config).
+ * Public updatePrice/updatePrices methods return results instead of throwing;
+ * submitPriceUpdate remains the lower-level adapter-based method that throws on failure.
  */
 
-import { createHash } from "node:crypto";
+import { createHash } from 'node:crypto';
 import type {
   AggregatedPrice,
   ContractUpdateResult,
   ContractUpdaterOptions,
-} from "../types/index.js";
+} from '../types/index.js';
+import {
+  DEFAULT_TX_POLL_TIMEOUT_MS,
+  SorobanAdapter,
+  SorobanAdapterError,
+  type SorobanAdapterConfig,
+  type SorobanRpcServerLike,
+} from './soroban-adapter.js';
+import {
+  NOOP_METRICS,
+  type MetricsRecorder,
+  type SubmissionOutcome,
+} from '../utils/metrics.js';
+
+export {
+  DEFAULT_TX_POLL_TIMEOUT_MS,
+  SorobanAdapter,
+  SorobanAdapterError,
+  type SorobanAdapterConfig,
+  type SorobanRpcServerLike,
+};
 
 export const MAX_RETRIES = 3;
 export const BASE_MS = 250;
@@ -19,11 +40,14 @@ export const CAP_MS = 8000;
 export const TIMEOUT_MS = 120000;
 export const STALE_MS = 300000;
 export const FUTURE_SKEW_MS = 5000;
+export const MAX_ASSET_SYMBOL_BYTES = 12;
 
-const TERMINAL_STATUSES = ["FAILED", "REJECTED", "CANCELLED"];
-const NON_RETRYABLE_CODES = ["PRICE_STALE", "INVALID_ASSET", "SOURCE_UNAVAILABLE"];
+const TERMINAL_STATUSES = ['FAILED', 'REJECTED', 'CANCELLED'] as const;
+const NON_RETRYABLE_CODES = ['PRICE_STALE', 'INVALID_ASSET', 'SOURCE_UNAVAILABLE'] as const;
 
-interface UpdateRequest {
+export type SubmissionStatus = 'PENDING' | 'CONFIRMED' | 'FAILED' | 'REJECTED' | 'CANCELLED';
+
+export interface UpdateRequest {
   asset: string;
   price: number | bigint;
   source: string;
@@ -31,14 +55,15 @@ interface UpdateRequest {
   idempotencyKey?: string;
 }
 
-interface NormalizedRequest extends UpdateRequest {
-  idempotencyKey: string;
+export interface NormalizedRequest extends UpdateRequest {
+  idempotencyKey?: string;
 }
 
-interface UpdateSubmission extends NormalizedRequest {
+export interface UpdateSubmission extends UpdateRequest {
   id: string;
+  idempotencyKey: string;
   createdAt: number;
-  status: "PENDING" | "CONFIRMED" | "FAILED" | "REJECTED" | "CANCELLED";
+  status: SubmissionStatus;
   attempts: number;
   error?: string;
   expiresAt: number;
@@ -46,75 +71,126 @@ interface UpdateSubmission extends NormalizedRequest {
   txHash?: string;
 }
 
-interface ContractUpdaterAdapter {
-  submit(submission: UpdateSubmission): Promise<{ txHash: string }>;
-  getLatestUpdate(asset: string): Promise<{
-    price: number | bigint;
-    timestamp: number;
-    txHash?: string;
-  } | null>;
+export interface LatestUpdate {
+  price: number | bigint;
+  timestamp: number;
+  txHash?: string;
 }
 
-export type ContractUpdaterConfig = ContractUpdaterOptions;
+export interface ContractUpdaterAdapter {
+  submit(submission: UpdateSubmission): Promise<{ txHash: string }>;
+  getLatestUpdate(asset: string): Promise<LatestUpdate | null>;
+}
+
+export interface ContractUpdaterConfig extends ContractUpdaterOptions {
+  txPollTimeoutMs?: number;
+  pollIntervalMs?: number;
+  assetAddresses?: Record<string, string>;
+  server?: SorobanRpcServerLike;
+  metrics?: MetricsRecorder;
+}
 
 export function calculateJitterDelay(
   attempt: number,
   base = BASE_MS,
   cap = CAP_MS,
+  rng: () => number = Math.random,
 ): number {
-  const safeAttempt =
-    Number.isFinite(attempt) && attempt >= 0 ? Math.floor(attempt) : 0;
+  if (!Number.isFinite(attempt)) return 0;
+  const safeAttempt = attempt >= 0 ? Math.floor(attempt) : 0;
   const capped = Math.min(cap, base * Math.pow(2, safeAttempt));
-  const ratio = (((safeAttempt + 1) * 9301 + 49297) % 233280) / 233280;
-  return Math.floor(capped * ratio);
+  return Math.floor(rng() * capped);
 }
 
 const sleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
 function isRetryable(error: unknown): boolean {
-  if (!error || typeof error !== "object" || !("code" in error)) return true;
-  const code = error.code;
-  return typeof code !== "string" || !NON_RETRYABLE_CODES.includes(code);
+  if (!error || typeof error !== 'object' || !('code' in error)) return true;
+  const code = (error as { code?: unknown }).code;
+  return (
+    typeof code !== 'string' ||
+    !NON_RETRYABLE_CODES.includes(code as (typeof NON_RETRYABLE_CODES)[number])
+  );
 }
 
-function idFor(request: UpdateRequest): string {
-  return createHash("sha256")
+function failureOutcome(error: unknown, expiresAt: number): SubmissionOutcome {
+  if (!isRetryable(error)) return 'rejected';
+  const code = (error as { code?: unknown } | null | undefined)?.code;
+  return code === 'TX_POLL_TIMEOUT' || Date.now() >= expiresAt
+    ? 'timeout'
+    : 'failed';
+}
+
+export function idFor(request: UpdateRequest): string {
+  return createHash('sha256')
     .update(
       `${request.asset}:${request.price}:${request.source}:${request.observedAt}`,
     )
-    .digest("hex");
+    .digest('hex');
 }
 
 function validateInput(input: UpdateRequest): void {
-  if (!input || typeof input !== "object") throw new Error("invalid input");
+  if (!input || typeof input !== 'object') throw new Error('invalid input');
   const { asset, price, source } = input;
-  if (typeof asset !== "string" || asset.length === 0) {
-    throw new Error("INVALID_ASSET");
+  if (typeof asset !== 'string' || asset.length === 0) {
+    throw new Error('INVALID_ASSET');
   }
-  if (typeof source !== "string" || source.length === 0) {
-    throw new Error("INVALID_SOURCE");
+  if (typeof source !== 'string' || source.length === 0) {
+    throw new Error('INVALID_SOURCE');
   }
   if (
-    (typeof price !== "number" && typeof price !== "bigint") ||
-    (typeof price === "number" && !Number.isFinite(price)) ||
+    (typeof price !== 'number' && typeof price !== 'bigint') ||
+    (typeof price === 'number' && !Number.isFinite(price)) ||
     price <= 0
   ) {
-    const error = new Error("INVALID_PRICE");
-    Object.assign(error, { code: "INVALID_ASSET" });
+    const error = new Error('INVALID_PRICE');
+    Object.assign(error, { code: 'INVALID_ASSET' });
     throw error;
   }
 }
 
 function normalizeRequest(input: UpdateRequest): NormalizedRequest {
   const { observedAt } = input;
-  if (typeof observedAt !== "number" || !Number.isFinite(observedAt)) {
-    throw new Error("INVALID_OBSERVED_AT");
+  if (typeof observedAt !== 'number' || !Number.isFinite(observedAt)) {
+    throw new Error('INVALID_OBSERVED_AT');
   }
-  const idempotencyKey =
-    input.idempotencyKey ??
-    `${input.asset}:${input.price}:${input.source}:${observedAt}`;
-  return { ...input, observedAt, idempotencyKey };
+  return {
+    asset: input.asset,
+    price: input.price,
+    source: input.source,
+    observedAt,
+    ...(typeof input.idempotencyKey === 'string'
+      ? { idempotencyKey: input.idempotencyKey }
+      : {}),
+  };
+}
+
+export interface RetryOptions {
+  maxRetries?: number;
+  retryDelayMs?: number;
+  retryCapMs?: number;
+}
+
+function resolveRetryOptions(options: RetryOptions = {}): {
+  maxRetries: number;
+  retryDelayMs: number;
+  retryCapMs: number;
+} {
+  const maxRetries = options.maxRetries ?? MAX_RETRIES;
+  const retryDelayMs = options.retryDelayMs ?? BASE_MS;
+  const retryCapMs = options.retryCapMs ?? CAP_MS;
+
+  if (!Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > 10) {
+    throw new Error('maxRetries must be an integer between 0 and 10');
+  }
+  if (!Number.isInteger(retryDelayMs) || retryDelayMs < 1) {
+    throw new Error('retryDelayMs must be an integer >= 1');
+  }
+  if (!Number.isInteger(retryCapMs) || retryCapMs < retryDelayMs) {
+    throw new Error('retryCapMs must be an integer >= retryDelayMs');
+  }
+  return { maxRetries, retryDelayMs, retryCapMs };
 }
 
 export class ContractUpdater {
@@ -122,11 +198,23 @@ export class ContractUpdater {
   readonly subs = new Map<string, UpdateSubmission>();
   readonly latest = new Map<string, UpdateSubmission>();
   readonly chains = new Map<string, Promise<void>>();
+  readonly maxRetries: number;
+  readonly retryDelayMs: number;
+  readonly retryCapMs: number;
+  private readonly metrics: MetricsRecorder;
 
-  constructor(adapter?: ContractUpdaterAdapter) {
+  constructor(
+    adapter?: ContractUpdaterAdapter,
+    options: RetryOptions & { metrics?: MetricsRecorder } = {},
+  ) {
+    this.metrics = options.metrics ?? NOOP_METRICS;
+    const retry = resolveRetryOptions(options);
+    this.maxRetries = retry.maxRetries;
+    this.retryDelayMs = retry.retryDelayMs;
+    this.retryCapMs = retry.retryCapMs;
     this.adapter = adapter ?? {
       submit: async () => {
-        throw new Error("no adapter");
+        throw new Error('no adapter');
       },
       getLatestUpdate: async () => null,
     };
@@ -135,25 +223,25 @@ export class ContractUpdater {
   async updatePrice(price: AggregatedPrice): Promise<ContractUpdateResult> {
     const result: ContractUpdateResult = {
       success: false,
-      asset: typeof price?.asset === "string" ? price.asset : "",
-      price: typeof price?.price === "bigint" ? price.price : 0n,
+      asset: typeof price?.asset === 'string' ? price.asset : '',
+      price: typeof price?.price === 'bigint' ? price.price : 0n,
       timestamp:
-        typeof price?.timestamp === "number" && Number.isFinite(price.timestamp)
+        typeof price?.timestamp === 'number' && Number.isFinite(price.timestamp)
           ? price.timestamp
           : 0,
     };
 
     try {
-      if (!price || typeof price !== "object") {
-        throw new Error("invalid price update");
+      if (!price || typeof price !== 'object') {
+        throw new Error('invalid price update');
       }
 
       const source = Array.isArray(price.sources)
         ? price.sources
             .map((item) => item.source)
-            .filter((item) => typeof item === "string" && item.length > 0)
-            .join(",") || "aggregated"
-        : "aggregated";
+            .filter((item) => typeof item === 'string' && item.length > 0)
+            .join(',') || 'aggregated'
+        : 'aggregated';
       const submission = await this.submitPriceUpdate({
         asset: price.asset,
         price: price.price,
@@ -161,11 +249,11 @@ export class ContractUpdater {
         observedAt: price.timestamp * 1000,
       });
 
-      result.success = submission.status === "CONFIRMED";
+      result.success = submission.status === 'CONFIRMED';
       result.transactionHash = submission.txHash;
       result.idempotencyKey = submission.idempotencyKey;
       if (!result.success) {
-        result.error = submission.error ?? "Price update was not confirmed";
+        result.error = submission.error ?? 'Price update was not confirmed';
       }
     } catch (error) {
       result.error = error instanceof Error ? error.message : String(error);
@@ -185,14 +273,20 @@ export class ContractUpdater {
   }
 
   async submitPriceUpdate(input: UpdateRequest): Promise<UpdateSubmission> {
-    validateInput(input);
-    const request = normalizeRequest(input);
-    const now = Date.now();
-    if (request.observedAt > now + FUTURE_SKEW_MS) {
-      throw new Error("PRICE_STALE");
-    }
-    if (request.observedAt < now - STALE_MS) {
-      throw new Error("PRICE_STALE");
+    let request: NormalizedRequest;
+    try {
+      validateInput(input);
+      request = normalizeRequest(input);
+      const now = Date.now();
+      if (request.observedAt > now + FUTURE_SKEW_MS) {
+        throw new Error('PRICE_STALE: observedAt is in the future (stale)');
+      }
+      if (request.observedAt < now - STALE_MS) {
+        throw new Error('PRICE_STALE: observedAt is too old (stale)');
+      }
+    } catch (error) {
+      this.metrics.recordSubmission(input?.asset, 'rejected');
+      throw error;
     }
     return this.enqueue(request.asset, () => this.process(request));
   }
@@ -213,30 +307,36 @@ export class ContractUpdater {
     return next;
   }
 
-  async process(
-    request: NormalizedRequest,
-  ): Promise<UpdateSubmission> {
+  async process(request: NormalizedRequest): Promise<UpdateSubmission> {
     const id = request.idempotencyKey || idFor(request);
     const existing = this.subs.get(id);
-    if (existing && !TERMINAL_STATUSES.includes(existing.status)) {
+    if (
+      existing &&
+      !TERMINAL_STATUSES.includes(
+        existing.status as (typeof TERMINAL_STATUSES)[number],
+      )
+    ) {
+      this.metrics.recordSubmission(request.asset, 'unchanged');
       return existing;
     }
 
     const last = this.latest.get(request.asset);
     if (
       last &&
-      last.status === "CONFIRMED" &&
+      last.status === 'CONFIRMED' &&
       last.price === request.price
     ) {
+      this.metrics.recordSubmission(request.asset, 'unchanged');
       return last;
     }
 
     const submission: UpdateSubmission = {
       ...request,
       id,
+      idempotencyKey: id,
       createdAt: Date.now(),
-      status: "PENDING",
-      attempts: existing?.status === "FAILED" ? existing.attempts : 0,
+      status: 'PENDING',
+      attempts: existing?.status === 'FAILED' ? existing.attempts : 0,
       error: existing?.error,
       expiresAt: Date.now() + TIMEOUT_MS,
     };
@@ -245,6 +345,7 @@ export class ContractUpdater {
     try {
       await this.execute(submission);
       this.latest.set(request.asset, submission);
+      this.metrics.recordSubmission(request.asset, 'confirmed');
       return submission;
     } catch (error) {
       const current = this.latest.get(request.asset);
@@ -253,11 +354,9 @@ export class ContractUpdater {
     }
   }
 
-  async execute(
-    submission: UpdateSubmission,
-  ): Promise<UpdateSubmission> {
+  async execute(submission: UpdateSubmission): Promise<UpdateSubmission> {
     while (
-      submission.attempts <= MAX_RETRIES &&
+      submission.attempts <= this.maxRetries &&
       Date.now() < submission.expiresAt
     ) {
       submission.attempts++;
@@ -269,18 +368,18 @@ export class ContractUpdater {
           latest.price === submission.price &&
           latest.timestamp >= submission.observedAt
         ) {
-          submission.status = "CONFIRMED";
+          submission.status = 'CONFIRMED';
           submission.txHash = latest.txHash;
           return submission;
         }
 
         const response = await this.adapter.submit(submission);
-        if (!response || typeof response.txHash !== "string") {
-          const error = new Error("INVALID_ADAPTER_RESPONSE");
-          Object.assign(error, { code: "INVALID_ASSET" });
+        if (!response || typeof response.txHash !== 'string') {
+          const error = new Error('INVALID_ADAPTER_RESPONSE');
+          Object.assign(error, { code: 'INVALID_ASSET' });
           throw error;
         }
-        submission.status = "CONFIRMED";
+        submission.status = 'CONFIRMED';
         submission.txHash = response.txHash;
         return submission;
       } catch (error) {
@@ -289,25 +388,48 @@ export class ContractUpdater {
         const retry = isRetryable(error);
         if (
           !retry ||
-          submission.attempts > MAX_RETRIES ||
+          submission.attempts > this.maxRetries ||
           Date.now() >= submission.expiresAt
         ) {
-          submission.status = retry ? "FAILED" : "REJECTED";
+          submission.status = retry ? 'FAILED' : 'REJECTED';
+          this.metrics.recordSubmission(
+            submission.asset,
+            failureOutcome(error, submission.expiresAt),
+          );
           throw new Error(submission.error);
         }
-        await sleep(calculateJitterDelay(submission.attempts - 1));
+        await sleep(
+          calculateJitterDelay(
+            submission.attempts - 1,
+            this.retryDelayMs,
+            this.retryCapMs,
+          ),
+        );
       }
     }
 
-    submission.status = "FAILED";
-    throw new Error(submission.error ?? "timeout");
+    submission.status = 'FAILED';
+    this.metrics.recordSubmission(
+      submission.asset,
+      Date.now() >= submission.expiresAt ? 'timeout' : 'failed',
+    );
+    throw new Error(submission.error ?? 'timeout');
   }
 }
 
 export function createContractUpdater(
-  _options: ContractUpdaterOptions,
+  optionsOrAdapter?: ContractUpdaterConfig | ContractUpdaterAdapter,
 ): ContractUpdater {
-  // The concrete Soroban adapter is intentionally outside this API change.
-  void _options;
-  return new ContractUpdater();
+  if (!optionsOrAdapter || typeof optionsOrAdapter !== 'object') {
+    return new ContractUpdater();
+  }
+  if ('submit' in optionsOrAdapter || 'getLatestUpdate' in optionsOrAdapter) {
+    return new ContractUpdater(optionsOrAdapter as ContractUpdaterAdapter);
+  }
+  const retryOptions = resolveRetryOptions(optionsOrAdapter as RetryOptions);
+  const adapter = new SorobanAdapter(optionsOrAdapter as SorobanAdapterConfig);
+  return new ContractUpdater(adapter, {
+    ...retryOptions,
+    metrics: (optionsOrAdapter as ContractUpdaterConfig).metrics,
+  });
 }

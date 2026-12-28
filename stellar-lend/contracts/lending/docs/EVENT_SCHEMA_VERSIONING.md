@@ -1,37 +1,46 @@
-# Event Schema Versioning and Migration Compatibility
+# Lending Event Schema Versioning
 
 ## Overview
 
-All protocol events include a `schema_version` field to enable safe decoding across contract upgrades and ensure indexer compatibility. This document defines the versioning policy, migration paths, and indexer integration guide.
+The lending contract's versioned events carry a `schema_version` field so
+indexers can decode them across contract upgrades. Schema versions are
+contract-local; other StellarLend contracts maintain independent versions.
 
 ## Current Schema Version
 
-**Version: 1**
+**Lending contract: version 2**
 
-Defined in `stellar-lend/contracts/lending/src/events.rs`:
+Defined in `src/events.rs`:
 ```rust
-pub const EVENT_SCHEMA_VERSION: u32 = 1;
+pub const EVENT_SCHEMA_VERSION: u32 = 2;
 ```
+
+Version 2 is the current lending event schema. The v1-to-v2 changes removed
+embedded timestamps from the core deposit, withdraw, borrow, repay, and
+flash-loan events, and promoted key addresses (such as user, initiator,
+receiver, payer, and asset) to indexed topics. Cross-asset operation events
+also carry the v2 schema version and indexed user/asset topics. See the
+[repository event schema guide](../../../../docs/EVENT_SCHEMA_VERSIONING.md)
+for the versioned event inventory and topic details.
 
 ## Event Schema Design Principles
 
-### 1. **All Events Carry Version**
+### 1. **Versioned Events Carry Their Schema Version**
 
-Every event struct includes `schema_version: u32` as the first or prominent field:
+Versioned event structs include `schema_version: u32`:
 
 ```rust
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DepositEvent {
-    pub schema_version: u32,  // ← Version field
+    pub schema_version: u32,
     pub user: Address,
     pub amount: i128,
     pub new_balance: i128,
-    pub timestamp: u64,
 }
 ```
 
-###2. **Version Emitted at Initialization**
+### 2. **Version Emitted at Initialization**
 
 Contract emits `SchemaVersionEvent` once during initialization:
 
@@ -60,23 +69,17 @@ Indexers MUST:
 - Support all historical schema versions
 - Gracefully handle unknown future versions
 
-## Event Inventory (Version 1)
+## Version 2 Event Changes
 
-| Event Name | Purpose | Key Fields |
-|------------|---------|------------|
-| `SchemaVersionEvent` | Anchor schema version at initialization | `schema_version`, `timestamp` |
-| `DepositEvent` | User deposits collateral | `user`, `amount`, `new_balance` |
-| `WithdrawEvent` | User withdraws collateral | `user`, `amount`, `new_balance` |
-| `BorrowEvent` | User borrows against collateral | `user`, `amount`, `new_debt` |
-| `RepayEvent` | User repays debt | `user`, `amount`, `new_debt` |
-| `FlashLoanEvent` | Flash loan initiated | `initiator`, `receiver`, `amount`, `fee` |
-| `FlashLoanRepaidEvent` | Flash loan repaid | `payer`, `asset`, `amount` |
-| `LiquidationEventV1` | Liquidation executed | `liquidator`, `borrower`, `repaid`, `seized`, `health_factor_before`, `shortfall` |
-| `DebtCeilingUpdatedEvent` | Admin updates debt ceiling | `ceiling` |
-| `FlashFeeUpdatedEvent` | Admin updates flash fee | `fee_bps` |
-| `CloseFactorBpsSetEvent` | Admin sets close factor | `close_factor_bps` |
-| `LiquidationIncentiveBpsSetEvent` | Admin sets liquidation incentive | `incentive_bps` |
-| `BadDebtWrittenOffEvent` | Governance writes off bad debt | `amount`, `insurance_used`, `reserve_used`, `socialized` |
+| Event group | v1 → v2 change |
+|---|---|
+| Deposit, withdraw, borrow, and repay | Removed the payload timestamp and indexed the user address as a topic. |
+| Flash loan and flash-loan repayment | Removed the payload timestamp and indexed the initiator/receiver/asset or payer/asset as topics. |
+| Cross-asset operations | Added versioned events with indexed user and asset topics. |
+| Liquidation | Indexed the liquidator and borrower; cross-asset liquidation also indexes debt and collateral assets. |
+
+The current event names, topics, and payload details are listed in the
+[repository event schema guide](../../../../docs/EVENT_SCHEMA_VERSIONING.md).
 
 ## Schema Evolution Strategy
 
@@ -93,77 +96,23 @@ Increment `EVENT_SCHEMA_VERSION` when:
 Adding a completely new event type does NOT require version increment:
 
 ```rust
-// Version 1 - add new event
+// Add a new event without changing existing event payloads
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewFeatureEvent {
-    pub schema_version: u32,  // Still version 1
+    pub schema_version: u32,  // Use the current contract-local version
     pub feature_data: i128,
-    pub timestamp: u64,
 }
 ```
 
 Rationale: Indexers can safely ignore unknown event types. Only changes to EXISTING event schemas require versioning.
 
-### How to Extend an Event (Breaking Change)
+### How to Make a Breaking Change
 
-To add a field to an existing event:
-
-**Step 1:** Create new event struct with incremented version suffix:
-
-```rust
-// OLD (version 1)
-#[contracttype]
-pub struct DepositEvent {
-    pub schema_version: u32,
-    pub user: Address,
-    pub amount: i128,
-    pub new_balance: i128,
-    pub timestamp: u64,
-}
-
-// NEW (version 2)
-#[contracttype]
-pub struct DepositEventV2 {
-    pub schema_version: u32,
-    pub user: Address,
-    pub amount: i128,
-    pub new_balance: i128,
-    pub timestamp: u64,
-    pub asset: Address,  // ← New field
-    pub operation_id: Option<BytesN<32>>,  // ← New field
-}
-```
-
-**Step 2:** Update `EVENT_SCHEMA_VERSION` constant:
-
-```rust
-pub const EVENT_SCHEMA_VERSION: u32 = 2;
-```
-
-**Step 3:** Keep old event struct for backward compatibility:
-
-```rust
-// Retain old struct definition (do not remove!)
-// Indexers may still reference this for historical events
-```
-
-**Step 4:** Emit new event version:
-
-```rust
-pub fn emit_deposit(env: &Env, user: &Address, amount: i128, new_balance: i128, asset: &Address, operation_id: Option<BytesN<32>>) {
-    let event = DepositEventV2 {
-        schema_version: EVENT_SCHEMA_VERSION,  // Now 2
-        user: user.clone(),
-        amount,
-        new_balance,
-        timestamp: env.ledger().timestamp(),
-        asset: asset.clone(),
-        operation_id,
-    };
-    env.events().publish((Symbol::new(env, "DepositEventV2"),), event);
-}
-```
+When changing an existing event's fields, semantics, or topics, update the
+contract-local `EVENT_SCHEMA_VERSION`, event definitions, emitters, tests, and
+this documentation together. Preserve support for historical schemas in
+indexers; do not assume a v2 payload has the v1 shape.
 
 ## Indexer Integration Guide
 
@@ -171,22 +120,10 @@ pub fn emit_deposit(env: &Env, user: &Address, amount: i128, new_balance: i128, 
 
 **Recommended Pattern:**
 
-```rust
-match event.schema_version {
-    1 => {
-        // Parse as DepositEvent (v1)
-        let deposit_event: DepositEvent = event.data.try_into()?;
-        handle_deposit_v1(deposit_event);
-    }
-    2 => {
-        // Parse as DepositEventV2
-        let deposit_event: DepositEventV2 = event.data.try_into()?;
-        handle_deposit_v2(deposit_event);
-    }
-    _ => {
-        // Unknown future version - log warning and skip
-        warn!("Unknown event schema version: {}", event.schema_version);
-    }
+if event.schema_version == 2 {
+    // Decode using the v2 event shape and topic layout.
+} else {
+    // Route historical or unknown versions to the matching parser/fallback.
 }
 ```
 
@@ -208,7 +145,7 @@ CREATE TABLE contract_metadata (
 
 -- On SchemaVersionEvent:
 INSERT INTO contract_metadata (contract_address, schema_version, initialized_at)
-VALUES ('GCXXX...', 1, '2024-01-01 00:00:00');
+VALUES ('GCXXX...', 2, '2024-01-01 00:00:00');
 ```
 
 ### Handling Missing Fields (Forward Compatibility)
@@ -236,88 +173,19 @@ if event.schema_version > SUPPORTED_VERSION {
 For complete audit trail, indexers should correlate events by:
 
 1. **Ledger Sequence + Transaction Hash** (Stellar-level)
-2. **Operation ID** (protocol-level, if included in event)
-3. **Flash Loan Request ID** (for flash loan event correlation)
+2. **Event Topics** (for the indexed user, asset, or operation participants)
 
-**Example:**
-```
-Transaction 0x1234...
-  ├─ DepositEventV2 (operation_id: 0xABCD...)
-  ├─ OperationRegisteredEvent (operation_id: 0xABCD...)
-  └─ OperationCompletedEvent (operation_id: 0xABCD...)
-```
+## Version Migration History
 
-## Migration Timeline
+The lending contract's schema evolved from version 1 to version 2. Version 2
+removed payload timestamps from core operation events and moved key entity
+addresses into indexed topics; it also introduced versioned cross-asset
+operation events. The current event and topic inventory is maintained in the
+[repository event schema guide](../../../../docs/EVENT_SCHEMA_VERSIONING.md).
 
-### Phase 1: Pre-Deployment (Current)
-
-- ✅ All events include `schema_version: u32` field
-- ✅ `SchemaVersionEvent` emitted at initialization
-- ✅ Indexer documentation published
-
-### Phase 2: Testnet Deployment
-
-1. Deploy contract with version 1 events
-2. Monitor indexer compatibility
-3. Collect feedback on missing fields/events
-4. Iterate on schema design
-
-### Phase 3: Mainnet Deployment
-
-1. Deploy frozen version 1 schema to mainnet
-2. Version 1 becomes **immutable**
-3. All future changes require new version
-
-### Phase 4: Post-Deployment Evolution
-
-When new features require event schema changes:
-1. Design version 2 schema
-2. Deploy to testnet for indexer testing
-3. After 30-day compatibility verification, deploy to mainnet
-4. Support both v1 and v2 events during transition period
-5. Eventually deprecate v1 (but keep parsing support)
-
-## New Event: OperationExecutedEvent (Proposed for V2)
-
-To support full operation tracking, propose adding:
-
-```rust
-#[contracttype]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OperationExecutedEvent {
-    pub schema_version: u32,
-    pub operation_id: BytesN<32>,
-    pub operation_type: Symbol,  // "deposit", "borrow", "repay", "withdraw"
-    pub user: Address,
-    pub status: OperationStatus,  // Completed, Failed
-    pub result: Option<OperationResult>,
-    pub sequence_number: u64,
-    pub executed_at: u64,
-}
-```
-
-**Emit After Every Operation:**
-```rust
-pub fn emit_operation_executed(env: &Env, operation_id: &BytesN<32>, operation_type: Symbol, user: &Address, status: OperationStatus, result: Option<OperationResult>, sequence: u64) {
-    let event = OperationExecutedEvent {
-        schema_version: 2,  // New version
-        operation_id: operation_id.clone(),
-        operation_type,
-        user: user.clone(),
-        status,
-        result,
-        sequence_number: sequence,
-        executed_at: env.ledger().timestamp(),
-    };
-    env.events().publish((Symbol::new(env, "OperationExecutedEvent"),), event);
-}
-```
-
-**Benefits:**
-- Indexers can reconstruct complete operation history
-- Detect duplicate/retry attempts
-- Correlate operations across multiple transactions
-- Audit sequence number progression
+Schema versions belong to each contract independently. Indexers should retain
+decoders for historical events and dispatch using the contract address,
+event name, schema version, and topics.
 
 ## Testing Strategy
 
@@ -334,7 +202,7 @@ fn test_event_includes_schema_version() {
     let events = env.events().all();
     let deposit_event: DepositEvent = events.get(0).unwrap().try_into().unwrap();
     
-    assert_eq!(deposit_event.schema_version, 1);
+    assert_eq!(deposit_event.schema_version, EVENT_SCHEMA_VERSION);
 }
 
 #[test]
@@ -355,12 +223,12 @@ fn test_schema_version_event_emitted_at_init() {
 ```rust
 #[test]
 fn test_indexer_can_parse_all_event_versions() {
-    // Simulate indexer parsing events from multiple contract versions
-    let v1_event = create_deposit_event_v1();
-    let v2_event = create_deposit_event_v2();
+    // Historical v1 and current v2 events require their respective decoders.
+    let historical_event = create_historical_event();
+    let current_event = create_current_event();
     
-    assert!(parse_event_by_version(v1_event).is_ok());
-    assert!(parse_event_by_version(v2_event).is_ok());
+    assert!(parse_event_by_version(historical_event).is_ok());
+    assert!(parse_event_by_version(current_event).is_ok());
 }
 ```
 
@@ -369,14 +237,14 @@ fn test_indexer_can_parse_all_event_versions() {
 ```rust
 #[test]
 fn test_old_indexer_handles_new_schema_gracefully() {
-    // Indexer built for v1 encounters v2 event
-    let v2_event = DepositEventV2 { /* ... */ };
+    // An indexer built for an older schema encounters a v2 event.
+    let current_event = CurrentDepositEvent { /* ... */ };
     
     // Should either:
     // 1. Parse common fields successfully, OR
     // 2. Skip event with warning (not crash)
     
-    let result = parse_deposit_event_v1_only(v2_event);
+    let result = parse_deposit_event(current_event);
     assert!(result.is_ok() || result.is_err_with_warning());
 }
 ```
@@ -399,15 +267,15 @@ pub struct DepositCorrectionEvent {
 
 **Option 2: Rapid Version Increment**
 ```rust
-// Immediately deploy v1.1 with corrected schema
-pub const EVENT_SCHEMA_VERSION: u32 = 11;  // 1.1 encoded as 11
+// Increment the contract-local version for a breaking schema correction.
+pub const EVENT_SCHEMA_VERSION: u32 = 3;
 ```
 
 **Option 3: Off-Chain Indexer Patching**
 ```rust
 // If event is parseable but semantically wrong,
 // apply transformation in indexer:
-if schema_version == 1 && event_name == "DepositEvent" {
+if schema_version == 2 && event_name == "DepositEvent" {
     amount = event.amount * CORRECTION_FACTOR;
 }
 ```
@@ -420,25 +288,23 @@ if schema_version == 1 && event_name == "DepositEvent" {
 
 ## Changelog
 
-### Version 1 (Initial Release)
-- **Date:** 2024-01-15
-- **Events:** SchemaVersionEvent, DepositEvent, WithdrawEvent, BorrowEvent, RepayEvent, FlashLoanEvent, FlashLoanRepaidEvent, LiquidationEventV1, DebtCeilingUpdatedEvent, FlashFeeUpdatedEvent, CloseFactorBpsSetEvent, LiquidationIncentiveBpsSetEvent, BadDebtWrittenOffEvent
-- **Breaking Changes:** N/A (initial version)
-- **Migration:** N/A
+### Version 1
+- Initial lending event schema. Retain v1 decoders for historical events.
 
-### Version 2 (Proposed)
-- **Target Date:** TBD (post-mainnet deployment feedback)
-- **New Events:** OperationExecutedEvent
-- **Extended Events:** DepositEventV2, WithdrawEventV2, BorrowEventV2, RepayEventV2 (add `operation_id` and `asset` fields)
-- **Breaking Changes:** Yes (field additions)
-- **Migration:** Indexers must add v2 parsing logic alongside v1
-- **Deprecation:** V1 events remain supported indefinitely
+### Version 2 (Current)
+- Removed payload timestamps from core deposit, withdraw, borrow, repay, and
+  flash-loan events.
+- Promoted key addresses to indexed topics and added versioned cross-asset
+  operation events.
+- See [Version 2 Event Changes](#version-2-event-changes) and the
+  [repository event schema guide](../../../../docs/EVENT_SCHEMA_VERSIONING.md)
+  for details.
 
 ## Summary
 
-✅ **All events carry `schema_version` for safe decoding**  
-✅ **`SchemaVersionEvent` emitted at initialization**  
-✅ **Version 1 schema is production-ready and immutable after mainnet deploy**  
+✅ **Versioned events carry `schema_version` for safe decoding**
+✅ **`SchemaVersionEvent` emitted at initialization**
+✅ **Lending contract's current schema version is 2**
 ✅ **Indexers have clear integration guide**  
 ✅ **Migration path defined for future versions**  
 ✅ **Emergency hotfix process documented**  

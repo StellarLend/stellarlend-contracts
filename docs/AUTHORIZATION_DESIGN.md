@@ -8,6 +8,7 @@ This document describes the comprehensive authorization and validation boundary 
 
 - [Architecture](#architecture)
 - [Authorization Module](#authorization-module)
+- [Allowed Actions Matrix](#allowed-actions-matrix)
 - [Validation Module](#validation-module)
 - [API Middleware](#api-middleware)
 - [Design Tradeoffs](#design-tradeoffs)
@@ -130,6 +131,36 @@ pub enum AuthorizationError {
     AddressBlacklisted = 9008,     // Address is blacklisted
 }
 ```
+
+## Allowed Actions Matrix
+
+Emergency and pause actions are enforced by `set_emergency_state` and
+`set_pause` in `stellar-lend/contracts/lending/src/lib.rs`. The table covers
+all 30 combinations: 2 guardian-configuration states, 3 caller roles and 5
+actions. "Allowed" means the contract accepts the call; "Denied" returns
+`LendingError::Unauthorized`.
+
+Policy rules:
+
+- The admin may run every action.
+- A configured guardian may pause (`set_pause` with `paused = true`) and may
+  set `Shutdown`. The guardian cannot unpause, enter `Recovery`, or return to
+  `Normal`.
+- Random callers are denied every action.
+- When no guardian is configured, the guardian role slot is a random caller
+  and is denied every action.
+
+| Guardian configured | Caller role | Pause | Unpause | Shutdown | Recovery | Normal |
+|---------------------|-------------|-------|---------|----------|----------|--------|
+| No                  | Admin       | Allowed | Allowed | Allowed  | Allowed  | Allowed |
+| No                  | Guardian slot (unset) | Denied | Denied | Denied | Denied | Denied |
+| No                  | Random      | Denied  | Denied  | Denied   | Denied   | Denied  |
+| Yes                 | Admin       | Allowed | Allowed | Allowed  | Allowed  | Allowed |
+| Yes                 | Guardian    | Allowed | Denied  | Allowed  | Denied   | Denied  |
+| Yes                 | Random      | Denied  | Denied  | Denied   | Denied   | Denied |
+
+This matrix is enforced by the exhaustive test
+`emergency_roles_test::explicit_role_policy_matrix`.
 
 ## Validation Module
 
@@ -675,9 +706,13 @@ npm run test:integration
 - [RESERVE_INVARIANT_CHECKING.md](./RESERVE_INVARIANT_CHECKING.md) - Reserve invariant system
 - [EVENT_SCHEMA_VERSIONING.md](./EVENT_SCHEMA_VERSIONING.md) - Event versioning policy
 - [Stellar Documentation](https://developers.stellar.org/) - Stellar network specifics
-- [Soroban Documentation](https://soroban.stellar.org/docs) - Smart contract platform
+- [Soroban Documentation](https://soroban.stellar.org/) - Smart contract platform
 
 ## Changelog
+
+### 2026-12-23
+- Documented the emergency role policy matrix for `set_pause` and
+  `set_emergency_state`.
 
 ### 2026-08-30
 - Initial authorization and validation system implementation

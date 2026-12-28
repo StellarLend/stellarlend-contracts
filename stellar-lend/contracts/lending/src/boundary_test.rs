@@ -3,15 +3,15 @@
 use super::*;
 use soroban_sdk::{testutils::Address as _, Address, Env};
 
-/// -----------------------------------------------------------------------------
-/// Boundary-case coverage for the lending module.
-///
-/// Invariants enforced by this suite:
-///   1. Amount boundaries (0, 1, i128::MAX, overflow) are handled explicitly.
-///   2. Balance boundaries (exact balance, balance + 1) are enforced.
-///   3. Collateral / LTV boundaries (exactly at threshold, one unit past) are
-///      enforced.
-/// -----------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
+// Boundary-case coverage for the lending module.
+//
+// Invariants enforced by this suite:
+//   1. Amount boundaries (0, 1, i128::MAX, overflow) are handled explicitly.
+//   2. Balance boundaries (exact balance, balance + 1) are enforced.
+//   3. Collateral / LTV boundaries (exactly at threshold, one unit past) are
+//      enforced.
+// -----------------------------------------------------------------------------
 
 fn setup() -> (Env, LendingContractClient<'static>, Address, Address) {
     let env = Env::default();
@@ -30,9 +30,9 @@ fn set_deposit_cap(env: &Env, contract_id: &Address, cap: i128) {
     });
 }
 
-/// -----------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
 /// 1. Amount boundaries
-/// -----------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
 
 #[test]
 fn test_zero_deposit_rejected() {
@@ -78,9 +78,9 @@ fn test_borrow_overflow_rejected() {
     assert!(res.is_err(), "overflowing borrow must be rejected");
 }
 
-/// -----------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
 /// 2. Balance boundaries
-/// -----------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
 
 #[test]
 fn test_withdraw_exactly_balance_succeeds() {
@@ -118,12 +118,12 @@ fn test_repay_debt_plus_one_rejected() {
     assert_eq!(client.get_position(&user).debt, 100);
 }
 
-/// -----------------------------------------------------------------------------
-/// 3. Collateral / LTV boundaries
-/// -----------------------------------------------------------------------------
+// -----------------------------------------------------------------------------
+// 3. Collateral / LTV boundaries
+// -----------------------------------------------------------------------------
 
-/// The contract enforces `DEFAULT_MAX_LTV_BPS` (7500 bps = 75%).
-/// These tests pin the exact boundary behavior.
+// The contract enforces `DEFAULT_MAX_LTV_BPS` (7500 bps = 75%).
+// These tests pin the exact boundary behavior.
 
 #[test]
 fn test_borrow_at_exact_collateral_threshold_succeeds() {

@@ -1,6 +1,15 @@
 import { Request, Response, NextFunction } from 'express';
-@import { StellarService } from '../services/stellar.service';
-import { DepositRequest, BorrowRequest, RepayRequest, WithdrawRequest } from '../types';
+import { config } from '../config';
+import { StellarService } from '../services/stellar.service';
+import {
+  DepositRequest,
+  BorrowRequest,
+  RepayRequest,
+  WithdrawRequest,
+  SubmitTransactionRequest,
+} from '../types';
+import { AuthRequest } from '../middleware/authorization';
+import { UnauthorizedError } from '../utils/errors';
 import logger from '../utils/logger';
 import {
   decodeCursor,
@@ -13,8 +22,8 @@ import {
 
 // Module-level singleton used by the standalone route handlers
 const stellarService = new StellarService(
-  process.env.SOROBAN_RPC_URL || '',
-  process.env.LENDING_CONTRACT_ID || ''
+  config.stellar.sorobanRpcUrl,
+  config.stellar.contractId
 );
 
 // ---------------------------------------------------------------------------
@@ -222,24 +231,104 @@ const lendingController = new LendingController(stellarService);
  */
 export const getActivity = lendingController.getActivity.bind(lendingController);
 
+export const getPosition = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { address } = req.params;
+    const position = await stellarService.getPosition(address);
+    return res.status(200).json(position);
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const deposit = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { userAddress, assetAddress, amount, userSecret }: DepositRequest = req.body;
+    const { userAddress, assetAddress, amount }: DepositRequest = req.body;
 
-    logger.info('Processing deposit request', { userAddress, amount });
+    logger.info('Preparing deposit transaction', { userAddress, amount });
 
-    const txXdr = await stellarService.buildDepositTransaction(
+    const prepared = await stellarService.buildDepositTransaction(
       userAddress,
       assetAddress,
-      amount,
-      userSecret
+      amount
     );
 
-    const result = await stellarService.submitTransaction(txXdr);
+    return res.status(200).json(prepared);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const borrow = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { userAddress, assetAddress, amount }: BorrowRequest = req.body;
+
+    logger.info('Preparing borrow transaction', { userAddress, amount });
+
+    const prepared = await stellarService.buildBorrowTransaction(
+      userAddress,
+      assetAddress,
+      amount
+    );
+
+    return res.status(200).json(prepared);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const repay = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { userAddress, assetAddress, amount }: RepayRequest = req.body;
+
+    logger.info('Preparing repay transaction', { userAddress, amount });
+
+    const prepared = await stellarService.buildRepayTransaction(
+      userAddress,
+      assetAddress,
+      amount
+    );
+
+    return res.status(200).json(prepared);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const withdraw = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { userAddress, assetAddress, amount }: WithdrawRequest = req.body;
+
+    logger.info('Preparing withdraw transaction', { userAddress, amount });
+
+    const prepared = await stellarService.buildWithdrawTransaction(
+      userAddress,
+      assetAddress,
+      amount
+    );
+
+    return res.status(200).json(prepared);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const submit = async (req: AuthRequest, res: Response, next: NextFunction) => {
+  try {
+    const tokenAddress = req.user?.address;
+    if (!tokenAddress) {
+      return next(new UnauthorizedError('Access token required'));
+    }
+
+    const { xdr: signedXdr }: SubmitTransactionRequest = req.body;
+
+    logger.info('Submitting signed transaction', { userAddress: tokenAddress });
+
+    const result = await stellarService.submitSignedTransaction(signedXdr, tokenAddress);
 
     if (result.success && result.transactionHash) {
-      const monitorResult = await stellarService.monitorTransaction(result.transactionHash);
-      return res.status(200).json(monitorResult);
+      const confirmed = await stellarService.waitForTransaction(result.transactionHash);
+      return res.status(200).json(confirmed);
     }
 
     return res.status(400).json({
@@ -249,4 +338,38 @@ export const deposit = async (req: Request, res: Response, next: NextFunction) =
   } catch (error) {
     next(error);
   }
+};
+
+/**
+ * `GET /api/health` — shallow liveness check of Horizon and Soroban RPC.
+ * Errors propagate to the health router's `safeHandler`.
+ */
+export const healthCheck = async (_req: Request, res: Response): Promise<void> => {
+  const services = await stellarService.healthCheck();
+  const isHealthy = services.horizon && services.sorobanRpc;
+
+  res.status(isHealthy ? 200 : 503).json({
+    status: isHealthy ? 'healthy' : 'unhealthy',
+    timestamp: new Date().toISOString(),
+    services,
+  });
+};
+
+/**
+ * `GET /api/health/healthz` — deep check that pings the lending contract.
+ */
+export const deepHealthCheck = async (_req: Request, res: Response): Promise<void> => {
+  const result = await stellarService.pingContract();
+  const isHealthy = result.rpc && result.contract;
+
+  res.status(isHealthy ? 200 : 503).json({
+    rpc: result.rpc,
+    contract: result.contract,
+    ledger: result.ledger,
+    timestamp: new Date().toISOString(),
+  });
+};
+
+export const processHook = async (_req: Request, res: Response) => {
+  return res.status(200).json({ success: true });
 };

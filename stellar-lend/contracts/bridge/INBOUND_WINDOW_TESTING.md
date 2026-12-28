@@ -87,3 +87,5 @@ total of 300 is discarded.
 - **Overflow is caught, not panicked.** The `checked_add` on
   `window_inbound_total` ensures that an arithmetic overflow produces a
   controlled error rather than a panic, preserving the fail-closed invariant.
+
+- **Validator quorum & epoch authentication (#2591).** Every call to `Bridge::consume_inbound_message(source, nonce, amount, epoch, proofs)` validates `source`, checks `validate_inbound_epoch(epoch)`, verifies replay and nonce ordering, and verifies a validator quorum proof via `Bridge::verify_quorum` over `inbound_message_payload(source, nonce, epoch, amount)` *before* calling `admit_inbound_internal(amount)` or mutating `ConsumedInboundMessage` / `InboundNonce`. Failed quorum, epoch, or cap checks leave all bridge state unchanged.

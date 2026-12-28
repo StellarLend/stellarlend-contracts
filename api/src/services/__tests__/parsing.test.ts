@@ -144,7 +144,7 @@ describe('StellarService event parsing guards', () => {
 
     it('rejects an unknown event kind', () => {
       expect(
-        parse('parseAmmEventTopic', [AMM_EVENT_TOPIC_MODULE, AMM_EVENT_TOPIC_VERSION, 'flash_swap'])
+        parse('parseAmmEventTopic', [AMM_EVENT_TOPIC_MODULE, AMM_EVENT_TOPIC_VERSION, 'unknown_kind'])
       ).toBeNull();
     });
 

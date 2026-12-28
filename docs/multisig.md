@@ -8,7 +8,7 @@ It is a standalone Soroban smart contract (`MultisigContract`) that enforces an
 m-of-n signature threshold before any governed action takes effect.
 
 > **Scope note:** This document describes the authoritative `stellarlend-multisig` crate found at
-> `stellar-lend/contracts/multisig/src/lib.rs`. The now-deleted `hello-world` contract previously
+> `stellar-lend/contracts/multisig/src/lib.rs`. The deleted legacy prototype previously
 > contained a one-line placeholder stub; the canonical multisig implementation is this crate.
 
 ---
@@ -346,7 +346,6 @@ The `stellarlend-multisig` crate ships several `#[cfg(test)]` modules:
 | `tests` (in `lib.rs`)       | Core lifecycle: initialize, create, approve, execute, cancel |
 | `quorum_edge_test`          | Quorum boundary conditions and deduplication     |
 | `signer_cooldown_test`      | Signer-set rotation edge cases                   |
-| `action_allowlist_test`     | `ProposalAction` variant dispatch correctness    |
 | `upgrade_e2e_test`          | End-to-end upgrade via `InvokeContract`          |
 | `execution_router_test`     | `dispatch_action` routing for all action variants |
 

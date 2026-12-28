@@ -29,6 +29,9 @@ This document maps the `AmmPoolError` discriminants to their causes. These codes
 | 23 | `TwapObservationNotFound` | TWAP ring slot is out of range or has never been written. See [TWAP.md](./TWAP.md). |
 | 24 | `AlreadyInitialized` | The pool has already been initialized (one-shot initialization). |
 | 25 | `IdenticalTokens` | `token_a` and `token_b` must be distinct token addresses. |
+| 26 | `NoPendingAdmin` | No pending admin proposal exists. |
+| 27 | `AdminProposalExpired` | The pending admin proposal has expired. |
+| 28 | `InvalidAdminProposal` | Invalid admin proposal (e.g., proposing the current admin or `ttl_secs == 0`). |
 
 ## Example: Invariant Violation
 

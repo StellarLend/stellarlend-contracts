@@ -28,6 +28,9 @@ fn test_error_codes_stability() {
     assert_eq!(AmmPoolError::TwapObservationNotFound as u32, 23);
     assert_eq!(AmmPoolError::AlreadyInitialized as u32, 24);
     assert_eq!(AmmPoolError::IdenticalTokens as u32, 25);
+    assert_eq!(AmmPoolError::NoPendingAdmin as u32, 26);
+    assert_eq!(AmmPoolError::AdminProposalExpired as u32, 27);
+    assert_eq!(AmmPoolError::InvalidAdminProposal as u32, 28);
 }
 
 #[test]
@@ -37,16 +40,20 @@ fn test_error_paths() {
     let id = env.register(AmmContract, ());
     let client = AmmContractClient::new(&env, &id);
     let caller = Address::generate(&env);
-    let ta = env.register_stellar_asset_contract_v2(Address::generate(&env)).address();
-    let tb = env.register_stellar_asset_contract_v2(Address::generate(&env)).address();
+    let ta = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
+    let tb = env
+        .register_stellar_asset_contract_v2(Address::generate(&env))
+        .address();
 
     // Test NonPositiveAmount in swap_a_for_b
     let trader = Address::generate(&env);
-    let res = client.try_swap_a_for_b(&trader, &0, &0);
+    let res = client.try_swap_a_for_b(&trader, &0, &0, &u64::MAX);
     assert_eq!(res, Err(Ok(AmmPoolError::NonPositiveAmount)));
 
     // Test EmptyPool in swap_a_for_b
-    let res = client.try_swap_a_for_b(&trader, &100, &0);
+    let res = client.try_swap_a_for_b(&trader, &100, &0, &u64::MAX);
     assert_eq!(res, Err(Ok(AmmPoolError::EmptyPool)));
 
     soroban_sdk::token::StellarAssetClient::new(&env, &ta).mint(&caller, &1000);
@@ -65,6 +72,6 @@ fn test_error_paths() {
 
     // Test ReentrantFlashSwap
     client.flash_swap_a_for_b(&caller, &100, &Bytes::new(&env));
-    let res = client.try_swap_a_for_b(&trader, &100, &0);
+    let res = client.try_swap_a_for_b(&trader, &100, &0, &u64::MAX);
     assert_eq!(res, Err(Ok(AmmPoolError::ReentrantFlashSwap)));
 }

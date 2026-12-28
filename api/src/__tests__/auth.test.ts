@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import { authenticateToken, generateToken, verifyHookHmac, AuthRequest } from '../middleware/auth';
+import { DEFAULT_HOOK_AUTH_MESSAGES } from '../utils/hookHmac';
 import { UnauthorizedError } from '../utils/errors';
 import { config } from '../config';
 import { TransactionStatus } from '../types';
@@ -92,6 +93,47 @@ describe('Auth Middleware', () => {
       }
       expect(next).toHaveBeenCalledTimes(5);
     });
+
+    it('should reject a token signed with HS512', () => {
+      const address = 'GBLXVKWHD4QAPFLHMJDXSVB6GFUDLTC46VY42OWHC3TPRN2I6NNV3ZSJ';
+      const token = jwt.sign({ address }, config.auth.jwtSecret, { algorithm: 'HS512' });
+      const request = { headers: { authorization: `Bearer ${token}` } } as AuthRequest;
+
+      expect(() => authenticateToken(request, response, jest.fn())).toThrow(
+        new UnauthorizedError('Invalid or expired token')
+      );
+    });
+
+    it('should reject an unsigned none algorithm token', () => {
+      const address = 'GBLXVKWHD4QAPFLHMJDXSVB6GFUDLTC46VY42OWHC3TPRN2I6NNV3ZSJ';
+      const token = jwt.sign({ address }, '', { algorithm: 'none' });
+      const request = { headers: { authorization: `Bearer ${token}` } } as AuthRequest;
+
+      expect(() => authenticateToken(request, response, jest.fn())).toThrow(
+        new UnauthorizedError('Invalid or expired token')
+      );
+    });
+
+    it('should accept an HS256 token', () => {
+      const address = 'GBLXVKWHD4QAPFLHMJDXSVB6GFUDLTC46VY42OWHC3TPRN2I6NNV3ZSJ';
+      const token = jwt.sign({ address }, config.auth.jwtSecret, { algorithm: 'HS256' });
+      const request = { headers: { authorization: `Bearer ${token}` } } as AuthRequest;
+      const next = jest.fn();
+
+      authenticateToken(request, response, next);
+
+      expect(request.user?.address).toBe(address);
+      expect(next).toHaveBeenCalledTimes(1);
+    });
+
+    it('should reject a token without a string address claim', () => {
+      const token = jwt.sign({ address: 12345 }, config.auth.jwtSecret, { algorithm: 'HS256' });
+      const request = { headers: { authorization: `Bearer ${token}` } } as AuthRequest;
+
+      expect(() => authenticateToken(request, response, jest.fn())).toThrow(
+        new UnauthorizedError('Invalid or expired token')
+      );
+    });
   });
 
   describe('verifyHookHmac', () => {
@@ -110,7 +152,7 @@ describe('Auth Middleware', () => {
       const next = jest.fn();
 
       expect(() => verifyHookHmac(request, response, next)).toThrow(
-        new UnauthorizedError('Hook authentication secret is not configured')
+        new UnauthorizedError(DEFAULT_HOOK_AUTH_MESSAGES.secretNotConfigured)
       );
       expect(next).not.toHaveBeenCalled();
     });
@@ -120,12 +162,12 @@ describe('Auth Middleware', () => {
       const next = jest.fn();
 
       expect(() => verifyHookHmac({ headers: {} } as AuthRequest, response, next)).toThrow(
-        new UnauthorizedError('Hook signature and timestamp headers are required')
+        new UnauthorizedError(DEFAULT_HOOK_AUTH_MESSAGES.missingHeaders)
       );
 
       expect(() =>
         verifyHookHmac({ headers: { 'x-hook-signature': 'abc' } } as AuthRequest, response, next)
-      ).toThrow(new UnauthorizedError('Hook signature and timestamp headers are required'));
+      ).toThrow(new UnauthorizedError(DEFAULT_HOOK_AUTH_MESSAGES.missingHeaders));
 
       expect(next).not.toHaveBeenCalled();
     });
@@ -141,7 +183,7 @@ describe('Auth Middleware', () => {
       const next = jest.fn();
 
       expect(() => verifyHookHmac(request, response, next)).toThrow(
-        new UnauthorizedError('Invalid hook timestamp')
+        new UnauthorizedError(DEFAULT_HOOK_AUTH_MESSAGES.invalidTimestamp)
       );
       expect(next).not.toHaveBeenCalled();
     });
@@ -160,7 +202,7 @@ describe('Auth Middleware', () => {
       const next = jest.fn();
 
       expect(() => verifyHookHmac(request, response, next)).toThrow(
-        new UnauthorizedError('Hook timestamp outside allowable window')
+        new UnauthorizedError(DEFAULT_HOOK_AUTH_MESSAGES.timestampOutsideWindow)
       );
       expect(next).not.toHaveBeenCalled();
     });
@@ -179,7 +221,7 @@ describe('Auth Middleware', () => {
       const next = jest.fn();
 
       expect(() => verifyHookHmac(request, response, next)).toThrow(
-        new UnauthorizedError('Invalid hook signature')
+        new UnauthorizedError(DEFAULT_HOOK_AUTH_MESSAGES.invalidSignature)
       );
       expect(next).not.toHaveBeenCalled();
     });
@@ -198,7 +240,7 @@ describe('Auth Middleware', () => {
       const next = jest.fn();
 
       expect(() => verifyHookHmac(request, response, next)).toThrow(
-        new UnauthorizedError('Raw request body is required for hook authentication')
+        new UnauthorizedError(DEFAULT_HOOK_AUTH_MESSAGES.missingRawBody)
       );
       expect(next).not.toHaveBeenCalled();
     });
@@ -216,7 +258,7 @@ describe('Auth Middleware', () => {
       const next = jest.fn();
 
       expect(() => verifyHookHmac(request, response, next)).toThrow(
-        new UnauthorizedError('Invalid hook signature')
+        new UnauthorizedError(DEFAULT_HOOK_AUTH_MESSAGES.invalidSignature)
       );
       expect(next).not.toHaveBeenCalled();
     });
@@ -234,7 +276,7 @@ describe('Auth Middleware', () => {
       const next = jest.fn();
 
       expect(() => verifyHookHmac(request, response, next)).toThrow(
-        new UnauthorizedError('Invalid hook signature')
+        new UnauthorizedError(DEFAULT_HOOK_AUTH_MESSAGES.invalidSignature)
       );
       expect(next).not.toHaveBeenCalled();
     });
@@ -259,7 +301,10 @@ describe('Auth Middleware', () => {
 
     it('should accept a signature at the exact window boundary', () => {
       config.auth.hookSecret = 'test-secret';
-      const timestamp = String(Date.now() - 5 * 60 * 1000);
+      // Freeze the clock so elapsed milliseconds cannot push the request past the edge.
+      const now = Date.now();
+      const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(now);
+      const timestamp = String(now - 5 * 60 * 1000);
       const rawBody = '{}';
       const request = {
         headers: {
@@ -270,7 +315,11 @@ describe('Auth Middleware', () => {
       } as AuthRequest;
       const next = jest.fn();
 
-      verifyHookHmac(request, response, next);
+      try {
+        verifyHookHmac(request, response, next);
+      } finally {
+        nowSpy.mockRestore();
+      }
 
       expect(next).toHaveBeenCalledTimes(1);
     });

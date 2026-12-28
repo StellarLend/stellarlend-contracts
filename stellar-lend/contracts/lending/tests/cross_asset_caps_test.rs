@@ -10,7 +10,7 @@
 
 #![cfg(test)]
 
-use ed25519_dalek::{Keypair, Signer};
+use ed25519_dalek::{Signer, SigningKey};
 use proptest::prelude::*;
 use soroban_sdk::testutils::{Address as _, Ledger};
 use soroban_sdk::{Address, BytesN, Env};
@@ -22,11 +22,9 @@ use stellarlend_lending::{
 const ONE_USD: i128 = PRICE_DIVISOR;
 const LARGE_CEILING: i128 = 1_000_000_000_000_000_000;
 
-fn make_keypair() -> Keypair {
+fn make_keypair() -> SigningKey {
     let seed = [42u8; 32];
-    let secret = ed25519_dalek::SecretKey::from_bytes(&seed).unwrap();
-    let public = ed25519_dalek::PublicKey::from(&secret);
-    Keypair { secret, public }
+    SigningKey::from_bytes(&seed)
 }
 
 fn setup() -> (
@@ -35,7 +33,7 @@ fn setup() -> (
     Address, // contract id
     Address, // admin
     Address, // user
-    Keypair,
+    SigningKey,
 ) {
     let env = Env::default();
     env.mock_all_auths();
@@ -47,7 +45,7 @@ fn setup() -> (
     client.initialize(&admin);
 
     let keypair = make_keypair();
-    let pubkey = BytesN::from_array(&env, &keypair.public.to_bytes());
+    let pubkey = BytesN::from_array(&env, &keypair.verifying_key().to_bytes());
     client.set_oracle_pubkey(&pubkey);
 
     (env, client, id, admin, user, keypair)
@@ -56,7 +54,7 @@ fn setup() -> (
 fn set_signed_price(
     env: &Env,
     client: &LendingContractClient<'static>,
-    keypair: &Keypair,
+    keypair: &SigningKey,
     asset: &Address,
     price: i128,
 ) {

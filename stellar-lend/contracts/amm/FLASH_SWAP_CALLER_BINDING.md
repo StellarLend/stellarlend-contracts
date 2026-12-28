@@ -4,6 +4,81 @@
 
 This document describes the security fix that binds a flash swap to its
 initiator, preventing third-party interference during the in-flight window.
+The binding applies to **both** flash-swap directions:
+`flash_swap_a_for_b` and `flash_swap_b_for_a`.
+
+## Problem
+
+Before this fix, the `repay_flash_swap` entry point could be called by
+**any** address. A third party observing an in-flight flash swap could call
+`repay_flash_swap` (or otherwise interfere) within the same Soroban
+transaction.
+
+## Solution
+
+Persist the **initiator address** alongside the `FlashActive` flag and
+**direction flag** (`KEY_FLASH_DIR`):
+
+1. `flash_swap_a_for_b` / `flash_swap_b_for_a` record the caller as the
+   initiator and the direction as `true`/`false`.
+2. `repay_flash_swap` checks that the caller matches the recorded initiator
+   **and** requires explicit authorization from that address.
+3. `repay_flash_swap` reads `KEY_FLASH_DIR` to know which reserve to credit.
+4. On successful repay, the initiator and direction are removed from storage.
+
+## Storage layout
+
+| Key | Type | Purpose |
+|---|---|---|
+| `("pool", "flash_active")` | `bool` | Reentrancy guard |
+| `("pool", "flash_k_before")` | `i128` | Pre-debit k invariant |
+| `("pool", "flash_initiator")` | `Address` | Address that called the flash entrypoint |
+| `("pool", "flash_dir")` | `bool` | `true` = A→B, `false` = B→A |
+
+## API
+
+### Entry points with caller binding
+
+Both `flash_swap_a_for_b` and `flash_swap_b_for_a` record the caller:
+
+```rust
+env.storage().instance().set(&KEY_FLASH_INITIATOR, &caller);
+env.storage().instance().set(&KEY_FLASH_DIR, &a_for_b);
+```
+
+### `repay_flash_swap` checks
+
+Before the verify-k logic:
+
+1. Load initiator; mismatch → `UnauthorizedCaller`.
+2. `caller.require_auth()`.
+3. Read `KEY_FLASH_DIR` to determine which reserve to credit.
+
+## Backward compatibility
+
+- **No breaking changes** to the existing `flash_swap_a_for_b` or
+  `repay_flash_swap` signatures.
+- The new `flash_swap_b_for_a` entry point is additive.
+- The new `KEY_FLASH_DIR` instance key is set/cleared in the same atomic
+  window as `KEY_FLASH_ACTIVE`, so it never persists beyond a completed swap.
+
+## Test coverage
+
+Caller-binding tests for the A→B direction: `flash_swap_caller_binding_test.rs`.
+
+Caller-binding tests for the B→A direction (`flash_swap_reverse_test.rs`):
+
+| Test | Lines covered |
+|---|---|
+| `flash_b_for_a_happy_path` | Initiator repays successfully |
+| `flash_b_for_a_wrong_repayer_rejected` | `UnauthorizedCaller` for B→A |
+| `flash_b_for_a_underpay_reverts` | Verify-k still enforced on B→A under-repay |
+
+
+## Overview
+
+This document describes the security fix that binds a flash swap to its
+initiator, preventing third-party interference during the in-flight window.
 
 ## Problem
 
@@ -147,6 +222,12 @@ Proxy calls repay_flash_swap(amount_in):
 | `repay` by initiator with wrong amount  | `InvariantViolation` (k decreased)    |
 | Initiator cleared after successful repay| Next `flash_swap` binds fresh caller  |
 | Rolled-back failed repay                | Initiator cleared (entire TX reverted)|
+
+Caller mismatch and under-repay failures are returned through the typed
+`AmmPoolError` `Result` surface (`UnauthorizedCaller` and
+`InvariantViolation`, respectively). Tests use the generated `try_` client
+methods so the error variant and transaction rollback state can be asserted
+without unwinding the test.
 
 ## Backward compatibility
 

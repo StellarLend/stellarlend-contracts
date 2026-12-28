@@ -16,6 +16,8 @@ in [`Cargo.toml`](Cargo.toml).
 | `fuzz_liquidate_close_factor` | `LendingContract::liquidate` entrypoint | end-to-end (Env) |
 | `fuzz_entrypoints` | cross-asset entrypoints (`deposit`/`withdraw`/`borrow`/`repay`/`liquidate` plus oracle and time ops) | end-to-end (Env) |
 
+cargo +nightly fuzz run fuzz_cross_asset -- -max_total_time=300
+
 ## Running the targets
 
 All commands are run **from this directory** and need a nightly toolchain plus

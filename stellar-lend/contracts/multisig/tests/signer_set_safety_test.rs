@@ -145,7 +145,10 @@ fn initialize_requires_auth() {
     let res2 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         client.initialize(&signers, &2);
     }));
-    assert!(res2.is_err(), "initialize must fail when not all signers authorize");
+    assert!(
+        res2.is_err(),
+        "initialize must fail when not all signers authorize"
+    );
 
     // Case 3: All initial signers authorize succeeds
     env.mock_auths(&[

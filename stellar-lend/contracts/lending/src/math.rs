@@ -107,6 +107,22 @@ pub fn checked_mul_div_ceil(a: i128, b: i128, c: i128) -> Result<i128, MathError
     }
 }
 
+/// Compute the maximum borrow capacity for `collateral_value` at `ltv_bps`:
+/// `floor(collateral_value * ltv_bps / BPS_SCALE)`.
+///
+/// Rejects negative collateral, `ltv_bps` outside `[0, BPS_SCALE]`, or
+/// intermediate overflow.
+#[inline]
+pub fn compute_max_borrow(collateral_value: i128, ltv_bps: i128) -> Result<i128, MathError> {
+    if collateral_value < 0 {
+        return Err(MathError::OutOfRange);
+    }
+    if ltv_bps < 0 || ltv_bps > BPS_SCALE as i128 {
+        return Err(MathError::OutOfRange);
+    }
+    checked_mul_div_floor(collateral_value, ltv_bps, BPS_SCALE as i128)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

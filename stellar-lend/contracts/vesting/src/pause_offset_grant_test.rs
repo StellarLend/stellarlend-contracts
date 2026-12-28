@@ -25,7 +25,7 @@ fn advance(env: &Env, seconds: u64) {
 }
 
 fn add_grant(
-    env: &Env,
+    _env: &Env,
     admin: &Address,
     client: &VestingContractClient<'_>,
     token_asset: &token::StellarAssetClient<'_>,

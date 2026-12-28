@@ -23,6 +23,9 @@
     "exclude": [
         "node_modules",
         "dist",
-        "tests"
+        "tests",
+        // Deliberately excluded: scripts/ contains opt-in live smoke checks
+        // (real network calls) and is not part of the production build.
+        "scripts"
     ]
 }

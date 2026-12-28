@@ -116,7 +116,7 @@ fn consult_two_segment_weighted_average() {
     let p1 = price(rb_before, ra_before);
 
     // Change the price to p2 at t=60 and hold it for the remaining 40 s.
-    client.swap_a_for_b(&trader, &100_000, &0);
+    client.swap_a_for_b(&trader, &100_000, &0, &u64::MAX);
     let (ra_after, rb_after) = client.get_reserves();
     let p2 = price(rb_after, ra_after);
     set_time(&env, 100);
@@ -145,7 +145,7 @@ fn same_timestamp_swaps_write_one_observation() {
 
     set_time(&env, 10);
     for _ in 0..3 {
-        client.swap_a_for_b(&trader, &1_000, &0);
+        client.swap_a_for_b(&trader, &1_000, &0, &u64::MAX);
     }
     assert_eq!(
         client.observation_cardinality(),
@@ -157,7 +157,7 @@ fn same_timestamp_swaps_write_one_observation() {
     assert!(observation.price0_cumulative > 0);
 
     set_time(&env, 20);
-    client.swap_b_for_a(&trader, &1_000, &0);
+    client.swap_b_for_a(&trader, &1_000, &0, &u64::MAX);
     assert_eq!(client.observation_cardinality(), 3);
 }
 
@@ -170,7 +170,7 @@ fn ring_buffer_wraps_and_stays_fixed_size() {
     let swaps = TWAP_OBSERVATION_COUNT + 10;
     for i in 1..=swaps {
         set_time(&env, i as u64);
-        client.swap_a_for_b(&trader, &1_000, &0);
+        client.swap_a_for_b(&trader, &1_000, &0, &u64::MAX);
     }
 
     assert_eq!(
@@ -260,7 +260,7 @@ fn every_reserve_mutating_path_advances_oracle() {
 
     // t=20: swap moves the price to p1.
     set_time(&env, 20);
-    client.swap_a_for_b(&trader, &100_000, &0);
+    client.swap_a_for_b(&trader, &100_000, &0, &u64::MAX);
     let (ra_swap, rb_swap) = client.get_reserves();
     let p1 = price(rb_swap, ra_swap);
     assert_eq!(client.observation_cardinality(), 3);
@@ -333,13 +333,13 @@ fn backwards_timestamp_saturates_and_never_panics() {
     let (env, client, _admin, trader, _ta, _tb) = setup(1_000_000, 1_000_000);
 
     set_time(&env, 100);
-    client.swap_a_for_b(&trader, &1_000, &0);
+    client.swap_a_for_b(&trader, &1_000, &0, &u64::MAX);
     assert_eq!(client.observation_cardinality(), 2);
 
     // Test-only clock going backwards: dt saturates at zero, so no negative
     // accumulation and no new observation.
     set_time(&env, 50);
-    client.swap_a_for_b(&trader, &1_000, &0);
+    client.swap_a_for_b(&trader, &1_000, &0, &u64::MAX);
     assert_eq!(client.observation_cardinality(), 2);
 
     // consult must stay panic-free with the rewound clock.
@@ -358,8 +358,8 @@ fn single_block_manipulation_does_not_move_twap() {
     let (before, _) = client.consult(&100);
 
     // Large swap plus its reverse, both at t=100: one single ledger timestamp.
-    client.swap_a_for_b(&trader, &400_000, &0);
-    client.swap_b_for_a(&trader, &400_000, &0);
+    client.swap_a_for_b(&trader, &400_000, &0, &u64::MAX);
+    client.swap_b_for_a(&trader, &400_000, &0, &u64::MAX);
     let (ra_after, rb_after) = client.get_reserves();
     assert_ne!(
         (ra_after, rb_after),
@@ -386,7 +386,15 @@ fn pool_in(env: &Env) -> (AmmContractClient<'static>, Address) {
     let admin = Address::generate(env);
     let token_a = register_token(env);
     let token_b = register_token(env);
-    bootstrap_pool(env, &client, &admin, &token_a, &token_b, 1_000_000_000, 1_000_000_000);
+    bootstrap_pool(
+        env,
+        &client,
+        &admin,
+        &token_a,
+        &token_b,
+        1_000_000_000,
+        1_000_000_000,
+    );
     fund_pool(env, &id, &token_a, &token_b, 1_000_000_000, 1_000_000_000);
     let trader = new_trader(env, &token_a, &token_b);
     let client: AmmContractClient<'static> = unsafe { core::mem::transmute(client) };
@@ -421,9 +429,9 @@ fn swap_cost_is_independent_of_ring_occupancy() {
 
     for i in 1..=TWAP_OBSERVATION_COUNT as u64 {
         set_time(&env, i);
-        full.swap_a_for_b(&full_trader, &1_000, &0);
+        full.swap_a_for_b(&full_trader, &1_000, &0, &u64::MAX);
         set_time(&env, 1);
-        sparse.swap_a_for_b(&sparse_trader, &1_000, &0);
+        sparse.swap_a_for_b(&sparse_trader, &1_000, &0, &u64::MAX);
     }
     assert_eq!(full.observation_cardinality(), TWAP_OBSERVATION_COUNT);
     assert!(sparse.observation_cardinality() < TWAP_OBSERVATION_COUNT);
@@ -431,9 +439,9 @@ fn swap_cost_is_independent_of_ring_occupancy() {
     // Both measured swaps write exactly one observation, so the only
     // difference between them is whether the ring is saturated.
     set_time(&env, 49);
-    full.swap_a_for_b(&full_trader, &1_000, &0);
+    full.swap_a_for_b(&full_trader, &1_000, &0, &u64::MAX);
     let full_early = env.cost_estimate().budget().cpu_instruction_cost();
-    sparse.swap_a_for_b(&sparse_trader, &1_000, &0);
+    sparse.swap_a_for_b(&sparse_trader, &1_000, &0, &u64::MAX);
     let sparse_early = env.cost_estimate().budget().cpu_instruction_cost();
     assert_cost_close(full_early, sparse_early, "early");
 
@@ -441,17 +449,17 @@ fn swap_cost_is_independent_of_ring_occupancy() {
     // has been rewritten over and over; the sparse one has not grown at all.
     for i in 50..=548_u64 {
         set_time(&env, i);
-        full.swap_a_for_b(&full_trader, &1_000, &0);
+        full.swap_a_for_b(&full_trader, &1_000, &0, &u64::MAX);
         set_time(&env, 1);
-        sparse.swap_a_for_b(&sparse_trader, &1_000, &0);
+        sparse.swap_a_for_b(&sparse_trader, &1_000, &0, &u64::MAX);
     }
     assert_eq!(full.observation_cardinality(), TWAP_OBSERVATION_COUNT);
     assert!(sparse.observation_cardinality() < TWAP_OBSERVATION_COUNT);
 
     set_time(&env, 549);
-    full.swap_a_for_b(&full_trader, &1_000, &0);
+    full.swap_a_for_b(&full_trader, &1_000, &0, &u64::MAX);
     let full_late = env.cost_estimate().budget().cpu_instruction_cost();
-    sparse.swap_a_for_b(&sparse_trader, &1_000, &0);
+    sparse.swap_a_for_b(&sparse_trader, &1_000, &0, &u64::MAX);
     let sparse_late = env.cost_estimate().budget().cpu_instruction_cost();
     assert_cost_close(full_late, sparse_late, "late");
 }
@@ -497,9 +505,9 @@ proptest! {
             }
 
             if directions[i] {
-                client.swap_a_for_b(&trader, &amounts[i], &0);
+                client.swap_a_for_b(&trader, &amounts[i], &0, &u64::MAX);
             } else {
-                client.swap_b_for_a(&trader, &amounts[i], &0);
+                client.swap_b_for_a(&trader, &amounts[i], &0, &u64::MAX);
             }
             let (next_a, next_b) = client.get_reserves();
             ra = next_a;

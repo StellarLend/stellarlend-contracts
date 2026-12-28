@@ -27,7 +27,8 @@ It does **not** cover the off-chain oracle service or any frontend.
 | Tool | Minimum version | Install |
 |------|----------------|---------|
 | Rust + Cargo | stable (1.78+) | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
-| `wasm32-unknown-unknown` target | — | `rustup target add wasm32-unknown-unknown` |
+| `wasm32v1-none` target | — | `rustup target add wasm32v1-none` |
+| `wasm-opt` (binaryen, optional) | — | `apt install binaryen` / `brew install binaryen` |
 | Stellar CLI | v21+ | https://developers.stellar.org/docs/tools/cli |
 | Funded Stellar account | ≥ 10 XLM (testnet) / ≥ 20 XLM (mainnet) | Friendbot (testnet) or exchange (mainnet) |
 
@@ -53,18 +54,22 @@ stellarlend-contracts/
 └── stellar-lend/
     ├── Cargo.toml         # Workspace root
     └── contracts/
-        ├── lending/       # Main lending contract  (crate: stellarlend-lending)
-        └── amm/           # AMM integration contract (crate: stellarlend-amm)
+        ├── lending/       # Main lending contract    (crate: stellarlend-lending)
+        ├── amm/           # AMM integration contract (crate: stellarlend-amm)
+        ├── vesting/       # Token vesting contract   (crate: stellarlend-vesting)
+        ├── multisig/      # Multisig governance      (crate: stellarlend-multisig)
+        └── bridge/        # Cross-chain bridge       (crate: stellarlend-bridge)
 ```
 
 Compiled WASM artefacts land in:
 
 ```
-stellar-lend/target/wasm32-unknown-unknown/release/
-  stellarlend_lending.wasm
-  stellarlend_lending.optimized.wasm    ← deployed to chain
-  stellarlend_amm.wasm
-  stellarlend_amm.optimized.wasm       ← deployed to chain
+stellar-lend/target/wasm32v1-none/release/
+  stellarlend_lending.wasm      ← optimised in-place and deployed to chain
+  stellarlend_amm.wasm          ← optimised in-place and deployed to chain
+  stellarlend_vesting.wasm      ← optimised in-place and deployed to chain
+  stellarlend_multisig.wasm     ← optimised in-place and deployed to chain
+  stellarlend_bridge.wasm       ← optimised in-place and deployed to chain
 ```
 
 ---
@@ -79,11 +84,11 @@ stellar-lend/target/wasm32-unknown-unknown/release/
 ```
 
 The script:
-1. Checks for required tools.
+1. Checks for required tools and ensures the `wasm32v1-none` target is installed.
 2. Runs `cargo fmt --check` and `cargo clippy -D warnings`.
-3. Calls `stellar contract build --verbose`.
-4. Optimises every `.wasm` file with `stellar contract optimize`.
-5. Prints contract sizes and inspects the interface.
+3. Runs `cargo build --release --target wasm32v1-none` for all release contracts.
+4. Optimises every release `.wasm` file in-place with `wasm-opt -Oz --strip-debug --strip-producers` (when `wasm-opt` is available).
+5. Prints contract sizes and inspects the interface (when `stellar` CLI is available).
 6. Runs `cargo test`.
 
 ### Manual build (step-by-step)
@@ -92,16 +97,22 @@ The script:
 cd stellar-lend
 
 # Compile
-stellar contract build --verbose
+cargo build --release --target wasm32v1-none \
+  -p stellarlend-lending \
+  -p stellarlend-amm \
+  -p stellarlend-vesting \
+  -p stellarlend-multisig \
+  -p stellarlend-bridge
 
-# Optimise
-WASM_DIR=target/wasm32-unknown-unknown/release
-stellar contract optimize --wasm "$WASM_DIR/stellarlend_lending.wasm"
-stellar contract optimize --wasm "$WASM_DIR/stellarlend_amm.wasm"
+# Optimise in-place (matches CI)
+WASM_DIR=target/wasm32v1-none/release
+for f in "$WASM_DIR"/stellarlend_*.wasm; do
+  wasm-opt -Oz --strip-debug --strip-producers "$f" -o "$f.tmp" && mv "$f.tmp" "$f"
+done
 
 # Inspect interface
 stellar contract inspect \
-  --wasm "$WASM_DIR/stellarlend_lending.optimized.wasm" \
+  --wasm "$WASM_DIR/stellarlend_lending.wasm" \
   --output json
 
 # Run unit tests
@@ -127,8 +138,11 @@ export ADMIN_SECRET_KEY="S..."   # deployer secret key – never commit this
 # Testnet (default)
 ./scripts/deploy.sh --network testnet
 
-# Also deploy the AMM contract
-./scripts/deploy.sh --network testnet --amm
+# Also deploy the AMM, vesting, multisig, and bridge contracts
+./scripts/deploy.sh --network testnet --amm --vesting --multisig --bridge
+
+# Dry-run: print every `stellar contract deploy` command without running it
+./scripts/deploy.sh --network testnet --dry-run --update-checksum --amm --vesting --multisig --bridge
 
 # Build first, then deploy
 ./scripts/deploy.sh --network testnet --build
@@ -141,7 +155,10 @@ The script writes the contract IDs to `scripts/deployed/<network>/`:
 
 ```
 scripts/deployed/testnet/lending_contract_id.txt
-scripts/deployed/testnet/amm_contract_id.txt
+scripts/deployed/testnet/amm_contract_id.txt       (with --amm)
+scripts/deployed/testnet/vesting_contract_id.txt   (with --vesting)
+scripts/deployed/testnet/multisig_contract_id.txt  (with --multisig)
+scripts/deployed/testnet/bridge_contract_id.txt    (with --bridge)
 ```
 
 ### WASM checksum verification
@@ -173,17 +190,17 @@ Rotation workflow (recommended):
 ### Manual deploy (step-by-step)
 
 ```bash
-WASM_DIR=stellar-lend/target/wasm32-unknown-unknown/release
+WASM_DIR=stellar-lend/target/wasm32v1-none/release
 
 # Lending contract
 stellar contract deploy \
-  --wasm "$WASM_DIR/stellarlend_lending.optimized.wasm" \
+  --wasm "$WASM_DIR/stellarlend_lending.wasm" \
   --source "$ADMIN_SECRET_KEY" \
   --network testnet
 
 # AMM contract (optional)
 stellar contract deploy \
-  --wasm "$WASM_DIR/stellarlend_amm.optimized.wasm" \
+  --wasm "$WASM_DIR/stellarlend_amm.wasm" \
   --source "$ADMIN_SECRET_KEY" \
   --network testnet
 ```
@@ -539,8 +556,8 @@ On testnet, use Friendbot to fund the account.
 
 ### WASM file not found
 
-Run `./scripts/build.sh --release` first.  The optimized WASM files must exist
-at `stellar-lend/target/wasm32-unknown-unknown/release/*.optimized.wasm`.
+Run `./scripts/build.sh --release` first.  The release WASM files must exist
+at `stellar-lend/target/wasm32v1-none/release/stellarlend_*.wasm`.
 
 ### Clippy / fmt failures during build
 

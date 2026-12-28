@@ -2,7 +2,7 @@
 
 ## Implementation status
 
-The canonical lending contract (`stellar-lend/contracts/lending/src/upgrade.rs`) implements `upgrade_init`, `upgrade_propose`, `upgrade_approve`, and `upgrade_execute` with the same timelock / multisig approval model described below. Governance tests live in `src/upgrade_governance_test.rs`.
+The canonical lending contract (`stellar-lend/contracts/lending/src/upgrade.rs`) implements `upgrade_init`, `upgrade_propose`, `upgrade_approve`, and `upgrade_execute` with the same timelock / multisig approval model described below. Governance tests live in `src/upgrade_governance_test.rs`, and the end-to-end multisig-governed upgrade integration test lives in `stellar-lend/contracts/multisig/tests/lending_upgrade_e2e.rs`.
 
 ## Overview
 
@@ -227,6 +227,56 @@ client.data_migrate_bump_version(&admin, &schema_version, &migration_memo);
 - [ ] Monitor gas usage patterns
 - [ ] Track transaction success rates
 - [ ] Watch for unexpected state changes
+
+## Vesting Contract Upgrades
+
+The vesting contract (`stellar-lend/contracts/vesting`) has its own, simpler
+upgrade path. The proposal, approval, and timelock steps above apply to lending
+only; for vesting, one call from the stored admin takes effect immediately.
+
+- `upgrade(caller, new_wasm_hash)`: stored admin only (`Unauthorized`
+  otherwise), rejected while paused (`ContractPaused`).
+- `version() -> u32`: starts at `1`, plus one per upgrade.
+- `upgraded` event: `old_version`, `new_version`, `wasm_hash`.
+
+### Before
+
+1. Check the diff against the
+   [storage layout rules](../stellar-lend/contracts/vesting/README.md#storage-layout-compatibility).
+2. Confirm the new WASM still exports `upgrade`; without it the contract can
+   never be upgraded or rolled back again.
+3. Run the vesting upgrade tests listed in that README.
+4. Record `version`, `total_locked`, `get_vault_health`, and `get_grants` for a
+   sample of grantees, along with the current WASM hash for rollback.
+5. Confirm `is_paused` is `false`.
+
+### Execute
+
+```bash
+cd stellar-lend
+cargo build --release --target wasm32v1-none -p stellarlend-vesting
+
+# Upload the code; prints the WASM hash
+stellar contract upload --source <ADMIN> --network <NETWORK> \
+  --wasm target/wasm32v1-none/release/stellarlend_vesting.wasm
+
+stellar contract invoke --id <VESTING_ID> --source <ADMIN> --network <NETWORK> -- \
+  upgrade --caller <ADMIN> --new_wasm_hash <WASM_HASH>
+```
+
+### Verify
+
+- `version` increased by one and the `upgraded` event carries the expected hash.
+- `total_locked`, `get_vault_health`, and the sampled `get_grants` match the
+  values recorded before the upgrade, allowing for any claims made in between.
+
+### Roll back
+
+There is no rollback entrypoint. Call `upgrade` again with the previous WASM
+hash; `version` still increases. This restores code only, not data written by
+the faulty version. If the contract was paused in response to an incident, it
+must be resumed before `upgrade` will succeed, which reopens claims until the
+upgrade lands. Submit both transactions back to back.
 
 ## Rollback Criteria and Procedure
 

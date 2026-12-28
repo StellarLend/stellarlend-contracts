@@ -213,7 +213,10 @@ mod rate_updated_event_tests {
 
         // Second call with identical utilisation — computed rate equals stored rate, so 0 events
         let rate2 = update_rate(&env, &contract_id);
-        assert_eq!(rate1, rate2, "Rate must be unchanged for identical utilisation");
+        assert_eq!(
+            rate1, rate2,
+            "Rate must be unchanged for identical utilisation"
+        );
 
         let snapshot = env.events().all();
         assert_eq!(

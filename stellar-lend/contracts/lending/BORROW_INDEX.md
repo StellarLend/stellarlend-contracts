@@ -1,23 +1,19 @@
 # Borrow Index & Debt Accounting
 
 > **Status**: This document describes the **implemented** debt tracking system as
-> of the current codebase. There is **no global borrow index** — the protocol
-> uses a per-position accrual model (see below).
+> of the current codebase. Single-asset debt uses a global borrow index;
+> cross-asset debt uses per-asset borrow indices. See [§11](#11-implemented-global-borrow-index)
+> and [PER_ASSET_ACCRUAL.md](./PER_ASSET_ACCRUAL.md).
 
 ---
 
 ## 1. Overview
 
-The StellarLend lending contract does **not** use a global borrow index (also
-known as a "liquidity index" or "cumulative interest index" commonly found in
-protocols such as Compound or Aave). Instead, it employs a **per-position
-accrual model** where each user's `DebtPosition` records the raw principal and
-the timestamp of the last interest settlement. Interest is computed and
-capitalised individually every time the position is touched.
-
-This design keeps each user's debt state self-contained (no global accumulator
-to update on every interaction), at the cost of computing interest for one user
-at a time rather than deriving it from a single global ratio.
+Single-asset debt accrues through a monotonically increasing global
+`BorrowIndex`. Each `DebtPosition` stores its principal and the index snapshot
+from its last update; current debt is projected from the ratio of the global
+index to that snapshot. Cross-asset debt uses a separate index per debt asset,
+as described in [PER_ASSET_ACCRUAL.md](./PER_ASSET_ACCRUAL.md).
 
 ---
 
@@ -27,16 +23,20 @@ at a time rather than deriving it from a single global ratio.
 #[contracttype]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DebtPosition {
-    pub principal: i128,   // Current settled principal (≥ 0).
-    pub last_update: u64,  // Unix epoch seconds of the last interest accrual.
+    pub principal: i128,
+    pub borrow_index_snapshot: i128,
+    pub last_update: u64,
 }
 ```
 
 **Storage key**: `DataKey::Debt(user: Address)` → `DebtPosition`
 
-- `principal` is the **capitalised** amount — all accrued interest has been
-  rolled into it as of `last_update`.
-- `last_update` comes from `env.ledger().timestamp()`.
+- `principal` is the stored principal at the last position update; interest
+  since then is projected using the borrow-index ratio.
+- `borrow_index_snapshot` records the index at the last position update. A
+  value of `0` identifies a legacy position that has not yet been migrated.
+- `last_update` records the ledger timestamp of the last position write for
+  compatibility; global index accrual time is tracked by `DataKey::LastIndexUpdate`.
 - A position with `principal == 0` has no debt. The storage entry may still
   exist; callers typically handle zero principal as "no debt".
 
@@ -47,12 +47,13 @@ When no entry exists under `DataKey::Debt(user)`, `load_debt` returns:
 ```rust
 DebtPosition {
     principal: 0,
+    borrow_index_snapshot: INDEX_SCALE,
     last_update: env.ledger().timestamp(),  // current ledger time
 }
 ```
 
-This means the elapsed-seconds calculation for a fresh position always yields
-`0`, and no phantom interest is accrued.
+The default snapshot matches the initial index, so a fresh position accrues no
+phantom interest.
 
 ---
 
@@ -323,34 +324,89 @@ system:
 
 ---
 
-## 11. Comparison: Per-Position vs. Global Borrow Index
+## 11. Implemented Global Borrow Index
 
-| Aspect | Per-Position Accrual (current) | Global Borrow Index (not implemented) |
-|--------|-------------------------------|---------------------------------------|
-| Per-user storage | `DebtPosition { principal, last_update }` | `scaled_amount = principal / index_at_last_interaction` |
-| Interest computation | `interest = principal × rate × elapsed / (BPS × YEAR)` | `current_debt = scaled_amount × current_global_index` |
-| Cost per interaction | One user accrual (O(1)) | One user accrual + one global index update (O(1) each) |
-| Cost of view queries | One user accrual (O(1)) | One read + one multiplication (O(1)) |
-| Socialisation (bad debt) | Direct principal write-off | Index adjustment (depositor haircut via index) |
-| Migration required | None | One-time `migrate_positions` to convert all users |
+Single-asset debt accrues through a fixed-point global index. It starts at
+`debt::INDEX_SCALE` (`10_000_000`, representing 1.0) and increases as interest
+accrues. Cross-asset debt uses a separate index per asset; see
+[PER_ASSET_ACCRUAL.md](./PER_ASSET_ACCRUAL.md).
 
----
+### Storage
 
-## 12. Not Implemented (Speculative / Future)
+| Storage key | Storage tier | Meaning |
+|---|---|---|
+| `DataKey::BorrowIndex` | Instance | Current global single-asset borrow index (`i128`); initialized to `INDEX_SCALE`. |
+| `DataKey::LastIndexUpdate` | Instance | Ledger timestamp (`u64`) of the last global index touch. |
+| `DataKey::Debt(user)` → `DebtPosition.borrow_index_snapshot` | Persistent | Index snapshot used to project that position's current debt. |
 
-The following **do not exist** in the current codebase. They are listed here
-only for historical context:
+### Updating and reading debt
 
-| Name | Description | Status |
-|------|-------------|--------|
-| `get_borrow_index` | Read the global borrow index | ❌ Not implemented |
-| `touch_borrow_index` | Update/accrue the global borrow index | ❌ Not implemented |
-| `compute_debt_view` | Compute user debt from a borrow index | ❌ Not implemented; use `effective_debt` |
-| `migrate_positions` | One-time migration from per-position to indexed debt | ❌ Not implemented |
-| `borrow_amount_indexed` / `repay_amount_indexed` | Indexed variants of borrow/repay | ❌ Not implemented; use `borrow_amount` / `repay_amount` |
+`debt::touch_borrow_index(env: &Env, now: u64, rate_bps: i128) -> i128`
+advances the index from its last timestamp using the current annual borrow
+rate, persists the new index when it changes, and records `now` as the latest
+touch time. The index is touched when single-asset debt is settled during
+borrows, repayments, and liquidations; migration and rate/reserve-factor
+checkpoints also touch it. Cross-asset operations use their per-asset index
+instead.
 
-The per-position accrual model is the **only** debt accounting system
-currently available.
+For elapsed seconds `elapsed`, rate `rate_bps`, and current index `index`, the
+index increment is calculated with checked intermediate arithmetic:
+
+```text
+delta = index × rate_bps × elapsed / (31_536_000 × 10_000)
+new_index = index + delta
+```
+
+`compute_debt_view` projects a user's current debt without writing state:
+
+```text
+current_debt = principal × current_index / borrow_index_snapshot
+```
+
+The result uses integer division. A zero/non-positive snapshot or an index that
+has not advanced returns the stored principal unchanged. This view uses the
+global single-asset index; per-asset debt views are covered in
+[PER_ASSET_ACCRUAL.md](./PER_ASSET_ACCRUAL.md).
+
+### Worked example
+
+`src/borrow_index_test.rs::test_accrue_index_one_year_at_five_percent` checks
+that a one-year interval at 500 bps advances an index of `10_000_000` by
+`500_000`, to `10_500_000`. For a position with principal `10_000` and snapshot
+`10_000_000`, the corresponding projected debt is:
+
+```text
+10_000 × 10_500_000 / 10_000_000 = 10_500
+```
+
+The index-ratio calculation is also checked by
+`test_compute_debt_view_matches_index_ratio` in that test module.
+
+## 12. Implemented Index Entrypoints and Migration
+
+| Function | Signature | Status and behavior |
+|---|---|---|
+| `get_borrow_index` | `pub fn get_borrow_index(env: Env) -> i128` | Implemented in `src/lib.rs`; read-only view of `DataKey::BorrowIndex`. |
+| `compute_debt_view` | `pub fn compute_debt_view(env: Env, user: Address) -> i128` | Implemented in `src/lib.rs`; read-only projected debt using the global index ratio. |
+| `touch_borrow_index` | `pub fn touch_borrow_index(env: &Env, now: u64, rate_bps: i128) -> i128` | Implemented in `src/debt.rs`; advances and stores the index and last-update time. This is an internal helper, not a contract entrypoint. |
+| `migrate_positions` | `pub fn migrate_positions(env: Env) -> Result<u32, LendingError>` | Implemented in `src/lib.rs`; admin-only migration of legacy position snapshots. Returns the number of positions migrated as `u32`. |
+
+`migrate_positions` first touches the global index, then iterates every address
+in the instance-storage `DataKey::BorrowerList`. For each stored debt position
+whose `borrow_index_snapshot` is `0`, it writes the current index as the
+snapshot and increments the returned count. Positions with an existing
+snapshot are left unchanged, so another call returns `0` once migration is
+complete.
+
+The migration scans the full borrower list in one invocation: its cost is
+O(n) in the number of registered borrowers and includes a persistent-position
+read for each address plus a write for each migrated position. A large list may
+exceed the Soroban instruction budget; the entrypoint does not expose a
+batch-size argument.
+
+For the state-transition ordering and per-asset index details, see
+[DEBT_ACCRUAL_STATE_MACHINE.md](./DEBT_ACCRUAL_STATE_MACHINE.md) and
+[PER_ASSET_ACCRUAL.md](./PER_ASSET_ACCRUAL.md).
 
 ---
 

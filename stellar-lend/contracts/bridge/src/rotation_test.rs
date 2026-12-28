@@ -16,6 +16,7 @@
 use super::*;
 
 use ed25519_dalek::Signer;
+use soroban_sdk::testutils::Address as _;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -37,7 +38,7 @@ fn vk(env: &Env, key: &ed25519_dalek::SigningKey) -> BytesN<32> {
 }
 
 /// Build and initialize a bridge with `n` validators (seeds 1..=n) and return
-/// the contract address, client, and signing keys.
+/// the bridge admin, client, and signing keys. All auths are mocked.
 ///
 /// The bridge ID is `b"rotation_test_bridge"`.
 fn setup_bridge_n(
@@ -45,6 +46,8 @@ fn setup_bridge_n(
     n: u8,
 ) -> (soroban_sdk::Address, BridgeClient<'static>, std::vec::Vec<ed25519_dalek::SigningKey>)
 {
+    env.mock_all_auths();
+    let admin = soroban_sdk::Address::generate(env);
     let keys: std::vec::Vec<ed25519_dalek::SigningKey> =
         (1..=n).map(signing_key).collect();
 
@@ -56,9 +59,9 @@ fn setup_bridge_n(
     let contract_id = env.register(Bridge, ());
     let client = BridgeClient::new(env, &contract_id);
     let bridge_id = Bytes::from_slice(env, b"rotation_test_bridge");
-    client.initialize(&validators, &bridge_id);
+    client.initialize(&admin, &validators, &bridge_id);
 
-    (contract_id, client, keys)
+    (admin, client, keys)
 }
 
 /// Sign a quorum-proof payload with every key in `signers` and return the
@@ -221,10 +224,10 @@ fn duplicate_key_rejected() {
 #[test]
 fn churn_above_limit_rejected() {
     let env = Env::default();
-    let (_id, client, _keys) = setup_bridge_n(&env, 3);
+    let (admin, client, _keys) = setup_bridge_n(&env, 3);
 
     // Set max churn to 1: only one validator may change per rotation.
-    client.set_max_churn(&1u32);
+    client.set_max_churn(&admin, &1u32);
 
     // Propose a completely different 3-validator set (churn = 6: 3 added + 3 removed).
     let new_keys: std::vec::Vec<_> = (11..=13).map(signing_key).collect();
@@ -250,13 +253,13 @@ fn churn_above_limit_rejected() {
 #[test]
 fn max_churn_zero_means_unlimited() {
     let env = Env::default();
-    let (_id, client, keys) = setup_bridge_n(&env, 3);
+    let (admin, client, keys) = setup_bridge_n(&env, 3);
 
     // First set a limit of 1 to verify there is something to clear.
-    client.set_max_churn(&1u32);
+    client.set_max_churn(&admin, &1u32);
 
     // Now clear the limit by setting it to 0.
-    client.set_max_churn(&0u32);
+    client.set_max_churn(&admin, &0u32);
 
     // A full 3-validator replacement (churn = 6) must now succeed.
     let new_keys: std::vec::Vec<_> = (11..=13).map(signing_key).collect();

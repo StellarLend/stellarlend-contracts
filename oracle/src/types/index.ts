@@ -146,6 +146,7 @@ export interface ContractUpdaterOptions {
   adminSecretKey: string;
   maxRetries?: number;
   retryDelayMs?: number;
+  retryCapMs?: number;
 }
 
 /**
@@ -162,7 +163,10 @@ export interface OracleServiceConfig {
     contractId: string;
     adminSecretKey: string;
     adminApiPort?: number;
+    adminHost?: string;
     adminHmacSecret?: string;
+    /** Serve `GET /metrics` on the admin server (default: true). */
+    metricsEnabled?: boolean;
     updateIntervalMs: number;
     maxPriceDeviationPercent: number;
     madZScoreThreshold: number;
@@ -171,6 +175,10 @@ export interface OracleServiceConfig {
     redisUrl?: string;
     logLevel: 'debug' | 'info' | 'warn' | 'error';
     providers: ProviderConfig[];
+    maxRetries?: number;
+    retryDelayMs?: number;
+    assetAddresses?: Record<string, string>;
+    requireAssetAddresses?: boolean;
     priceBounds?: Record<SupportedAsset, AssetPriceBounds>;
     /** Freshness policy governing stale data handling. */
     freshnessPolicy?: FreshnessPolicy;
@@ -423,6 +431,13 @@ export interface SubmissionReceipt {
   success: boolean;
   attempt: number;
   submittedAt: number;
+}
+
+/**
+ * Defines the contract updater interface for on-chain price updates.
+ */
+export interface IContractUpdater {
+  updatePrices(prices: AggregatedPrice[]): Promise<ContractUpdateResult[]>;
 }
 
 // ---------------------------------------------------------------------------

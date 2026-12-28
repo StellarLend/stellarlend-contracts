@@ -23,7 +23,9 @@ fn setup() -> (
     let treasury = Address::generate(&env);
 
     let token_admin = Address::generate(&env);
-    let token_address = env.register_stellar_asset_contract_v2(token_admin).address();
+    let token_address = env
+        .register_stellar_asset_contract_v2(token_admin)
+        .address();
     let token = token::Client::new(&env, &token_address);
     let token_asset = token::StellarAssetClient::new(&env, &token_address);
 
@@ -281,18 +283,18 @@ fn test_happy_path_four_milestones() {
 
     // Expected vested amounts at t_i - 1, t_i, t_i + 1 for each i:
     let check_points: [(u64, i128); 12] = [
-        (99, 0),        // t_1 - 1
-        (100, 250),     // t_1
-        (101, 250),     // t_1 + 1
-        (199, 250),     // t_2 - 1
-        (200, 500),     // t_2
-        (201, 500),     // t_2 + 1
-        (299, 500),     // t_3 - 1
-        (300, 750),     // t_3
-        (301, 750),     // t_3 + 1
-        (399, 750),     // t_4 - 1
-        (400, 1_000),   // t_4
-        (401, 1_000),   // t_4 + 1
+        (99, 0),      // t_1 - 1
+        (100, 250),   // t_1
+        (101, 250),   // t_1 + 1
+        (199, 250),   // t_2 - 1
+        (200, 500),   // t_2
+        (201, 500),   // t_2 + 1
+        (299, 500),   // t_3 - 1
+        (300, 750),   // t_3
+        (301, 750),   // t_3 + 1
+        (399, 750),   // t_4 - 1
+        (400, 1_000), // t_4
+        (401, 1_000), // t_4 + 1
     ];
 
     for (t, expected_vested) in check_points {

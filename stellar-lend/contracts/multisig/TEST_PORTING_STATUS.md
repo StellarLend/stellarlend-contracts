@@ -12,50 +12,36 @@ These test modules are declared in `lib.rs` and passing:
 - `approval_binding_test.rs` - Approval binding and nonce tests
 - `signer_shrink_guard_test.rs` - Quorum bricking prevention
 - `replay_protection_test.rs` - Replay attack prevention
+- `cross_contract_error_test.rs` - Cross-contract failure rollback, retryability, and batch atomicity tests
+- `quorum_edge_test.rs` - Duplicate approvals, approvals from rotated-out signers, live threshold after the execution delay
+- `invoke_contract_with_args_test.rs` - InvokeContract typed-argument forwarding (u32, i128, Address, Symbol) with canonical payload hash
+- `upgrade_e2e_test.rs` - End-to-end proposal lifecycle for all `ProposalAction` variants (timelock, nonce consumption, payload-hash binding, scoped signer auth)
 
 ## ✅ Newly Wired (Needs Minor Updates)
 
 These modules are now declared in `lib.rs` but may need minor API updates:
 
-### `quorum_edge_test.rs` - Status: **Needs API Update**
-- Tests: Duplicate approval counting, threshold enforcement
+### `upgrade_e2e_test.rs` - Status: **Needs API Update**
+- Tests: Full proposal lifecycle (create → approve → execute)
 - Issues:
   - References `MIN_THRESHOLD_DELAY_LEDGERS` constant (not in current API)
   - Uses `InsufficientApprovals` error (should be `QuorumNotReached`)
   - Uses `initialize(&admin, &threshold)` (current: `initialize(&signers, &threshold)`)
-  - Uses `set_signers()` method (signers now set in initialize)
-- Fix: Update to current API patterns from `execution_router_test.rs`
+  - Uses `set_signers()` method (signer changes now go through `ProposalAction::RotateSigners`)
 
-### `upgrade_e2e_test.rs` - Status: **Needs API Update**
-- Tests: Full proposal lifecycle (create → approve → execute)
-- Issues: Same as `quorum_edge_test.rs`
-- Fix: Update initialization pattern and error variants
+## Boundary Coverage Kept
 
-### `invoke_contract_with_args_test.rs` - Status: **Nearly Complete**
-- Tests: InvokeContract with typed arguments
-- Defines mock `TargetContract` inline
-- Issues: Minor - may need `create_proposal` API updates
-- Fix: Verify argument encoding matches current `ProposalAction::InvokeContract`
+Placeholder and obsolete suites were removed. The useful boundary cases are
+covered by real unit and contract tests:
 
-### `cross_contract_error_test.rs` - Status: **Major Rewrite Needed**
-- Tests: Error propagation from InvokeContract targets
-- Issues:
-  - Uses placeholder helper functions (`test_create_cross_contract_proposal`, etc.)
-  - References `is_nonce_consumed()` method (need to check if this exists)
-  - Mock contract behavior setup not implemented
-- Fix: Implement real test helpers using patterns from `execution_router_test.rs`
-
-## ❌ Not Wired (Out of Scope or Deprecated)
-
-### `boundary_conditions_test.rs` - **Placeholder Code**
-- Contains comment: "In real tests, you would deploy the contract here"
-- Uses `Address::random()` instead of actual contract deployment
-- Recommendation: Delete or completely rewrite with real deployments
-
-### `action_allowlist_test.rs` - **Tests Removed Functionality**
-- Tests `add_allowed_action()` and `remove_allowed_action()` methods
-- These methods don't exist in current contract API
-- Recommendation: Delete (functionality was removed)
+- Batch size `MAX_BATCH_SIZE + 1` is rejected with `BatchSizeExceeded` in
+  `batch_execute_test.rs::test_batch_execute_size_exceeded_rejected`; helper
+  validation boundaries remain covered in `bounds.rs`.
+- TTL at `MAX_TTL_LEDGERS` succeeds and `MAX_TTL_LEDGERS + 1` is rejected with
+  `InvalidTtl` in `timelock_test.rs`.
+- Initializing with `MAX_SIGNERS + 1` is rejected with `InvalidSigners` in
+  `signer_shrink_guard_test.rs`; helper validation boundaries remain covered in
+  `bounds.rs`.
 
 ### `revoke_approval_test.rs` - **Old API**
 - Tests `revoke_approval()` functionality
@@ -70,17 +56,13 @@ These modules are now declared in `lib.rs` but may need minor API updates:
 ## Next Steps
 
 1. **Quick Wins** (Priority: High)
-   - Update `quorum_edge_test.rs` API calls
-   - Update `upgrade_e2e_test.rs` API calls
-   - Verify `invoke_contract_with_args_test.rs` compiles
 
 2. **Medium Effort** (Priority: Medium)
    - Rewrite `cross_contract_error_test.rs` with real helper functions
    - Create mock target contracts for error testing
 
 3. **Cleanup** (Priority: Low)
-   - Delete `boundary_conditions_test.rs` (placeholder)
-   - Delete `action_allowlist_test.rs` (tests removed functionality)
+   - Revisit deferred modules only when their APIs are brought up to date
    - Delete `revoke_approval_test.rs` (old API, feature not implemented)
 
 ## API Migration Guide
