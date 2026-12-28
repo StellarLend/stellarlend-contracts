@@ -85,6 +85,9 @@ export const LENDING_ERROR_NAMES: Readonly<Record<number, string>> = {
   5003: 'OraclePubkeyNotSet',
   5004: 'MaxMoveBpsExceeded',
   5005: 'OracleReplay',
+  5006: 'BatchEmpty',
+  5007: 'BatchTooLarge',
+  5008: 'DuplicateAssetInBatch',
 
   // 6xxx: Bad Debt Management
   6001: 'NoBadDebt',
