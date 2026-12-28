@@ -1577,7 +1577,7 @@ impl LendingContract {
 
         let version: u32 = payload
             .get(0)
-            .unwrap()
+            .ok_or(LendingError::MalformedPayload)?
             .try_into_val(&env)
             .map_err(|_| LendingError::MalformedPayload)?;
         if version != SCHEMA_VERSION_V1 {
@@ -1586,7 +1586,7 @@ impl LendingContract {
 
         let action_sym: Symbol = payload
             .get(1)
-            .unwrap()
+            .ok_or(LendingError::MalformedPayload)?
             .try_into_val(&env)
             .map_err(|_| LendingError::MalformedPayload)?;
 
@@ -2430,8 +2430,7 @@ impl LendingContract {
 
         // Step 3: Migrate every position whose snapshot is still 0.
         let mut migrated: u32 = 0;
-        for i in 0..page.len() {
-            let user = page.get(i).unwrap();
+        for user in page.iter() {
             let key = DataKey::Debt(user.clone());
             if let Some(mut position) = env
                 .storage()
@@ -2471,8 +2470,7 @@ impl LendingContract {
         if env.storage().instance().get::<_, bool>(&DataKey::BorrowerListMigrated).unwrap_or(false) { return Ok(0); }
         let legacy: soroban_sdk::Vec<Address> = env.storage().instance().get(&DataKey::BorrowerList).unwrap_or_else(|| soroban_sdk::vec![&env]);
         let mut moved = 0u32;
-        for i in 0..legacy.len() {
-            let user = legacy.get(i).unwrap();
+        for user in legacy.iter() {
             let existed = env.storage().persistent().has(&DataKey::IsBorrower(user.clone()));
             borrower_index::register(&env, &user);
             if !existed { moved += 1; }
@@ -3918,25 +3916,20 @@ impl LendingContract {
             .instance()
             .get(&DataKey::ConfigEntries)
             .unwrap_or_else(|| Vec::new(&env));
-        let mut found = false;
-        for i in 0..entries.len() {
-            if entries.get(i).unwrap().key == key {
-                entries.set(
-                    i,
-                    ConfigEntry {
-                        key: key.clone(),
-                        value: value.clone(),
-                    },
-                );
-                found = true;
-                break;
-            }
-        }
-        if !found {
-            entries.push_back(ConfigEntry {
-                key: key.clone(),
-                value,
-            });
+        let existing = entries
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry.key == key)
+            .map(|(i, _)| i);
+        let entry = ConfigEntry {
+            key: key.clone(),
+            value,
+        };
+        match existing {
+            // `i` comes from enumerating `entries`, whose length is a u32,
+            // so the cast cannot truncate.
+            Some(i) => entries.set(i as u32, entry),
+            None => entries.push_back(entry),
         }
         env.storage()
             .instance()
@@ -3952,13 +3945,10 @@ impl LendingContract {
             .instance()
             .get(&DataKey::ConfigEntries)
             .unwrap_or_else(|| Vec::new(&env));
-        for i in 0..entries.len() {
-            let entry = entries.get(i).unwrap();
-            if entry.key == key {
-                return Some(entry.value);
-            }
-        }
-        None
+        entries
+            .iter()
+            .find(|entry| entry.key == key)
+            .map(|entry| entry.value)
     }
 
     #[cfg(any(test, feature = "testutils"))]
@@ -4470,7 +4460,7 @@ fn validate_asset_params_inputs(
             .storage()
             .instance()
             .get::<DataKey, Address>(&DataKey::Admin)
-            .unwrap()
+            .ok_or(LendingError::NotInitialized)?
     {
         return Err(LendingError::Unauthorized);
     }
@@ -4840,14 +4830,9 @@ pub(crate) fn read_utilization_sample_at(
 fn utilization_history_newest_first(env: &Env) -> Vec<UtilizationSample> {
     let samples = utilization_history_oldest_first(env);
     let mut newest_first = Vec::new(env);
-    let mut index = samples.len();
-
-    while index > 0 {
-        index -= 1;
-        let sample: UtilizationSample = samples.get(index).unwrap();
-        newest_first.push_back(sample);
+    for sample in samples.iter() {
+        newest_first.push_front(sample);
     }
-
     newest_first
 }
 
