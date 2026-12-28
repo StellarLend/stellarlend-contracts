@@ -363,15 +363,6 @@ export abstract class BasePriceProvider {
             throw new Error(`Invalid request URL for provider ${this.name}`);
         }
 
-        const response = await axios.get<T>(url, {
-            headers: {
-                'Content-Type': 'application/json',
-                ...options.headers,
-            },
-            timeout: DEFAULT_REQUEST_TIMEOUT_MS,
-            httpsAgent,
-        });
-
         let attempt = 0;
         // eslint-disable-next no-constant-condition
         while (true) {
@@ -382,7 +373,7 @@ export abstract class BasePriceProvider {
                         'Content-Type': 'application/json',
                         ...options.headers,
                     },
-                    timeout: 30000,
+                    timeout: DEFAULT_REQUEST_TIMEOUT_MS,
                     httpsAgent,
                 });
 

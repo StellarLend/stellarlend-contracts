@@ -4,11 +4,10 @@ import { BasePriceProvider } from '../src/providers/base-provider.js';
 import type { ProviderConfig, RawPriceData } from '../src/types/index.js';
 import { logger } from '../src/utils/logger.js';
 
-vi.mock('axios', () => ({
-    default: {
-        get: vi.fn(),
-    },
-}));
+vi.mock('axios', async () => {
+    const { createAxiosMock } = await import('./helpers/axios-mock.js');
+    return { default: createAxiosMock() };
+});
 
 class TestProvider extends BasePriceProvider {
     readonly requestedAssets: string[] = [];
@@ -92,7 +91,7 @@ describe('BasePriceProvider', () => {
         expect(provider.isCooledDown).toBe(false);
     });
 
-    it('returns no results for an empty batch and preserves duplicates around partial failures', async () => {
+    it('returns no results for an empty batch and deduplicates around partial failures', async () => {
         const provider = new TestProvider();
         provider.failures.set('BAD', new Error('unavailable'));
         const logError = vi.spyOn(logger, 'error').mockImplementation(() => logger);
@@ -100,8 +99,8 @@ describe('BasePriceProvider', () => {
         await expect(provider.fetchPrices([])).resolves.toEqual([]);
         const results = await provider.fetchPrices(['XLM', 'XLM', 'BAD', 'BTC']);
 
-        expect(results.map(({ asset }) => asset)).toEqual(['XLM', 'XLM', 'BTC']);
-        expect(provider.requestedAssets).toEqual(['XLM', 'XLM', 'BAD', 'BTC']);
+        expect(results.map(({ asset }) => asset)).toEqual(['XLM', 'BTC']);
+        expect(provider.requestedAssets).toEqual(['XLM', 'BAD', 'BTC']);
         expect(logError).toHaveBeenCalledTimes(1);
     });
 
@@ -184,5 +183,78 @@ describe('BasePriceProvider', () => {
         const failure = new Error('network unavailable');
         mockedAxios.get.mockRejectedValueOnce(failure);
         await expect(provider.makeRequest('https://mock.api/prices')).rejects.toBe(failure);
+    });
+
+    it('validates constructor config, asset normalization, raw prices, and disabled health checks', async () => {
+        expect(() => new TestProvider({ maxRequests: 0, windowMs: 100 })).toThrow(RangeError);
+        expect(() => new TestProvider({ maxRequests: 1, windowMs: 0 })).toThrow(RangeError);
+
+        const disabled = new (class extends BasePriceProvider {
+            constructor() {
+                super({
+                    name: 'disabled',
+                    enabled: false,
+                    priority: 5,
+                    weight: -1,
+                    baseUrl: 'https://mock.api',
+                    rateLimit: { maxRequests: 1, windowMs: 100 },
+                });
+            }
+            async fetchPrice(asset: string): Promise<RawPriceData> {
+                return { asset, price: 1, timestamp: 1, source: 'disabled' };
+            }
+            callNormalize(v: unknown) {
+                return this.normalizeAsset(v);
+            }
+            callValidate(a: string, d: RawPriceData) {
+                return this.validateRawPrice(a, d);
+            }
+            callRequest<T>(url: string) {
+                return this.request<T>(url);
+            }
+        })();
+
+        expect(disabled.priority).toBe(5);
+        expect(disabled.weight).toBe(0);
+        expect((await disabled.healthCheck()).healthy).toBe(false);
+        expect(disabled.callNormalize(' xlm ')).toBe('XLM');
+        expect(() => disabled.callNormalize(123)).toThrow();
+        expect(() => disabled.callNormalize('')).toThrow();
+        expect(() => disabled.callNormalize('bad asset!')).toThrow();
+        expect(() => disabled.callValidate('XLM', null as unknown as RawPriceData)).toThrow();
+        expect(() =>
+            disabled.callValidate('XLM', { asset: 'XLM', price: -1, timestamp: 1, source: 'd' }),
+        ).toThrow();
+        expect(() =>
+            disabled.callValidate('XLM', { asset: 'BTC', price: 1, timestamp: 1, source: 'd' }),
+        ).toThrow();
+        expect(
+            disabled.callValidate('XLM', { asset: 'XLM', price: 1, timestamp: 1, source: 'd' }).price,
+        ).toBe(1);
+        await expect(disabled.callRequest('')).rejects.toThrow(/Invalid request URL/);
+        await expect(disabled.fetchPrices('not-an-array' as unknown as string[])).resolves.toEqual([]);
+        await expect(disabled.fetchPrices(['', 'A'.repeat(40)])).resolves.toEqual([]);
+    });
+
+    it('retries transient axios errors and applies cooldown on 429/503', async () => {
+        vi.useFakeTimers();
+        const provider = new TestProvider();
+        const networkErr = Object.assign(new Error('network reset'), { isAxiosError: true });
+        mockedAxios.get
+            .mockRejectedValueOnce(networkErr)
+            .mockResolvedValueOnce({ data: { retried: true } } as never);
+
+        const req = provider.makeRequest('https://mock.api/prices');
+        await vi.runAllTimersAsync();
+        await expect(req).resolves.toEqual({ retried: true });
+        expect(mockedAxios.get).toHaveBeenCalledTimes(2);
+
+        const rateLimitErr = Object.assign(new Error('too many'), {
+            isAxiosError: true,
+            response: { status: 429, headers: { 'retry-after': '10' } },
+        });
+        mockedAxios.get.mockRejectedValueOnce(rateLimitErr);
+        await expect(provider.makeRequest('https://mock.api/prices')).rejects.toBe(rateLimitErr);
+        expect(provider.isCooledDown).toBe(true);
     });
 });
