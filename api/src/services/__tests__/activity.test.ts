@@ -186,7 +186,7 @@ describe('StellarService ledger-range activity', () => {
       expect(events).toHaveLength(3);
     });
 
-    it('sets hasMore when the page is full', async () => {
+    it('clears hasMore when the RPC page is exactly full', async () => {
       mockRpc.getEvents.mockResolvedValue({
         events: Array.from({ length: 3 }, (_, i) =>
           rawEvent({ id: `e${i}`, ledger: 100, eventIndex: i })
@@ -199,7 +199,24 @@ describe('StellarService ledger-range activity', () => {
         limit: 3,
       });
 
+      expect(hasMore).toBe(false);
+    });
+
+    it('sets hasMore only when the RPC returns more events than requested', async () => {
+      mockRpc.getEvents.mockResolvedValue({
+        events: Array.from({ length: 4 }, (_, i) =>
+          rawEvent({ id: `e${i}`, ledger: 100, eventIndex: i })
+        ),
+      });
+
+      const { hasMore, events } = await service.fetchActivityByLedgerRange({
+        startLedger: null,
+        startEventIndex: null,
+        limit: 3,
+      });
+
       expect(hasMore).toBe(true);
+      expect(events).toHaveLength(3);
     });
 
     it('clears hasMore on a short page', async () => {
@@ -443,4 +460,28 @@ describe('StellarService ledger-range activity', () => {
       expect(result.sorobanBreaker).toHaveProperty('state');
     });
   });
+
+// ---------------------------------------------------------------------------
+// Intra-ledger ordering branch
+// ---------------------------------------------------------------------------
+
+describe('intra-ledger event ordering', () => {
+  it('orders same-ledger events by their stable topic keys', async () => {
+    mockRpc.getEvents.mockResolvedValue({
+      events: [
+        rawEvent({ id: 'z-second', ledger: 100, eventIndex: 0 }),
+        rawEvent({ id: 'a-first', ledger: 100, eventIndex: 1 }),
+      ],
+    });
+
+    const { events } = await service.fetchActivityByLedgerRange({
+      startLedger: null,
+      startEventIndex: null,
+      limit: 10,
+    });
+
+    expect(events.map(e => e.id)).toEqual(['a-first', 'z-second']);
+    expect(events.map(e => e.eventIndex)).toEqual([0, 1]);
+  });
+});
 });

@@ -34,7 +34,11 @@ function makeSignedTx(source = VALID_USER_ADDRESS): string {
 }
 
 function txErrorResult(result: xdr.TransactionResultResult): xdr.TransactionResult {
-  return new xdr.TransactionResult({ feeCharged: 100, result });
+  return new xdr.TransactionResult({
+    feeCharged: BigInt(100),
+    result,
+    ext: xdr.TransactionResultExt.fromXDR(Buffer.from([0, 0, 0, 0]), 'raw'),
+  });
 }
 
 describe('Soroban transaction submission', () => {
@@ -284,5 +288,85 @@ describe('Soroban transaction submission', () => {
     expect(next).not.toHaveBeenCalled();
     expect(status).toHaveBeenCalledWith(400);
     expect(json).toHaveBeenCalledWith({ success: false, error: 'txBadSeq' });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Return-value and error-decoding branches
+// ---------------------------------------------------------------------------
+
+describe('return-value and error decoding branches', () => {
+  let service: StellarService;
+
+  beforeEach(() => {
+    jest.restoreAllMocks();
+    service = new StellarService('https://rpc.example.com', VALID_CONTRACT_ID);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('returns undefined when the decoded return value cannot be converted', async () => {
+    const getSpy = jest.spyOn(SorobanServer.prototype, 'getTransaction');
+    getSpy.mockResolvedValue({
+      status: 'SUCCESS',
+      ledger: 11,
+      returnValue: { not: 'an-scval' },
+    });
+
+    const result = await service.waitForTransaction('tx_hash_bad_retval', 30);
+
+    expect(result).toEqual({
+      success: true,
+      transactionHash: 'tx_hash_bad_retval',
+      status: 'success',
+      ledger: 11,
+    });
+  });
+
+  it('decodes an ERROR status described only by a base64 result XDR', async () => {
+    const sendSpy = jest.spyOn(SorobanServer.prototype, 'sendTransaction');
+    const failedResult = txErrorResult(xdr.TransactionResultResult.txFailed([]));
+    sendSpy.mockResolvedValue({
+      status: 'ERROR',
+      hash: 'tx_hash_xdr',
+      errorResultXdr: failedResult.toXDR('base64'),
+    });
+
+    const result = await service.sendSorobanTransaction(makeSignedTx());
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe('txFailed');
+  });
+
+  it('falls back to the generic failure message for an undecodable result payload', async () => {
+    const sendSpy = jest.spyOn(SorobanServer.prototype, 'sendTransaction');
+    sendSpy.mockResolvedValue({
+      status: 'ERROR',
+      hash: 'tx_hash_plain',
+      errorResult: {
+        result: () => ({ switch: () => ({ name: 'txFailed' }), results: () => [] }),
+      },
+    });
+
+    const result = await service.sendSorobanTransaction(makeSignedTx());
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe('txFailed');
+  });
+
+  it('reports the generic failure message when the result payload cannot be parsed', async () => {
+    const sendSpy = jest.spyOn(SorobanServer.prototype, 'sendTransaction');
+    sendSpy.mockResolvedValue({
+      status: 'ERROR',
+      hash: 'tx_hash_bad_xdr',
+      errorResultXdr: 'not-valid-base64-result-xdr',
+    });
+
+    const result = await service.sendSorobanTransaction(makeSignedTx());
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe('Transaction failed');
   });
 });

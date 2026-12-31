@@ -1198,3 +1198,68 @@ describe('config — immutability and concurrent-access safety', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// validateConfig boundary branches
+// ---------------------------------------------------------------------------
+
+describe('validateConfig boundary branches', () => {
+  const invalid = (overrides: Record<string, Record<string, unknown>>) => () =>
+    validateConfig(makeValidConfig(overrides) as Parameters<typeof validateConfig>[0]);
+
+  it('rejects out-of-range ports', () => {
+    expect(invalid({ server: { port: 0 } })).toThrow(/PORT must be between/);
+    expect(invalid({ server: { port: 70000 } })).toThrow(/PORT must be between/);
+  });
+
+  it('rejects malformed trust proxy values', () => {
+    expect(invalid({ server: { trustProxy: 'not-a-proxy' } })).toThrow(/TRUST_PROXY/);
+    expect(invalid({ server: { trustProxy: -1 } })).toThrow(/TRUST_PROXY/);
+  });
+
+  it('accepts numeric trust proxy values', () => {
+    expect(() =>
+      validateConfig(makeValidConfig({ server: { trustProxy: 1 } }) as never)
+    ).not.toThrow();
+  });
+
+  it('rejects unsupported node environments', () => {
+    expect(invalid({ server: { env: 'not-a-node-env' } })).toThrow(/NODE_ENV/);
+  });
+
+  it('rejects an empty network passphrase', () => {
+    expect(invalid({ stellar: { networkPassphrase: '   ' } })).toThrow(/NETWORK_PASSPHRASE/);
+  });
+
+  it('rejects non-positive transaction timing settings', () => {
+    expect(invalid({ stellar: { transactionTimeoutMs: 0 } })).toThrow(
+      /SOROBAN_TX_TIMEOUT_MS/
+    );
+    expect(invalid({ stellar: { transactionPollIntervalMs: 0 } })).toThrow(
+      /SOROBAN_TX_POLL_INTERVAL_MS/
+    );
+  });
+
+  it('rejects a malformed AMM contract id', () => {
+    expect(invalid({ stellar: { ammContractId: 'not-a-contract' } })).toThrow(/AMM_CONTRACT_ID/);
+  });
+
+  it('rejects an empty JWT secret', () => {
+    expect(invalid({ auth: { jwtSecret: '   ' } })).toThrow(/JWT_SECRET/);
+  });
+
+  it('rejects a non-positive circuit breaker trial budget', () => {
+    expect(invalid({ circuitBreaker: { halfOpenMaxTrial: 0 } })).toThrow(/CB_HALF_OPEN_TRIAL/);
+  });
+
+  it('rejects a negative position cache TTL and tolerates an absent cache section', () => {
+    const negative = makeValidConfig({ cache: { positionTtlMs: -1 } }) as typeof config & {
+      cache?: { positionTtlMs: number };
+    };
+    expect(() => validateConfig(negative as never)).toThrow(/POSITION_CACHE_TTL_MS/);
+
+    const withoutCache = makeValidConfig() as typeof config & { cache?: unknown };
+    delete withoutCache.cache;
+    expect(() => validateConfig(withoutCache as never)).not.toThrow();
+  });
+});

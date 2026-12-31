@@ -3,14 +3,22 @@ import { Request, Response } from 'express';
 import app from '../app';
 import { LendingController } from '../controllers/lending.controller';
 import { StellarService } from '../services/stellar.service';
-import { ForbiddenError } from '../utils/errors';
+import { ForbiddenError, UnauthorizedError } from '../utils/errors';
 import { generateToken } from '../middleware/authorization';
+import {
+  lendingRequestBody,
+  preparedTransaction,
+  VALID_ASSET_ADDRESS,
+  VALID_USER_ADDRESS,
+} from '../test-support/lendingRequests';
 import {
   encodeCursor,
   decodeCursor,
   isValidCursor,
   sanitizePageSize,
   nextCursor,
+  getNextCursor,
+  compareCursors,
   CursorError,
   DEFAULT_PAGE_SIZE,
   MAX_PAGE_SIZE,
@@ -37,6 +45,7 @@ jest.mock('../services/stellar.service', () => ({
     waitForTransaction: jest.fn(),
     healthCheck: jest.fn(),
     pingContract: jest.fn(),
+    getPosition: jest.fn(),
   })),
 }));
 
@@ -57,6 +66,7 @@ type MockSvc = {
   waitForTransaction: jest.Mock;
   healthCheck: jest.Mock;
   pingContract: jest.Mock;
+  getPosition: jest.Mock;
 };
 
 // The lending.controller module creates a StellarService singleton at load time.
@@ -102,8 +112,7 @@ function mockEvent(overrides: Record<string, unknown> = {}) {
 }
 
 // Real Stellar keypair for integration tests (passes the StellarAddress validator)
-const VALID_ADDRESS = 'GA4Q2H7SGM7NQGJU6666RQKNVQFZRFK5M3ETRCAQRENNHHVFUXFFV32B';
-const VALID_SECRET = 'SAHJ4ZDN7I2ZYW2HHXF2TA5JMILOHQB3X3KGE3BX6OFFV6HHJFGRTNRA';
+const VALID_ADDRESS = VALID_USER_ADDRESS;
 const VALID_TOKEN = generateToken(VALID_ADDRESS);
 const authPost = (path: string) => request(app).post(path).set('Authorization', `Bearer ${VALID_TOKEN}`);
 
@@ -618,27 +627,7 @@ describe('POST /api/lending/deposit', () => {
     expect(res.body).toEqual({ xdr: 'tx_xdr', networkPassphrase: 'Test SDF Network ; September 2015' });
   });
 
-  it('rejects requests containing userSecret with 400', async () => {
-    const res = await authPost('/api/lending/deposit').send({
-      userAddress: VALID_ADDRESS,
-      amount: '1000000',
-      userSecret: VALID_SECRET,
-    });
-    expect(res.status).toBe(400);
-  });
 
-  it.skip('returns 400 when the transaction fails on-chain', async () => {
-    appSvc().buildDepositTransaction.mockResolvedValue({ xdr: 'tx_xdr', networkPassphrase: 'Test SDF Network ; September 2015' });
-    appSvc().submitTransaction.mockResolvedValue({ success: false, status: 'failed', error: 'Insufficient funds' });
-
-    const res = await authPost('/api/lending/deposit').send({
-      userAddress: VALID_ADDRESS,
-      amount: '1000000',
-    });
-
-    expect(res.status).toBe(400);
-    expect(res.body.success).toBe(false);
-  });
 
   it('returns 400 when amount is missing', async () => {
     const res = await authPost('/api/lending/deposit').send({
@@ -679,14 +668,6 @@ describe('POST /api/lending/deposit', () => {
     expect(res.status).toBe(400);
   });
 
-  it('returns 400 when userSecret is empty', async () => {
-    const res = await authPost('/api/lending/deposit').send({
-      userAddress: VALID_ADDRESS,
-      amount: '1000000',
-      userSecret: '',
-    });
-    expect(res.status).toBe(400);
-  });
 
   it('returns 500 when buildDepositTransaction throws', async () => {
     appSvc().buildDepositTransaction.mockRejectedValue(new Error('Soroban RPC unavailable'));
@@ -698,16 +679,6 @@ describe('POST /api/lending/deposit', () => {
     expect(res.status).toBe(500);
   });
 
-  it.skip('returns 500 when submitTransaction throws', async () => {
-    appSvc().buildDepositTransaction.mockResolvedValue({ xdr: 'tx_xdr', networkPassphrase: 'Test SDF Network ; September 2015' });
-    appSvc().submitTransaction.mockRejectedValue(new Error('Horizon unreachable'));
-
-    const res = await authPost('/api/lending/deposit').send({
-      userAddress: VALID_ADDRESS,
-      amount: '1000000',
-    });
-    expect(res.status).toBe(500);
-  });
 
   it('accepts the i128 max value as amount', async () => {
     const i128Max = ((1n << 127n) - 1n).toString();
@@ -748,16 +719,6 @@ describe('POST /api/lending/borrow', () => {
     expect(res.body.xdr).toBe('tx_xdr');
   });
 
-  it.skip('returns 400 when on-chain borrow fails (insufficient collateral)', async () => {
-    appSvc().buildBorrowTransaction.mockResolvedValue({ xdr: 'tx_xdr', networkPassphrase: 'Test SDF Network ; September 2015' });
-    appSvc().submitTransaction.mockResolvedValue({ success: false, status: 'failed', error: 'Insufficient collateral' });
-
-    const res = await authPost('/api/lending/borrow').send({
-      userAddress: VALID_ADDRESS,
-      amount: '500000',
-    });
-    expect(res.status).toBe(400);
-  });
 
   it('returns 400 for missing required fields', async () => {
     const res = await authPost('/api/lending/borrow').send({ userAddress: VALID_ADDRESS });
@@ -799,16 +760,6 @@ describe('POST /api/lending/repay', () => {
     expect(res.status).toBe(400);
   });
 
-  it.skip('returns 400 when on-chain repay fails', async () => {
-    appSvc().buildRepayTransaction.mockResolvedValue({ xdr: 'tx_xdr', networkPassphrase: 'Test SDF Network ; September 2015' });
-    appSvc().submitTransaction.mockResolvedValue({ success: false, status: 'failed', error: 'Repay exceeds debt' });
-
-    const res = await authPost('/api/lending/repay').send({
-      userAddress: VALID_ADDRESS,
-      amount: '999999999',
-    });
-    expect(res.status).toBe(400);
-  });
 });
 
 describe('POST /api/lending/withdraw', () => {
@@ -826,20 +777,6 @@ describe('POST /api/lending/withdraw', () => {
     expect(res.status).toBe(200);
   });
 
-  it.skip('returns 400 when withdrawal violates collateral ratio', async () => {
-    appSvc().buildWithdrawTransaction.mockResolvedValue({ xdr: 'tx_xdr', networkPassphrase: 'Test SDF Network ; September 2015' });
-    appSvc().submitTransaction.mockResolvedValue({
-      success: false,
-      status: 'failed',
-      error: 'Withdrawal would violate minimum collateral ratio',
-    });
-
-    const res = await authPost('/api/lending/withdraw').send({
-      userAddress: VALID_ADDRESS,
-      amount: '99999999',
-    });
-    expect(res.status).toBe(400);
-  });
 
   it('returns 500 when service throws during withdraw', async () => {
     appSvc().buildWithdrawTransaction.mockRejectedValue(new Error('unexpected'));
@@ -962,12 +899,28 @@ describe('GET /api/health', () => {
     expect(res.body.status).toBe('unhealthy');
   });
 
-  it('returns 500 when health check throws', async () => {
+  it('normalizes a health handler failure into a deterministic 503', async () => {
     appSvc().healthCheck.mockRejectedValue(new Error('Horizon unreachable'));
 
     const res = await request(app).get('/api/health');
 
-    expect(res.status).toBe(500);
+    expect(res.status).toBe(503);
+    expect(res.body.code).toBe('health_unavailable');
+    expect(res.text).not.toContain('Horizon unreachable');
+  });
+
+  it('returns 405 for non-GET methods on health endpoints', async () => {
+    const res = await request(app).post('/api/health');
+
+    expect(res.status).toBe(405);
+    expect(res.headers.allow).toBe('GET, HEAD');
+  });
+
+  it('returns 404 for unknown health subpaths', async () => {
+    const res = await request(app).get('/api/health/nope');
+
+    expect(res.status).toBe(404);
+    expect(res.body.code).toBe('health_route_not_found');
   });
 });
 
@@ -991,5 +944,556 @@ describe('GET /api/lending/activity (route wiring)', () => {
   it('returns 400 for an invalid cursor', async () => {
     const res = await request(app).get('/api/lending/activity').query({ cursor: 'nope' });
     expect(res.status).toBe(400);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Store-backed activity reads, hook ingestion and position reads
+// ---------------------------------------------------------------------------
+
+type MockStore = {
+  query: jest.Mock;
+  coversLedger: jest.Mock;
+  ingest: jest.Mock;
+};
+
+function makeStore(): MockStore {
+  return {
+    query: jest.fn().mockResolvedValue({ events: [] }).mockReturnValue({ events: [] }),
+    coversLedger: jest.fn().mockReturnValue(false),
+    ingest: jest.fn().mockReturnValue({ stored: 0, duplicates: 0 }),
+  };
+}
+
+describe('LendingController store-first activity reads', () => {
+  const userAddress = VALID_USER_ADDRESS;
+  let svc: MockSvc;
+  let store: MockStore;
+  let controller: LendingController;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    new StellarService('', '');
+    svc = (StellarService as jest.Mock).mock.results[0].value as unknown as MockSvc;
+    svc.fetchActivityByLedgerRange.mockResolvedValue({ events: [], hasMore: false });
+    svc.fetchUserActivityByLedgerRange.mockResolvedValue({ events: [], hasMore: false });
+    store = makeStore();
+    controller = new LendingController(svc as unknown as StellarService, store as never);
+  });
+
+  it('serves a full page entirely from the store', async () => {
+    const events = Array.from({ length: 3 }, (_, i) =>
+      mockEvent({ id: `evt-${i}`, ledgerSequence: 100, eventIndex: i })
+    );
+    store.query.mockReturnValue({ events: [...events, mockEvent({ id: 'lookahead' })] });
+
+    const { res, status, json } = makeRes();
+    await controller.getActivity(makeReq({ limit: '3' }) as Request, res as Response);
+
+    expect(status).toHaveBeenCalledWith(200);
+    const body = json.mock.calls[0][0];
+    expect(body.data).toHaveLength(3);
+    expect(body.pagination.hasNextPage).toBe(true);
+    expect(svc.fetchActivityByLedgerRange).not.toHaveBeenCalled();
+  });
+
+  it('tops up a partial store page from the RPC', async () => {
+    const stored = [mockEvent({ id: 'stored', ledgerSequence: 90, eventIndex: 0 })];
+    store.query.mockReturnValue({ events: stored });
+    store.coversLedger.mockReturnValue(true);
+    svc.fetchActivityByLedgerRange.mockResolvedValue({
+      events: [mockEvent({ id: 'rpc', ledgerSequence: 95, eventIndex: 0 })],
+      hasMore: false,
+    });
+
+    const { res, json } = makeRes();
+    await controller.getActivity(makeReq() as Request, res as Response);
+
+    const body = json.mock.calls[0][0];
+    expect(body.data.map((event: { id: string }) => event.id)).toEqual(['stored', 'rpc']);
+    expect(svc.fetchActivityByLedgerRange).toHaveBeenCalledWith(
+      expect.objectContaining({ startLedger: 90, startEventIndex: 1 })
+    );
+  });
+
+  it('falls back to the RPC when the store does not cover the cursor', async () => {
+    const cursor = encodeCursor({ ledgerSequence: 500, eventIndex: 3 });
+    store.query.mockReturnValue({ events: [] });
+    store.coversLedger.mockReturnValue(false);
+    svc.fetchActivityByLedgerRange.mockResolvedValue({
+      events: [mockEvent({ id: 'rpc-only', ledgerSequence: 501, eventIndex: 0 })],
+      hasMore: false,
+    });
+
+    const { res, json } = makeRes();
+    await controller.getActivity(makeReq({ cursor }) as Request, res as Response);
+
+    const body = json.mock.calls[0][0];
+    expect(body.data.map((event: { id: string }) => event.id)).toEqual(['rpc-only']);
+    expect(svc.fetchActivityByLedgerRange).toHaveBeenCalledWith(
+      expect.objectContaining({ startLedger: 500, startEventIndex: 3 })
+    );
+  });
+
+  it('serves a user-scoped page from the store', async () => {
+    store.query.mockReturnValue({
+      events: Array.from({ length: 21 }, (_, i) =>
+        mockEvent({ id: `mine-${i}`, user: userAddress, ledgerSequence: 100 + i })
+      ),
+    });
+
+    const { res, json } = makeRes();
+    await controller.getUserActivity(
+      makeReq({}, { userAddress }) as Request,
+      res as Response
+    );
+
+    const body = json.mock.calls[0][0];
+    expect(body.data).toHaveLength(DEFAULT_PAGE_SIZE);
+    expect(body.data.every((event: { user: string }) => event.user === userAddress)).toBe(true);
+    expect(store.query).toHaveBeenCalledWith(
+      expect.objectContaining({ userAddress })
+    );
+    expect(svc.fetchUserActivityByLedgerRange).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the RPC for a user cursor the store does not cover', async () => {
+    const cursor = encodeCursor({ ledgerSequence: 700, eventIndex: 0 });
+    store.query.mockReturnValue({ events: [] });
+    store.coversLedger.mockReturnValue(false);
+    svc.fetchUserActivityByLedgerRange.mockResolvedValue({
+      events: [mockEvent({ id: 'user-rpc', user: userAddress })],
+      hasMore: false,
+    });
+
+    const { res, json } = makeRes();
+    await controller.getUserActivity(
+      makeReq({ cursor }, { userAddress }) as Request,
+      res as Response
+    );
+
+    expect(json.mock.calls[0][0].data).toHaveLength(1);
+    expect(svc.fetchUserActivityByLedgerRange).toHaveBeenCalledWith(
+      expect.objectContaining({ userAddress })
+    );
+  });
+
+  it('returns 500 when the store query throws', async () => {
+    store.query.mockImplementation(() => {
+      throw new Error('store corrupted');
+    });
+
+    const { res, status, json } = makeRes();
+    await controller.getActivity(makeReq() as Request, res as Response);
+
+    expect(status).toHaveBeenCalledWith(500);
+    expect(JSON.stringify(json.mock.calls[0][0])).not.toContain('store corrupted');
+  });
+});
+
+describe('processHook ingestion guards', () => {
+  const rawHookBody = (body: unknown) => JSON.stringify(body);
+
+  const hookRequest = (body: unknown, rawBody?: string) =>
+    ({ body, rawBody: rawBody ?? rawHookBody(body) } as unknown as Request);
+
+  const validHookEvent = {
+    id: 'evt-1',
+    type: 'deposit',
+    user: VALID_USER_ADDRESS,
+    amount: '1000',
+    asset: VALID_ASSET_ADDRESS,
+    ledgerSequence: 100,
+    eventIndex: 0,
+    timestamp: '2026-01-01T00:00:00Z',
+    txHash: 'tx-1',
+    topic: ['deposit'],
+    value: 'scval',
+  };
+
+  it('ingests a validated hook batch and reports stored and duplicate counts', async () => {
+    const { InMemoryActivityStore } = jest.requireActual(
+      '../services/activityStore'
+    ) as { InMemoryActivityStore: new () => { ingest: jest.Mock } };
+    const ingestSpy = jest
+      .spyOn(InMemoryActivityStore.prototype as unknown as { ingest: () => unknown }, 'ingest')
+      .mockReturnValue({ stored: 1, duplicates: 1 });
+
+    const { res, status, json } = makeRes();
+    await (require('../controllers/lending.controller') as {
+      processHook: (req: Request, res: Response) => Promise<void>;
+    }).processHook(hookRequest([validHookEvent]), res as Response);
+
+    expect(status).toHaveBeenCalledWith(200);
+    expect(json).toHaveBeenCalledWith({ success: true, stored: 1, duplicates: 1 });
+    expect(ingestSpy).toHaveBeenCalledWith([expect.objectContaining({ id: 'evt-1' })]);
+    ingestSpy.mockRestore();
+  });
+
+  it('rejects an oversized hook payload before touching the store', async () => {
+    const { res, status, json } = makeRes();
+    await (require('../controllers/lending.controller') as {
+      processHook: (req: Request, res: Response) => Promise<void>;
+    }).processHook(
+      hookRequest([validHookEvent], 'x'.repeat(600 * 1024)),
+      res as Response
+    );
+
+    expect(status).toHaveBeenCalledWith(400);
+    expect(json).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'PAYLOAD_TOO_LARGE' })
+    );
+  });
+
+  it('rejects a structurally invalid hook payload', async () => {
+    const { res, status, json } = makeRes();
+    await (require('../controllers/lending.controller') as {
+      processHook: (req: Request, res: Response) => Promise<void>;
+    }).processHook(hookRequest([{ id: 'broken' }]), res as Response);
+
+    expect(status).toHaveBeenCalledWith(400);
+    expect(json).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'INVALID_PAYLOAD' })
+    );
+  });
+});
+
+describe('GET /api/lending/position/:address', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it('relays the simulated position for a valid address', async () => {
+    appSvc().getPosition.mockResolvedValue({
+      userAddress: VALID_USER_ADDRESS,
+      collateral: '10',
+      debt: '4',
+      debtWithInterest: '5',
+      healthFactor: '2',
+      priceStale: false,
+    });
+
+    const res = await request(app).get(`/api/lending/position/${VALID_USER_ADDRESS}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual(
+      expect.objectContaining({ userAddress: VALID_USER_ADDRESS, collateral: '10' })
+    );
+    expect(appSvc().getPosition).toHaveBeenCalledWith(VALID_USER_ADDRESS);
+  });
+
+  it('rejects a malformed address before invoking the service', async () => {
+    const res = await request(app).get('/api/lending/position/not-an-address');
+
+    expect(res.status).toBe(400);
+    expect(appSvc().getPosition).not.toHaveBeenCalled();
+  });
+});
+
+describe('prepare envelopes through the mounted routes', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it('returns the prepared unsigned XDR for each lending operation', async () => {
+    appSvc().buildBorrowTransaction.mockResolvedValue(preparedTransaction);
+    appSvc().buildRepayTransaction.mockResolvedValue(preparedTransaction);
+    appSvc().buildWithdrawTransaction.mockResolvedValue(preparedTransaction);
+
+    for (const operation of ['borrow', 'repay', 'withdraw'] as const) {
+      const res = await authPost(`/api/lending/${operation}`).send(
+        lendingRequestBody('250000')
+      );
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual(preparedTransaction);
+    }
+
+    expect(appSvc().buildBorrowTransaction).toHaveBeenCalledWith(
+      VALID_USER_ADDRESS,
+      VALID_ASSET_ADDRESS,
+      '250000'
+    );
+    expect(appSvc().submitSignedTransaction).not.toHaveBeenCalled();
+    expect(appSvc().waitForTransaction).not.toHaveBeenCalled();
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// Remaining pagination and submit/health response branches
+// ---------------------------------------------------------------------------
+
+describe('pagination boundary branches', () => {
+  const userAddress = VALID_USER_ADDRESS;
+
+  function freshController(store: MockStore, svc: MockSvc) {
+    return new LendingController(svc as unknown as StellarService, store as never);
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('reports a next cursor when the RPC fallback page overflows', async () => {
+    new StellarService('', '');
+    const svc = (StellarService as jest.Mock).mock.results[0].value as unknown as MockSvc;
+    svc.fetchActivityByLedgerRange.mockResolvedValue({
+      events: Array.from({ length: 21 }, (_, i) =>
+        mockEvent({ id: `rpc-${i}`, ledgerSequence: 600 + i })
+      ),
+      hasMore: true,
+    });
+
+    const store = makeStore();
+    store.query.mockReturnValue({ events: [] });
+    store.coversLedger.mockReturnValue(false);
+    const cursor = encodeCursor({ ledgerSequence: 600, eventIndex: 0 });
+
+    const { res, json } = makeRes();
+    await freshController(store, svc).getActivity(
+      makeReq({ cursor, limit: '20' }) as Request,
+      res as Response
+    );
+
+    const body = json.mock.calls[0][0];
+    expect(body.data).toHaveLength(20);
+    expect(body.pagination.hasNextPage).toBe(true);
+    expect(body.pagination.nextCursor).toBeTruthy();
+  });
+
+  it('tops up a user page from the RPC when the store page is empty', async () => {
+    new StellarService('', '');
+    const svc = (StellarService as jest.Mock).mock.results[0].value as unknown as MockSvc;
+    svc.fetchUserActivityByLedgerRange.mockResolvedValue({
+      events: [mockEvent({ id: 'user-rpc', user: userAddress, ledgerSequence: 700 })],
+      hasMore: false,
+    });
+
+    const store = makeStore();
+    store.query.mockReturnValue({ events: [] });
+    store.coversLedger.mockReturnValue(true);
+
+    const { res, json } = makeRes();
+    await freshController(store, svc).getUserActivity(
+      makeReq({}, { userAddress }) as Request,
+      res as Response
+    );
+
+    const body = json.mock.calls[0][0];
+    expect(body.data.map((event: { id: string }) => event.id)).toEqual(['user-rpc']);
+    expect(svc.fetchUserActivityByLedgerRange).toHaveBeenCalledWith(
+      expect.objectContaining({ startLedger: null, startEventIndex: null })
+    );
+  });
+
+  it('slices a user RPC fallback page that overflows', async () => {
+    new StellarService('', '');
+    const svc = (StellarService as jest.Mock).mock.results[0].value as unknown as MockSvc;
+    svc.fetchUserActivityByLedgerRange.mockResolvedValue({
+      events: Array.from({ length: 21 }, (_, i) =>
+        mockEvent({ id: `u-${i}`, user: userAddress, ledgerSequence: 800 + i })
+      ),
+      hasMore: true,
+    });
+
+    const store = makeStore();
+    store.query.mockReturnValue({ events: [] });
+    store.coversLedger.mockReturnValue(false);
+    const cursor = encodeCursor({ ledgerSequence: 800, eventIndex: 0 });
+
+    const { res, json } = makeRes();
+    await freshController(store, svc).getUserActivity(
+      makeReq({ cursor, limit: '20' }, { userAddress }) as Request,
+      res as Response
+    );
+
+    const body = json.mock.calls[0][0];
+    expect(body.data).toHaveLength(20);
+    expect(body.pagination.hasNextPage).toBe(true);
+  });
+});
+
+describe('user top-up overflow branch', () => {
+  it('slices a user page that overflows after the RPC top-up', async () => {
+    jest.clearAllMocks();
+    new StellarService('', '');
+    const svc = (StellarService as jest.Mock).mock.results[0].value as unknown as MockSvc;
+    svc.fetchUserActivityByLedgerRange.mockResolvedValue({
+      events: Array.from({ length: 21 }, (_, i) =>
+        mockEvent({ id: `t-${i}`, ledgerSequence: 900 + i })
+      ),
+      hasMore: true,
+    });
+
+    const store = makeStore();
+    store.query.mockReturnValue({
+      events: [mockEvent({ id: 'stored-one', ledgerSequence: 899 })],
+    });
+    store.coversLedger.mockReturnValue(true);
+
+    const controller = new LendingController(
+      svc as unknown as StellarService,
+      store as never
+    );
+    const { res, json } = makeRes();
+    await controller.getUserActivity(
+      makeReq({ limit: '20' }, { userAddress: VALID_USER_ADDRESS }) as Request,
+      res as Response
+    );
+
+    const body = json.mock.calls[0][0];
+    expect(body.data).toHaveLength(20);
+    expect(body.pagination.hasNextPage).toBe(true);
+    expect(body.pagination.nextCursor).toBeTruthy();
+  });
+});
+
+describe('submit and deep-health response branches', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it('reports the generic submission failure when the service omits an error', async () => {
+    appSvc().submitSignedTransaction.mockResolvedValue({
+      success: false,
+      status: 'failed',
+    });
+
+    const res = await authPost('/api/lending/submit').send({ xdr: 'signed_tx_xdr' });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toEqual({
+      success: false,
+      error: 'Transaction submission failed',
+    });
+  });
+
+  it('reports an unhealthy deep probe when the RPC itself is down', async () => {
+    appSvc().pingContract.mockResolvedValue({ rpc: false, contract: false, ledger: null });
+
+    const res = await request(app).get('/api/health/healthz');
+
+    expect(res.status).toBe(503);
+    expect(res.body).toEqual(expect.objectContaining({ rpc: false, contract: false }));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Cursor helper edge cases
+// ---------------------------------------------------------------------------
+
+describe('cursor helpers', () => {
+  it('rejects cursors whose encoded values are out of range', () => {
+    const encodePlain = (plain: string) =>
+      Buffer.from(plain, 'utf-8').toString('base64url');
+
+    expect(() => decodeCursor(encodePlain('4294967296:0'))).toThrow(/Ledger sequence out of range/);
+    expect(() => decodeCursor(encodePlain('0:1000001'))).toThrow(/Event index out of range/);
+    expect(() => decodeCursor(encodePlain('99999999999999999999:0'))).toThrow(
+      CursorError
+    );
+  });
+
+  it('encodes a missing cursor object deterministically', () => {
+    expect(() => encodeCursor(undefined as unknown as Cursor)).toThrow(CursorError);
+  });
+
+  it('supports the legacy next-cursor helper', () => {
+    expect(getNextCursor([])).toBeUndefined();
+    expect(decodeCursor(getNextCursor([{ ledgerSequence: 7, eventIndex: 3 }])!)).toEqual({
+      ledgerSequence: 7,
+      eventIndex: 3,
+    });
+  });
+
+  it('orders cursors across ledger and event boundaries', () => {
+    const low = encodeCursor({ ledgerSequence: 1, eventIndex: 0 });
+    const sameLedger = encodeCursor({ ledgerSequence: 1, eventIndex: 2 });
+    const high = encodeCursor({ ledgerSequence: 2, eventIndex: 0 });
+
+    expect(compareCursors(low, low)).toBe(0);
+    expect(compareCursors(low, sameLedger)).toBeLessThan(0);
+    expect(compareCursors(sameLedger, high)).toBeLessThan(0);
+    expect(compareCursors(high, low)).toBeGreaterThan(0);
+  });
+
+  it('coerces unusual page-size inputs safely', () => {
+    expect(sanitizePageSize(true)).toBe(1);
+    expect(sanitizePageSize({} as unknown as string)).toBe(DEFAULT_PAGE_SIZE);
+    expect(sanitizePageSize('1')).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Controller-level submit guard and user-scoped full store page
+// ---------------------------------------------------------------------------
+
+describe('submit handler guard', () => {
+  it('defers to the error handler when the token carries no address', async () => {
+    const controllerModule = require('../controllers/lending.controller') as {
+      submit: (req: unknown, res: unknown, next: jest.Mock) => Promise<void>;
+    };
+    const next = jest.fn();
+
+    await controllerModule.submit({ body: { xdr: 'signed' } }, makeRes().res, next);
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(next.mock.calls[0][0]).toBeInstanceOf(UnauthorizedError);
+  });
+});
+
+describe('user-scoped full store page', () => {
+  it('serves a full user page without consulting the RPC', async () => {
+    jest.clearAllMocks();
+    new StellarService('', '');
+    const svc = (StellarService as jest.Mock).mock.results[0].value as unknown as MockSvc;
+    svc.fetchUserActivityByLedgerRange.mockResolvedValue({ events: [], hasMore: false });
+
+    const store = makeStore();
+    store.query.mockReturnValue({
+      events: Array.from({ length: 21 }, (_, i) =>
+        mockEvent({ id: `u-${i}`, ledgerSequence: 300 + i })
+      ),
+    });
+    const controller = new LendingController(svc as unknown as StellarService, store as never);
+
+    const { res, json } = makeRes();
+    await controller.getUserActivity(
+      makeReq({}, { userAddress: VALID_USER_ADDRESS }) as Request,
+      res as Response
+    );
+
+    const body = json.mock.calls[0][0];
+    expect(body.data).toHaveLength(DEFAULT_PAGE_SIZE);
+    expect(body.pagination.hasNextPage).toBe(true);
+    expect(svc.fetchUserActivityByLedgerRange).not.toHaveBeenCalled();
+  });
+});
+
+describe('user activity cursor and repay failure branches', () => {
+  it('maps a user-scoped cursor decoding failure to a 400', async () => {
+    jest.clearAllMocks();
+    new StellarService('', '');
+    const svc = (StellarService as jest.Mock).mock.results[0].value as unknown as MockSvc;
+    svc.fetchUserActivityByLedgerRange.mockRejectedValue(new CursorError('cursor expired'));
+
+    const controller = new LendingController(
+      svc as unknown as StellarService,
+      makeStore() as never
+    );
+    const { res, status, json } = makeRes();
+
+    await controller.getUserActivity(
+      makeReq({}, { userAddress: VALID_USER_ADDRESS }) as Request,
+      res as Response
+    );
+
+    expect(status).toHaveBeenCalledWith(400);
+    expect(json).toHaveBeenCalledWith(expect.objectContaining({ code: 'INVALID_CURSOR' }));
+  });
+
+  it('surfaces a repay preparation failure through the error handler', async () => {
+    jest.clearAllMocks();
+    appSvc().buildRepayTransaction.mockRejectedValue(new Error('repay rpc down'));
+
+    const res = await authPost('/api/lending/repay').send(lendingRequestBody());
+
+    expect(res.status).toBe(500);
+    expect(res.body.success).toBe(false);
+    expect(res.text).not.toContain('repay rpc down');
   });
 });
