@@ -11,6 +11,9 @@ jest.mock('../controllers/lending.controller', () => ({
     res.status(200).json({ success: true, message: 'Hook authenticated' });
   },
   getActivity: jest.fn(),
+  getPosition: jest.fn(),
+  healthCheck: jest.fn(),
+  deepHealthCheck: jest.fn(),
   deposit: jest.fn(),
   borrow: jest.fn(),
   repay: jest.fn(),

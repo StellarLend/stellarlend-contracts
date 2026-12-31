@@ -184,7 +184,7 @@ export enum TransactionStatus {
  * - Health check responses must have a valid status and a parseable timestamp.
  */
 
-const STEllAR_ADDRESS_REGEX = /^G[A-Z2-7]A-Z0-9]{55}$/;
+const STEllAR_ADDRESS_REGEX = /^G[A-Z2-7]{55}$/;
 const POSITIVE_INTEGER_REGEX = /^[1-9][0-9]*$/;
 const NON_NEGATIVE_INTEGER_REGEX = /^[0-9]+$/;
 

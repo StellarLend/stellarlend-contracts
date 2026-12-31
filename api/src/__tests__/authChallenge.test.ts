@@ -324,3 +324,46 @@ describe('POST /api/lending/auth/token', () => {
     expect(res.status).toBe(400);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Nonce store housekeeping and signature decoding guards
+// ---------------------------------------------------------------------------
+
+describe('challenge.service housekeeping', () => {
+  const kp = Keypair.random();
+  const address = kp.publicKey();
+
+  it('deletes and sweeps nonce records deterministically', () => {
+    const { nonce, expiresAt } = createChallenge(address, 'testnet', defaultNonceStore);
+
+    expect(defaultNonceStore.get(nonce)).toBeDefined();
+    defaultNonceStore.delete(nonce);
+    expect(defaultNonceStore.get(nonce)).toBeUndefined();
+
+    const stale = createChallenge(address, 'testnet', defaultNonceStore);
+    defaultNonceStore.set(stale.nonce, {
+      address,
+      network: 'testnet',
+      nonce: stale.nonce,
+      expiresAt: Date.now() - 1,
+    });
+    defaultNonceStore.sweep(Date.now());
+    expect(defaultNonceStore.get(stale.nonce)).toBeUndefined();
+    expect(expiresAt).toBeGreaterThan(Date.now());
+  });
+
+  it('rejects signatures that are not hex or that are empty', () => {
+    const { nonce } = createChallenge(address, 'testnet', defaultNonceStore);
+
+    expect(() => verifyChallenge(address, 'testnet', nonce, 'not-hex')).toThrow(ChallengeError);
+    expect(() => verifyChallenge(address, 'testnet', nonce, '')).toThrow(ChallengeError);
+  });
+
+  it('rejects verification for an address that is not a public key', () => {
+    const { nonce } = createChallenge(address, 'testnet', defaultNonceStore);
+
+    expect(() =>
+      verifyChallenge('C-not-a-wallet-address', 'testnet', nonce, '00')
+    ).toThrow(ChallengeError);
+  });
+});

@@ -1,6 +1,8 @@
 import { Writable } from 'stream';
 import winston from 'winston';
 import defaultLogger, {
+  MAX_ARRAY_ITEMS,
+  MAX_REDACT_DEPTH,
   buildLogger,
   CIRCULAR,
   DEFAULT_LOG_LEVEL,
@@ -334,5 +336,44 @@ describe('buildLogger — integration and regression', () => {
     for (const method of ['info', 'warn', 'error', 'debug', 'child'] as const) {
       expect(typeof (defaultLogger as unknown as Record<string, unknown>)[method]).toBe('function');
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Redaction edge cases for exotic JSON values
+// ---------------------------------------------------------------------------
+
+describe('redactSensitive exotic values', () => {
+  it('stringifies bigints, functions and symbols defensively', () => {
+    expect(redactSensitive(42n)).toBe('42');
+    expect(typeof redactSensitive(() => undefined)).toBe('string');
+    expect(typeof redactSensitive(Symbol('s'))).toBe('string');
+    expect(redactSensitive(null)).toBeNull();
+    expect(redactSensitive(undefined)).toBeUndefined();
+    expect(redactSensitive(1)).toBe(1);
+    expect(redactSensitive(true)).toBe(true);
+  });
+
+  it('bounds arrays and long strings', () => {
+    const long = 'x'.repeat(MAX_STRING_LENGTH + 10);
+    const truncated = redactSensitive(long) as string;
+    expect(truncated).toContain('...[truncated]');
+
+    const oversized = Array.from({ length: MAX_ARRAY_ITEMS + 5 }, (_, i) => i);
+    const bounded = redactSensitive(oversized) as unknown[];
+    expect(bounded).toHaveLength(MAX_ARRAY_ITEMS + 1);
+    expect(String(bounded[MAX_ARRAY_ITEMS])).toContain('more');
+  });
+
+  it('marks cycles and depth overflow instead of throwing', () => {
+    const cyclic: Record<string, unknown> = { name: 'cycle' };
+    cyclic.self = cyclic;
+    expect(redactSensitive(cyclic)).toEqual(expect.anything());
+
+    let deep: unknown = { value: 'bottom' };
+    for (let i = 0; i < MAX_REDACT_DEPTH + 3; i++) {
+      deep = { nested: deep };
+    }
+    expect(JSON.stringify(redactSensitive(deep))).toContain('MaxDepth');
   });
 });
