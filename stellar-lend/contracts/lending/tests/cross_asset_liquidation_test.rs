@@ -268,7 +268,6 @@ fn setup() -> (
 /// A collateral price drop must enable liquidation.  After liquidation the
 /// debt and collateral decrease by the expected computed amounts.
 #[test]
-#[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
 fn price_drop_enables_liquidation() {
     let (env, client, id, _admin, borrower, liquidator, asset_col_a, _asset_col_b, asset_dbt) =
         setup();
@@ -295,10 +294,11 @@ fn price_drop_enables_liquidation() {
         .principal;
     let col_a_before = client.get_collateral_asset_balance(&borrower, &asset_col_a);
 
-    // Liquidate: repay 300 of debt_asset (within close-factor cap of 50%)
+    // Liquidate: repay 150 of debt_asset (within close-factor cap of 300 and
+    // below the collateral seizure clamp: 150 * 5 * 1.1 = 825 <= 1_000).
     let repaid =
-        client.liquidate_cross_asset(&liquidator, &borrower, &asset_dbt, &asset_col_a, &300i128);
-    assert_eq!(repaid, 300, "expected 300 repaid");
+        client.liquidate_cross_asset(&liquidator, &borrower, &asset_dbt, &asset_col_a, &150i128);
+    assert_eq!(repaid, 150, "expected 150 repaid");
 
     let debt_after = env.as_contract(&id, || {
         env.storage()
@@ -320,10 +320,10 @@ fn price_drop_enables_liquidation() {
     assert!(col_a_after < col_a_before, "collateral must be seized");
 
     // Verify seized = repay × (price_debt / price_col) × (1 + incentive)
-    //              = 300 × (10_000_000 / 2_000_000) × (11_000 / 10_000)
-    //              = 300 × 5 × 1.1 = 1_650
+    //              = 150 × (10_000_000 / 2_000_000) × (11_000 / 10_000)
+    //              = 150 × 5 × 1.1 = 825
     let expected_seized = stellarlend_lending::math::checked_mul_div_floor(
-        stellarlend_lending::math::checked_mul_div_floor(300, PRICE_DIVISOR, 2_000_000).unwrap(),
+        stellarlend_lending::math::checked_mul_div_floor(150, PRICE_DIVISOR, 2_000_000).unwrap(),
         BPS_DENOM + DEFAULT_INCENTIVE_BPS,
         BPS_DENOM,
     )

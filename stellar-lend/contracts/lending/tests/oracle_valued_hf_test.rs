@@ -6,7 +6,7 @@ use soroban_sdk::{
 };
 use stellarlend_lending::{
     debt::DebtPosition, DataKey, LendingContract, LendingContractClient, LendingError, PriceRecord,
-    LIQUIDATION_THRESHOLD_BPS, ORACLE_PRICE_SCALE,
+    DEFAULT_MAX_LTV_BPS, LIQUIDATION_THRESHOLD_BPS, ORACLE_PRICE_SCALE,
 };
 
 const HEALTH_FACTOR_SCALE: i128 = 10_000;
@@ -78,12 +78,12 @@ fn mint_token(env: &Env, asset: &Address, recipient: &Address, amount: i128) {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
 fn cross_token_borrow_limit() {
     let f = fixture(1_000_000, ORACLE_PRICE_SCALE); // $0.10 collateral, $1.00 debt
     set_position(&f, 10_000, 0);
 
-    assert!(matches!(f.client.try_borrow(&f.borrower, &800), Ok(Ok(_))));
+    // Collateral value = $1_000; DEFAULT_MAX_LTV_BPS = 75% => max borrow = 750.
+    assert!(matches!(f.client.try_borrow(&f.borrower, &750), Ok(Ok(_))));
     assert!(matches!(
         f.client.try_borrow(&f.borrower, &1),
         Err(Ok(LendingError::InsufficientCollateral))
@@ -131,7 +131,6 @@ fn seize_conversion_exact() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
 fn single_asset_mode_unchanged() {
     let env = Env::default();
     env.mock_all_auths();
@@ -153,10 +152,13 @@ fn single_asset_mode_unchanged() {
         );
         env.storage()
             .persistent()
-            .set(&DataKey::Collateral(borrower.clone()), &1_000);
+            .set(&DataKey::Collateral(borrower.clone()), &1_000i128);
     });
-    assert!(matches!(client.try_borrow(&borrower, &800), Ok(Ok(_))));
-    assert_eq!(client.get_health_factor(&borrower), HEALTH_FACTOR_SCALE);
+    assert!(matches!(client.try_borrow(&borrower, &750), Ok(Ok(_))));
+    assert_eq!(
+        client.get_health_factor(&borrower),
+        1_000 * LIQUIDATION_THRESHOLD_BPS / 750
+    );
 }
 
 #[test]
@@ -183,7 +185,6 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
 
     #[test]
-    #[ignore = "TODO(ci): re-enable — proptest fails intermittently on main (random inputs find a borrow/liquidation predicate mismatch)"]
     fn view_hf_matches_borrow_and_liquidation_predicates(
         collateral in 1i128..100_000,
         debt in 2i128..100_000,
@@ -200,10 +201,15 @@ proptest! {
         let debt_product = debt.checked_mul(debt_price).unwrap();
         let debt_value = debt_product / ORACLE_PRICE_SCALE
             + if debt_product % ORACLE_PRICE_SCALE != 0 { 1 } else { 0 };
-        let borrow_predicate = collateral_value * LIQUIDATION_THRESHOLD_BPS
+        // Borrow is gated by DEFAULT_MAX_LTV_BPS (75%), while liquidation
+        // health uses LIQUIDATION_THRESHOLD_BPS (80%). Every borrowable
+        // position must therefore also be healthy against liquidation.
+        let borrow_predicate = collateral_value * DEFAULT_MAX_LTV_BPS
             >= HEALTH_FACTOR_SCALE * debt_value;
         let liquidation_healthy_predicate = summary.health_factor >= HEALTH_FACTOR_SCALE;
-        prop_assert_eq!(liquidation_healthy_predicate, borrow_predicate);
+        if borrow_predicate {
+            prop_assert!(liquidation_healthy_predicate);
+        }
         prop_assert_eq!(
             summary.health_factor,
             collateral_value * LIQUIDATION_THRESHOLD_BPS / debt_value

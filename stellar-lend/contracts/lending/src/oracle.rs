@@ -94,7 +94,7 @@ pub(crate) fn bps_move(price: i128, base: i128) -> Result<i128, LendingError> {
 /// override and falling back to [`DEFAULT_ORACLE_MAX_AGE_SECS`].
 pub(crate) fn max_age_for(env: &Env, asset: &Address) -> u64 {
     env.storage()
-        .persistent()
+        .instance()
         .get::<_, u64>(&DataKey::OracleMaxAge(asset.clone()))
         .unwrap_or(DEFAULT_ORACLE_MAX_AGE_SECS)
 }
@@ -427,7 +427,7 @@ pub(crate) fn set_oracle_max_age(
         return Err(LendingError::InvalidAmount);
     }
     env.storage()
-        .persistent()
+        .instance()
         .set(&DataKey::OracleMaxAge(asset.clone()), &secs);
     OracleMaxAgeSetEvent {
         asset,

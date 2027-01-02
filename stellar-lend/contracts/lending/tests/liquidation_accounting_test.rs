@@ -63,7 +63,6 @@ fn setup() -> (
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
 fn liquidate_uses_live_rate() {
     let rate_params = RateParams {
         base_rate_bps: 2000, // 20% APR (significantly higher than DEFAULT_APR_BPS of 500)
@@ -89,7 +88,7 @@ fn liquidate_uses_live_rate() {
     StellarAssetClient::new(&env1, &dbt1).mint(&liquidator1, &100_000);
 
     client1.deposit(&borrower1, &1000);
-    client1.borrow(&borrower1, &790);
+    client1.borrow(&borrower1, &750);
 
     // Environment 2: run repay under identical initial conditions
     let (env2, client2, _id2, _admin2, _col2, _dbt2) = setup();
@@ -97,10 +96,11 @@ fn liquidate_uses_live_rate() {
 
     let borrower2 = Address::generate(&env2);
     client2.deposit(&borrower2, &1000);
-    client2.borrow(&borrower2, &790);
+    client2.borrow(&borrower2, &750);
 
-    // Advance time in both environments equally
-    const ELAPSED: u64 = 100_000;
+    // Advance time in both environments equally (~116 days so the ~29.5% live
+    // rate accrues enough interest to push HF < 1.0).
+    const ELAPSED: u64 = 10_000_000;
     env1.ledger().with_mut(|info| info.timestamp += ELAPSED);
     env2.ledger().with_mut(|info| info.timestamp += ELAPSED);
     set_price(&env1, &id1, &col1, PRICE_DIVISOR);
@@ -210,7 +210,6 @@ fn liquidate_updates_total_deposits() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main"]
 fn shortfall_path_totals_consistent() {
     let (env, client, id, _admin, col, dbt) = setup();
 
@@ -251,6 +250,9 @@ fn shortfall_path_totals_consistent() {
     // Seized collateral with 10% bonus would be 250 * 1.1 = 275.
     // Available collateral is only 50 -> shortfall = 225.
     let repaid = client.liquidate(&liquidator, &borrower, &dbt, &col, &250);
+    // Capture events immediately after liquidate (subsequent client calls
+    // reset the last-invocation event buffer in Soroban SDK 25).
+    let all_events = env.events().all();
     assert_eq!(repaid, 250);
 
     // Bad debt should be recorded as 225
@@ -275,7 +277,6 @@ fn shortfall_path_totals_consistent() {
     }
     .to_xdr(&env, &cid);
 
-    let all_events = env.events().all();
     let has_bad_debt_event = all_events.events().iter().any(|ev| ev == &expected_event);
     assert!(
         has_bad_debt_event,

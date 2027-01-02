@@ -98,7 +98,6 @@ fn expected_liquidation_outcome(debt: i128, collateral: i128, amount: i128) -> (
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
 fn liquidation_sequence_invariants_hold_across_seeded_sequences() {
     let mut runner = TestRunner::new_with_rng(
         Config {
@@ -132,9 +131,13 @@ fn liquidation_sequence_invariants_hold_across_seeded_sequences() {
                     Operation::Withdraw(amount) => {
                         let amount = amount as i128;
                         let result = client.try_withdraw(&borrower, &amount);
-                        if amount <= expected_collateral {
+                        let new_collateral = expected_collateral.saturating_sub(amount);
+                        let remains_healthy = expected_debt == 0
+                            || new_collateral.saturating_mul(LIQUIDATION_THRESHOLD_BPS)
+                                >= expected_debt.saturating_mul(HEALTH_FACTOR_SCALE);
+                        if amount <= expected_collateral && remains_healthy {
                             prop_assert!(result.is_ok());
-                            expected_collateral = expected_collateral.saturating_sub(amount);
+                            expected_collateral = new_collateral;
                         } else {
                             prop_assert!(result.is_err());
                         }
@@ -143,10 +146,13 @@ fn liquidation_sequence_invariants_hold_across_seeded_sequences() {
                         let amount = amount as i128;
                         let position = client.get_position(&borrower);
 
-                        // Only borrow if collateral can support it based on contract limits (80% LTV)
-                        // collateral * LIQUIDATION_THRESHOLD_BPS >= new_debt * HEALTH_FACTOR_SCALE
-                        if position.collateral.saturating_mul(8000)
-                            >= position.debt.saturating_add(amount).saturating_mul(10000)
+                        // Only borrow if collateral can support it based on contract limits (75% max LTV)
+                        // collateral * DEFAULT_MAX_LTV_BPS >= new_debt * HEALTH_FACTOR_SCALE
+                        if position.collateral.saturating_mul(DEFAULT_MAX_LTV_BPS)
+                            >= position
+                                .debt
+                                .saturating_add(amount)
+                                .saturating_mul(HEALTH_FACTOR_SCALE)
                         {
                             let result = client.try_borrow(&borrower, &amount);
                             prop_assert!(result.is_ok());

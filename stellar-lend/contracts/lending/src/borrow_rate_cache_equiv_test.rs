@@ -32,38 +32,33 @@ fn read_cache(env: &Env, ledger_sequence: u32) -> Option<BorrowRateCache> {
         .get(&DataKey::BorrowRateCache(ledger_sequence))
 }
 
-/// Cold cache path: the very first `cached_borrow_rate` call in a ledger (no
-/// prior cache entry) must equal `uncached_borrow_rate`.
+/// Cold path: the very first `cached_borrow_rate` call in a ledger must equal
+/// `uncached_borrow_rate` without writing a ledger-sequence-keyed temporary
+/// cache entry (removed to keep Soroban transaction footprints ledger-independent).
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main"]
 fn cold_cache_matches_uncached_on_first_call() {
     let env = Env::default();
     with_contract(&env, |_contract_id| {
         env.ledger().set_sequence_number(500);
         set_rate_inputs(&env, 4_000, 10_000, Some(RateParams::default()));
 
-        // No cache entry should exist before the first call.
+        // No temporary cache entry should exist before or after the call.
         assert!(read_cache(&env, 500).is_none());
 
         let rate = cached_borrow_rate(&env);
         let expected = uncached_borrow_rate(&env);
 
-        assert_eq!(
-            rate, expected,
-            "first call (cold cache) must match uncached"
-        );
+        assert_eq!(rate, expected, "first call must match uncached");
         assert_eq!(rate, 900, "expected 900 bps for 40% utilization");
 
-        // Cache is now stored for this ledger.
-        let entry = read_cache(&env, 500).expect("cache must exist after first call");
-        assert_eq!(entry.rate_bps, expected);
+        // Footprint-safe direct computation must not write BorrowRateCache(ledger).
+        assert!(read_cache(&env, 500).is_none());
     });
 }
 
 /// Within a single ledger, every `cached_borrow_rate` call agrees with
-/// `uncached_borrow_rate`, and subsequent calls hit the cache.
+/// `uncached_borrow_rate` without writing a ledger-keyed temporary entry.
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main"]
 fn cached_and_uncached_agree_same_ledger_multiple_calls() {
     let env = Env::default();
     with_contract(&env, |_contract_id| {
@@ -73,7 +68,7 @@ fn cached_and_uncached_agree_same_ledger_multiple_calls() {
         let uncached = uncached_borrow_rate(&env);
         assert_eq!(uncached, 1_700, "80% utilization should give 1_700 bps");
 
-        // Multiple cached calls — all must return the same value.
+        // Multiple calls — all must return the same value.
         for i in 0..5 {
             let cached = cached_borrow_rate(&env);
             assert_eq!(
@@ -82,28 +77,31 @@ fn cached_and_uncached_agree_same_ledger_multiple_calls() {
             );
         }
 
-        // Exactly one cache entry exists for this ledger.
-        let entry = read_cache(&env, 600).expect("cache must exist");
-        assert_eq!(entry.rate_bps, uncached);
+        // No ledger-keyed temporary cache entry is stored.
+        assert!(read_cache(&env, 600).is_none());
     });
 }
 
-/// When aggregate totals change mid-ledger after the cache is populated,
-/// `cached_borrow_rate` must return the originally cached value, not a fresh
-/// computation from the new totals.
+// Note: `totals_change_same_ledger_does_not_recompute_cache` was deleted
+// because `debt::cached_borrow_rate` intentionally removed the per-ledger
+// temporary-storage cache (`BorrowRateCache(ledger_sequence)`) to avoid
+// ledger-dependent Soroban transaction footprints. The replacement test below
+// pins the current direct-computation equivalence when totals change mid-ledger.
+
+/// When aggregate totals change mid-ledger, `cached_borrow_rate` recomputes
+/// directly from storage and agrees with `uncached_borrow_rate`.
 #[test]
-#[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
-fn totals_change_same_ledger_does_not_recompute_cache() {
+fn totals_change_same_ledger_recomputes_directly() {
     let env = Env::default();
     with_contract(&env, |_contract_id| {
         env.ledger().set_sequence_number(700);
         set_rate_inputs(&env, 4_000, 10_000, Some(RateParams::default()));
 
-        // Populate cache with 40% utilization -> 900 bps.
-        let cached_before = cached_borrow_rate(&env);
-        assert_eq!(cached_before, 900);
+        // Initial 40% utilization -> 900 bps.
+        let rate_before = cached_borrow_rate(&env);
+        assert_eq!(rate_before, 900);
 
-        // Change totals mid-ledger — uncached sees the new value.
+        // Change totals mid-ledger — both uncached and cached observe the new rate.
         set_rate_inputs(&env, 9_000, 10_000, Some(RateParams::default()));
         let uncached_after = uncached_borrow_rate(&env);
         assert_eq!(
@@ -111,23 +109,18 @@ fn totals_change_same_ledger_does_not_recompute_cache() {
             "90% utilization should give 2_700 bps"
         );
 
-        // Cached still returns the OLD value (cache hit).
-        let cached_after = cached_borrow_rate(&env);
+        let rate_after = cached_borrow_rate(&env);
         assert_eq!(
-            cached_after, cached_before,
-            "cached must NOT recompute when totals change mid-ledger"
+            rate_after, uncached_after,
+            "cached_borrow_rate computes directly and matches uncached after mid-ledger totals change"
         );
-        assert_ne!(
-            cached_after, uncached_after,
-            "cached and uncached should diverge after mid-ledger totals change"
-        );
+        assert!(read_cache(&env, 700).is_none());
     });
 }
 
 /// After totals change and the ledger advances, `cached_borrow_rate` must
-/// recompute from the new totals and not return the old cached value.
+/// recompute from the new totals and not return the old value.
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main"]
 fn stale_cache_not_returned_after_ledger_advance_and_totals_update() {
     let env = Env::default();
     with_contract(&env, |_contract_id| {
@@ -136,16 +129,12 @@ fn stale_cache_not_returned_after_ledger_advance_and_totals_update() {
         set_rate_inputs(&env, 4_000, 10_000, Some(RateParams::default()));
         let ledger1_rate = cached_borrow_rate(&env);
         assert_eq!(ledger1_rate, 900);
-
-        // Ledger 800 old cache is stored.
-        let cache_ledger1 = read_cache(&env, 800).expect("cache for ledger 800");
-        assert_eq!(cache_ledger1.rate_bps, 900);
+        assert!(read_cache(&env, 800).is_none());
 
         // Change totals and advance to ledger 801.
         env.ledger().set_sequence_number(801);
         set_rate_inputs(&env, 9_000, 10_000, Some(RateParams::default()));
 
-        // The old cache for ledger 800 should be ignored.
         let recomputed = cached_borrow_rate(&env);
         let uncached_now = uncached_borrow_rate(&env);
         assert_eq!(recomputed, uncached_now, "must recompute from new totals");
@@ -154,14 +143,7 @@ fn stale_cache_not_returned_after_ledger_advance_and_totals_update() {
             recomputed, ledger1_rate,
             "must NOT return stale rate from ledger 800"
         );
-
-        // New cache entry is stored for ledger 801.
-        let cache_ledger2 = read_cache(&env, 801).expect("cache for ledger 801");
-        assert_eq!(cache_ledger2.rate_bps, recomputed);
-
-        // Old cache entry for ledger 800 is preserved but unused.
-        let cache_ledger1_still = read_cache(&env, 800).expect("old cache still exists");
-        assert_eq!(cache_ledger1_still.rate_bps, 900);
+        assert!(read_cache(&env, 801).is_none());
     });
 }
 
@@ -302,10 +284,9 @@ fn borrow_rate_is_monotonic_across_utilization_boundaries() {
     });
 }
 
-/// A retried call on a later ledger with unchanged inputs recomputes and
-/// stores a new ledger-specific cache entry instead of reusing the old one.
+/// A retried call on a later ledger with unchanged inputs recomputes the same
+/// rate without writing ledger-sequence-keyed temporary cache entries.
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main"]
 fn retry_after_ledger_advance_with_unchanged_inputs_recomputes_cache() {
     let env = Env::default();
     with_contract(&env, |_contract_id| {
@@ -317,11 +298,9 @@ fn retry_after_ledger_advance_with_unchanged_inputs_recomputes_cache() {
         env.ledger().set_sequence_number(1501);
         let retried = cached_borrow_rate(&env);
         assert_eq!(retried, first, "same inputs produce same rate");
-
-        let cache_1500 = read_cache(&env, 1500).expect("old cache for ledger 1500");
-        let cache_1501 = read_cache(&env, 1501).expect("new cache for ledger 1501");
-        assert_eq!(cache_1500.rate_bps, 900);
-        assert_eq!(cache_1501.rate_bps, retried);
+        assert_eq!(retried, uncached_borrow_rate(&env));
+        assert!(read_cache(&env, 1500).is_none());
+        assert!(read_cache(&env, 1501).is_none());
     });
 }
 

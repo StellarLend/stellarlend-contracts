@@ -130,13 +130,24 @@ pub(crate) fn project_asset_position_debt(
     if position.principal <= 0 {
         return Ok(0);
     }
-    let rate = asset_rate(env, asset)?;
     if position.borrow_index_snapshot > 0 {
-        let index = debt::project_borrow_index_asset(env, asset, now, rate);
+        let last_update = debt::load_last_index_update_asset(env, asset, now);
+        let elapsed = now.saturating_sub(last_update);
+        let index = if elapsed == 0 {
+            debt::load_borrow_index_asset(env, asset)
+        } else {
+            let rate = asset_rate(env, asset)?;
+            debt::accrue_index(debt::load_borrow_index_asset(env, asset), elapsed, rate)
+        };
         Ok(debt::compute_debt(position, index))
     } else {
         // Pre-migration position: same elapsed-time fallback the mutating
-        // settlement uses, so views and writes agree here too.
+        // settlement uses, so views and writes agree here too. Skip pool-total
+        // reads when no time has elapsed since zero interest accrues.
+        if now <= position.last_update {
+            return Ok(position.principal);
+        }
+        let rate = asset_rate(env, asset)?;
         debt::effective_debt(position, now, rate).map_err(|_| LendingError::Overflow)
     }
 }

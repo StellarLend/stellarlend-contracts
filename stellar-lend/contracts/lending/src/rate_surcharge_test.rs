@@ -126,17 +126,16 @@ fn test_surcharge_near_full_utilization() {
 
 /// The ceiling clamp still applies after the surcharge is added.
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main"]
 fn test_ceiling_clamps_surcharge() {
     let params = RateParams {
         surcharge_kink_bps: 9_000,
-        surcharge_slope: 2_000_000, // extreme slope
-        rate_ceiling_bps: 5_000,    // 50% ceiling
+        surcharge_slope: crate::rate_model::MAX_RATE_SLOPE_BPS, // steepest valid slope (100_000)
+        rate_ceiling_bps: 5_000,                                // 50% ceiling
         ..RateParams::default()
     };
-    // At 91%: surcharge_excess = 100, surcharge = 100 * 2_000_000 / 10000 = 20_000
-    //   raw ≈ 2000ish, raw + surcharge ≈ 22_000 → clamped to 5_000
-    let rate = compute_borrow_rate(9_100, &params).unwrap();
+    // At 95%: surcharge_excess = 500, surcharge = 500 * 100_000 / 10_000 = 5_000
+    //   raw = 3_200, raw + surcharge = 8_200 → clamped to 5_000
+    let rate = compute_borrow_rate(9_500, &params).unwrap();
     assert_eq!(rate, 5_000, "surcharged rate should be clamped by ceiling");
 
     // Even at 100%, ceiling still applies
@@ -179,13 +178,12 @@ fn test_monotonic_non_decreasing() {
     }
 }
 
-/// Monotonicity holds with an aggressive surcharge slope.
+/// Monotonicity holds with an aggressive (maximum valid) surcharge slope.
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main"]
 fn test_monotonic_aggressive_surcharge() {
     let params = RateParams {
         surcharge_kink_bps: 9_500,
-        surcharge_slope: 500_000,
+        surcharge_slope: crate::rate_model::MAX_RATE_SLOPE_BPS,
         ..RateParams::default()
     };
     let mut prev_rate = i128::MIN;
@@ -202,23 +200,21 @@ fn test_monotonic_aggressive_surcharge() {
     }
 }
 
-/// Overflow in the surcharge computation returns an error (not a panic).
+/// An out-of-range surcharge slope that would overflow returns an error (not a panic).
 #[test]
-#[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
 fn test_surcharge_overflow_returns_error() {
     let params = RateParams {
         surcharge_kink_bps: 0,
         surcharge_slope: i128::MAX,
         ..RateParams::default()
     };
-    // With surcharge_kink = 0 and surcharge_slope = i128::MAX,
-    // a large enough utilization will cause overflow:
-    // surcharge_excess * surcharge_slope = 10000 * i128::MAX > i128::MAX
+    // `RateParams::validate()` rejects `surcharge_slope > MAX_RATE_SLOPE_BPS`
+    // with `OutOfRange` before arithmetic runs.
     let result = compute_borrow_rate(10_000, &params);
     assert_eq!(
         result,
-        Err(RateModelError::Overflow),
-        "expected Overflow error from surcharge multiplication, got {:?}",
+        Err(RateModelError::OutOfRange),
+        "expected OutOfRange error from out-of-bounds surcharge slope, got {:?}",
         result
     );
 }

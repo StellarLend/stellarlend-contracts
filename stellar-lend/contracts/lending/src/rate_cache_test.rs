@@ -34,7 +34,6 @@ fn read_cache(env: &Env, ledger_sequence: u32) -> Option<BorrowRateCache> {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main"]
 fn cached_rate_matches_uncached_rate_and_reuses_same_ledger_entry() {
     let env = Env::default();
     with_contract(&env, |_contract_id| {
@@ -49,9 +48,9 @@ fn cached_rate_matches_uncached_rate_and_reuses_same_ledger_entry() {
         assert_eq!(first_cached, uncached);
         assert_eq!(second_cached, uncached);
 
-        let cache = read_cache(&env, 1061).expect("cache entry should be stored");
-        assert_eq!(cache.ledger_sequence, 1061);
-        assert_eq!(cache.rate_bps, uncached);
+        // Per-ledger temporary cache was removed to avoid ledger-dependent
+        // Soroban transaction footprints.
+        assert!(read_cache(&env, 1061).is_none());
 
         let snapshot = load_rate_snapshot(&env);
         assert_eq!(snapshot.total_debt, 4_000);
@@ -60,7 +59,6 @@ fn cached_rate_matches_uncached_rate_and_reuses_same_ledger_entry() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main"]
 fn ledger_advance_recomputes_from_fresh_inputs() {
     let env = Env::default();
     with_contract(&env, |_contract_id| {
@@ -76,18 +74,8 @@ fn ledger_advance_recomputes_from_fresh_inputs() {
 
         assert_eq!(uncached_after_advance, 1_700);
         assert_eq!(cached_after_advance, uncached_after_advance);
-        assert_eq!(
-            read_cache(&env, 200)
-                .expect("old cache remains keyed")
-                .rate_bps,
-            900
-        );
-        assert_eq!(
-            read_cache(&env, 201)
-                .expect("new cache should be stored")
-                .rate_bps,
-            1_700
-        );
+        assert!(read_cache(&env, 200).is_none());
+        assert!(read_cache(&env, 201).is_none());
     });
 }
 
@@ -108,7 +96,6 @@ fn utilization_change_between_ledgers_updates_cached_rate() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main"]
 fn missing_rate_params_uses_legacy_default_and_is_cached() {
     let env = Env::default();
     with_contract(&env, |_contract_id| {
@@ -117,11 +104,6 @@ fn missing_rate_params_uses_legacy_default_and_is_cached() {
 
         assert_eq!(uncached_borrow_rate(&env), crate::debt::DEFAULT_APR_BPS);
         assert_eq!(cached_borrow_rate(&env), crate::debt::DEFAULT_APR_BPS);
-        assert_eq!(
-            read_cache(&env, 400)
-                .expect("default rate should be cached")
-                .rate_bps,
-            crate::debt::DEFAULT_APR_BPS
-        );
+        assert!(read_cache(&env, 400).is_none());
     });
 }

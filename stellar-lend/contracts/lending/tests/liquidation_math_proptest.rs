@@ -71,11 +71,10 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
     #[test]
-    #[ignore = "TODO(ci): re-enable — fails on main with LendingError::InvalidLiquidationThresholdBps (#7000); fixture out of date"]
     fn liquidation_math_properties(
         debt in 1_000i128..100_000i128,
         threshold in 6_000i128..9_000i128,
-        close_factor in 1_000i128..10_000i128,
+        close_factor in 1_000i128..=7_500i128,
         incentive in 0i128..2_000i128,
         elapsed in 0u64..100_000u64,
         repay_ratio_bps in 100i128..10_000i128,
@@ -93,16 +92,18 @@ proptest! {
         let asset_col = new_asset(&env);
         let asset_dbt = new_asset(&env);
 
+        let base_ts = 100_000u64;
+        env.ledger().with_mut(|info| info.timestamp = base_ts);
+
         client.initialize(&admin);
         client.set_collateral_asset(&asset_col);
         client.set_debt_asset(&asset_dbt);
 
         client.set_close_factor_bps(&close_factor);
         client.set_liquidation_incentive_bps(&incentive);
+        client.set_max_ltv_bps(&5_000);
         client.set_liquidation_threshold_bps(&threshold);
 
-        let base_ts = 100_000u64;
-        env.ledger().with_mut(|info| info.timestamp = base_ts);
         set_price(&env, &id, &asset_col, PRICE_DIVISOR);
         set_price(&env, &id, &asset_dbt, PRICE_DIVISOR);
 
@@ -168,9 +169,12 @@ proptest! {
             "TotalDeposits must match borrower remaining collateral"
         );
 
-        // (e) the borrower's HF never decreases due to a liquidation when there is no shortfall
+        // (e) the borrower's HF never decreases due to a liquidation when there
+        // is no shortfall and collateral covers the liquidation bonus
+        // (C / D >= 1 + incentive, i.e., collateral * 10_000 >= debt * (10_000 + incentive)).
         let had_shortfall = seized < max_seized;
-        if !had_shortfall && pos_after.debt > 0 {
+        let covers_incentive = collateral * 10_000 >= debt_before * (10_000 + incentive);
+        if !had_shortfall && pos_after.debt > 0 && covers_incentive {
             prop_assert!(
                 pos_after.health_factor >= hf_before,
                 "HF must not decrease after liquidation without shortfall: before {hf_before}, after {}",

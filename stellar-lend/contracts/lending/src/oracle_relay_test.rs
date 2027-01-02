@@ -1,9 +1,9 @@
 use super::*;
 use ed25519_dalek::{Signer, SigningKey};
 use soroban_sdk::{
-    testutils::{Address as _, Ledger},
+    testutils::{Address as _, Ledger, MockAuth, MockAuthInvoke},
     xdr::ToXdr,
-    Address, Bytes, BytesN, Env,
+    Address, Bytes, BytesN, Env, IntoVal,
 };
 
 fn setup_contract(env: &Env, keypair: &SigningKey) -> (Address, LendingContractClient<'static>) {
@@ -29,13 +29,21 @@ fn keypair() -> SigningKey {
     SigningKey::from_bytes(&[7u8; 32])
 }
 
+// Removed `valid_oracle_signature_can_be_relayed_without_relayer_auth`:
+// oracle hardening intentionally added `require_price_relayer_or_admin` so
+// `set_price` requires `caller.require_auth()` for either the admin or the
+// configured `PriceRelayer` (preventing unauthorized third parties from
+// replaying or manipulating windowed price anchors). The test below verifies
+// that a configured relayer can submit signed prices with only its own auth
+// (no admin auth required).
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with HostError Error(Auth, InvalidAction)"]
-fn valid_oracle_signature_can_be_relayed_without_relayer_auth() {
+fn valid_oracle_signature_can_be_relayed_by_configured_relayer_without_admin_auth() {
     let env = Env::default();
     env.mock_all_auths();
     let keypair = keypair();
-    let (_id, client) = setup_contract(&env, &keypair);
+    let (id, client) = setup_contract(&env, &keypair);
+    let relayer = Address::generate(&env);
+    client.set_price_relayer(&relayer);
     env.ledger().set_timestamp(1_000_000);
     let asset = Address::generate(&env);
     let price = 42_000_i128;
@@ -43,14 +51,23 @@ fn valid_oracle_signature_can_be_relayed_without_relayer_auth() {
     let payload = client.oracle_payload(&asset, &price, &timestamp);
     let signature = sign(&env, &keypair, &payload);
 
-    env.mock_auths(&[]);
-    client.set_price(
-        &client.get_admin().unwrap(),
-        &asset,
-        &price,
-        &timestamp,
-        &signature,
-    );
+    env.mock_auths(&[MockAuth {
+        address: &relayer,
+        invoke: &MockAuthInvoke {
+            contract: &id,
+            fn_name: "set_price",
+            args: (
+                relayer.clone(),
+                asset.clone(),
+                price,
+                timestamp,
+                signature.clone(),
+            )
+                .into_val(&env),
+            sub_invokes: &[],
+        },
+    }]);
+    client.set_price(&relayer, &asset, &price, &timestamp, &signature);
 
     let record = client.get_price_record(&asset).unwrap();
     assert_eq!(record.price, price);

@@ -180,7 +180,7 @@ fn operation_strategy() -> impl Strategy<Value = Operation> {
         prop::sample::select(&[2_500i128, 5_000, 7_500]).prop_map(Operation::SetCloseFactor);
     let incentive = prop::sample::select(&[0i128, 1_000, 2_000]).prop_map(Operation::SetIncentive);
     let threshold =
-        prop::sample::select(&[5_000i128, 8_000, 10_000]).prop_map(Operation::SetThreshold);
+        prop::sample::select(&[7_600i128, 8_000, 9_500]).prop_map(Operation::SetThreshold);
     let insurance =
         prop::sample::select(&[0i128, 1_000, 5_000]).prop_map(Operation::SetInsuranceShare);
     prop::strategy::Union::new_weighted(alloc::vec![
@@ -493,6 +493,22 @@ impl Model {
             );
             return Ok(());
         }
+        // Solvency check mirrors `withdraw` -> `assert_position_healthy`
+        // against the user's accrued effective debt at `self.now`.
+        let new_col = self.users[user].collateral - amount;
+        let effective_debt =
+            debt::effective_debt(&self.users[user].position, self.now, BORROW_RATE_BPS)
+                .expect("bounded model inputs cannot overflow effective_debt");
+        if effective_debt > 0 {
+            let max_debt = new_col * self.threshold_bps / BPS_DENOM;
+            if effective_debt > max_debt {
+                prop_assert!(
+                    matches!(res, Err(Ok(LendingError::InsufficientCollateral))),
+                    "insolvent withdrawal must fail with InsufficientCollateral, got {res:?}"
+                );
+                return Ok(());
+            }
+        }
         let new_balance = match res {
             Ok(Ok(b)) => b,
             Ok(Err(conv)) => {
@@ -509,7 +525,7 @@ impl Model {
                 return Err(TestCaseError::fail(format!("withdraw trapped: {invoke:?}")))
             }
         };
-        self.users[user].collateral -= amount;
+        self.users[user].collateral = new_col;
         self.sum_collateral -= amount;
         self.total_deposits -= amount;
         prop_assert_eq!(new_balance, self.users[user].collateral);
@@ -543,10 +559,10 @@ impl Model {
         let settled = self.settle_user(user);
         let new_principal = settled.principal + amount;
 
-        // Solvency gate mirrors `assert_borrow_solvent`: the *constant*
-        // LIQUIDATION_THRESHOLD_BPS (8000), not the governable threshold, and
-        // effective debt equals principal because last_update == now.
-        let weighted_collateral = self.users[user].collateral * LIQUIDATION_THRESHOLD_BPS;
+        // Solvency gate mirrors `assert_borrow_solvent`: uses the governed
+        // max LTV (default DEFAULT_MAX_LTV_BPS = 7500), not the liquidation
+        // threshold, and effective debt equals principal because last_update == now.
+        let weighted_collateral = self.users[user].collateral * DEFAULT_MAX_LTV_BPS;
         let required_collateral = HEALTH_FACTOR_SCALE * new_principal;
         let insolvent = weighted_collateral < required_collateral;
 
@@ -672,9 +688,11 @@ impl Model {
         // Everything below mirrors `liquidate`: the borrower's position is
         // settled (and saved) even when the liquidation is later rejected.
         let collateral = self.users[borrower].collateral;
+        let prev_principal = self.users[borrower].position.principal;
         self.touch(self.now);
         let settled = self.settle_user(borrower);
         let debt = settled.principal;
+        let accrued_interest = debt - prev_principal;
         self.set_position(borrower, settled.principal);
 
         if debt <= 0 {
@@ -738,11 +756,13 @@ impl Model {
         };
         prop_assert_eq!(repaid, actual_repay, "liquidate repaid amount");
 
-        // Seized collateral leaves the books while TotalDeposits stays put →
-        // the reserve grows; TotalDebt is not updated by liquidate.
+        // Mirrors `execute_single_asset_liquidation`: seized collateral is
+        // deducted from both the borrower and TotalDeposits, and TotalDebt
+        // adds accrued_interest and subtracts actual_repay.
         self.users[borrower].collateral -= final_seized;
         self.sum_collateral -= final_seized;
-        self.reserve += final_seized;
+        self.total_deposits -= final_seized;
+        self.total_debt = self.total_debt + accrued_interest - actual_repay;
         self.insurance_fund -= insurance_drawn;
         self.bad_debt += residual;
         self.set_position(borrower, debt - actual_repay);
@@ -959,7 +979,6 @@ fn setup_case() -> (
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main"]
 fn stateful_lifecycle_invariants_hold_across_generated_sequences() {
     let cases = state_cases();
     let seed = state_seed();
