@@ -19,8 +19,11 @@ fn setup_with_params(
     let admin = Address::generate(&env);
     let user = Address::generate(&env);
 
-    // Initialize the contract
+    // Initialize the contract and allow borrowing up to 80% LTV so tests can
+    // exercise the 80%-utilization kink point directly.
     client.initialize(&admin);
+    client.set_liquidation_threshold_bps(&8_500);
+    client.set_max_ltv_bps(&8_000);
 
     // Set custom rate parameters
     env.as_contract(&id, || {
@@ -31,7 +34,6 @@ fn setup_with_params(
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
 fn test_smoothing_disabled_by_default() {
     let params = RateParams::default(); // max_rate_change_per_ledger_bps = i128::MAX
     let (env, client, _admin, user) = setup_with_params(params);
@@ -63,7 +65,6 @@ fn test_smoothing_disabled_by_default() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
 fn test_rate_smoothing_monotonic_convergence() {
     let params = RateParams {
         max_rate_change_per_ledger_bps: 50, // Max 50 bps change per ledger
@@ -85,7 +86,8 @@ fn test_rate_smoothing_monotonic_convergence() {
     // reads on subsequent ledgers then smooth toward the target in effect
     // at read time.
     client.borrow(&user, &8_000);
-    let base_rate = env.as_contract(&client.address, || crate::current_borrow_rate(&env));
+    let base_rate = client.get_rate_smoothing_state().current_rate_bps;
+    assert_eq!(base_rate, 100);
 
     // One ledger later, the cached rate must have moved *toward* the
     // 80%-utilization target (1700) by at most the configured per-ledger
@@ -118,7 +120,6 @@ fn test_rate_smoothing_monotonic_convergence() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
 fn test_spike_and_revert() {
     let params = RateParams {
         max_rate_change_per_ledger_bps: 50,

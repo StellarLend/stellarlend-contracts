@@ -196,44 +196,37 @@ mod interest_rate_regression {
 
     // ── compute_borrow_rate: failure / overflow paths ──────────────────────
 
-    /// A multiplier so large it overflows `utilization × multiplier` → `Overflow`
-    /// instead of panicking. Utilization and kink must stay inside
-    /// `0..=BPS_DENOM`: the value-range guard runs first, so an out-of-range
-    /// utilization would return `OutOfRange` and never exercise the arithmetic
-    /// failure the test is about.
+    /// A multiplier exceeding `MAX_RATE_SLOPE_BPS` (which would otherwise
+    /// overflow `utilization × multiplier`) is rejected with `OutOfRange`
+    /// by `RateParams::validate()` instead of panicking.
     #[test]
-    #[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
     fn multiplier_overflow_returns_error_not_panic() {
         let p = RateParams {
             multiplier_bps: i128::MAX,
             kink_utilization_bps: BPS_DENOM,
             ..RateParams::default()
         };
-        // 10_000 × i128::MAX cannot be represented, so `checked_mul` reports it.
         assert_eq!(
             compute_borrow_rate(BPS_DENOM, &p),
-            Err(RateModelError::Overflow)
+            Err(RateModelError::OutOfRange)
         );
     }
 
-    /// Jump multiplier overflow is caught in the post-kink branch.
+    /// An excessive jump multiplier is rejected with `OutOfRange` before arithmetic.
     #[test]
-    #[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
     fn jump_multiplier_overflow_returns_error_not_panic() {
         let p = RateParams {
             jump_multiplier_bps: i128::MAX,
             ..RateParams::default()
         };
-        // Utilization above kink triggers jump calculation.
         assert_eq!(
             compute_borrow_rate(9_000, &p),
-            Err(RateModelError::Overflow)
+            Err(RateModelError::OutOfRange)
         );
     }
 
-    /// Surcharge multiplication overflow is caught and returns `Overflow`.
+    /// An excessive surcharge slope is rejected with `OutOfRange` before arithmetic.
     #[test]
-    #[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
     fn surcharge_slope_overflow_returns_error_not_panic() {
         let p = RateParams {
             surcharge_kink_bps: 0,
@@ -242,7 +235,7 @@ mod interest_rate_regression {
         };
         assert_eq!(
             compute_borrow_rate(10_000, &p),
-            Err(RateModelError::Overflow)
+            Err(RateModelError::OutOfRange)
         );
     }
 

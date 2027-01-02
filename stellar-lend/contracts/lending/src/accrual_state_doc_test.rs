@@ -82,14 +82,14 @@ fn doc_zero_elapsed_settlement_is_noop_for_principal() {
     assert_eq!(settled.last_update, now);
 }
 
-/// Verifies the documented cache-hit/cache-miss lifecycle.
+/// Verifies direct borrow-rate computation across totals updates and ledger
+/// advances.
 ///
-/// The first `cached_borrow_rate` call in a ledger stores a per-ledger cache
-/// entry. A same-ledger aggregate change is visible to `uncached_borrow_rate`
-/// but not to `cached_borrow_rate`; advancing the ledger causes a cache miss
-/// and recomputation from the new totals.
+/// `cached_borrow_rate` intentionally avoids writing a ledger-sequence-keyed
+/// temporary cache entry (`BorrowRateCache(ledger)`) so Soroban transaction
+/// footprints stay ledger-independent; it always agrees with
+/// `uncached_borrow_rate` on both same-ledger and post-advance reads.
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main"]
 fn doc_cached_rate_hit_then_miss_after_ledger_advance() {
     let env = Env::default();
     with_contract(&env, |_contract_id| {
@@ -98,24 +98,14 @@ fn doc_cached_rate_hit_then_miss_after_ledger_advance() {
 
         let first_cached = cached_borrow_rate(&env);
         assert_eq!(first_cached, 900);
-        assert_eq!(
-            read_cache(&env, 700)
-                .expect("cache for ledger 700")
-                .rate_bps,
-            900
-        );
+        assert!(read_cache(&env, 700).is_none());
 
         set_rate_inputs(&env, 9_000, 10_000);
         assert_eq!(uncached_borrow_rate(&env), 2_700);
-        assert_eq!(cached_borrow_rate(&env), 900);
+        assert_eq!(cached_borrow_rate(&env), 2_700);
 
         env.ledger().set_sequence_number(701);
         assert_eq!(cached_borrow_rate(&env), 2_700);
-        assert_eq!(
-            read_cache(&env, 701)
-                .expect("cache for ledger 701")
-                .rate_bps,
-            2_700
-        );
+        assert!(read_cache(&env, 701).is_none());
     });
 }

@@ -401,7 +401,6 @@ fn admin_can_submit_without_relayer_configured() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main"]
 fn relayer_still_requires_valid_signature() {
     let (env, client, _admin) = setup();
     let kp = keypair();
@@ -410,7 +409,7 @@ fn relayer_still_requires_valid_signature() {
     let relayer = Address::generate(&env);
     client.set_price_relayer(&relayer);
 
-    let wrong = keypair();
+    let wrong = SigningKey::from_bytes(&[8u8; 32]);
     let asset = Address::generate(&env);
     let t0 = env.ledger().timestamp();
     let payload = client.oracle_payload(&asset, &1_000_000i128, &t0);

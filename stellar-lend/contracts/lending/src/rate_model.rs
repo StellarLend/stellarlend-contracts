@@ -457,22 +457,21 @@ mod tests {
         assert_eq!(rate, 1_700);
     }
 
-    /// An extremely large multiplier_bps combined with a valid (in-range)
-    /// utilization causes an i128 overflow in the intermediate product.  The
-    /// function must return Err(RateModelError::Overflow) instead of panicking.
+    /// An extremely large multiplier_bps exceeds `MAX_RATE_SLOPE_BPS` and is
+    /// rejected up front by `RateParams::validate()` with `RateModelError::OutOfRange`
+    /// before intermediate multiplication can overflow or panic.
     #[test]
-    #[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
     fn test_compute_borrow_rate_overflow_returns_error() {
         let params = RateParams {
-            // Large multiplier × large utilization overflows the intermediate product.
+            // Exceeds MAX_RATE_SLOPE_BPS; rejected by parameter validation before arithmetic.
             multiplier_bps: i128::MAX,
             ..RateParams::default()
         };
         let result = compute_borrow_rate(10_000, &params);
         assert_eq!(
             result,
-            Err(RateModelError::Overflow),
-            "Expected Overflow error for out-of-range params, got {:?}",
+            Err(RateModelError::OutOfRange),
+            "Expected OutOfRange error for out-of-range params, got {:?}",
             result
         );
     }
@@ -524,20 +523,20 @@ mod tests {
         );
     }
 
-    /// jump_multiplier_bps overflows when utilization is above the kink.
+    /// An extreme `jump_multiplier_bps` exceeds `MAX_RATE_SLOPE_BPS` and is
+    /// rejected with `RateModelError::OutOfRange` before arithmetic runs.
     #[test]
-    #[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
     fn test_compute_borrow_rate_jump_overflow_returns_error() {
         let params = RateParams {
             jump_multiplier_bps: i128::MAX,
             ..RateParams::default()
         };
-        // Utilization above kink triggers the jump branch.
+        // Utilization above kink; parameter validation catches the excessive slope first.
         let result = compute_borrow_rate(9_000, &params);
         assert_eq!(
             result,
-            Err(RateModelError::Overflow),
-            "Expected Overflow error in jump branch, got {:?}",
+            Err(RateModelError::OutOfRange),
+            "Expected OutOfRange error in jump branch, got {:?}",
             result
         );
     }

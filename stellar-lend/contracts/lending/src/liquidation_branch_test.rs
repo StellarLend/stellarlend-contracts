@@ -83,18 +83,17 @@ mod liquidation_branch_tests {
         (debt_asset, col_asset)
     }
 
-    /// Deposit 1_000, borrow 790 (79% LTV — passes health check).
-    /// Advance ~116 days so interest pushes HF below 10 000.
+    /// Deposit 1_000, borrow 750 (75% LTV — passes DEFAULT_MAX_LTV_BPS check).
+    /// Advance ~1.58 years so interest pushes HF below 10 000.
     /// Passing the full principal triggers the close-factor cap: actual_repay = settled/2.
     #[test]
-    #[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
     fn test_close_factor_cap_applied_when_amount_exceeds_half_debt() {
         let (env, client) = setup();
         let borrower = Address::generate(&env);
         let liquidator = Address::generate(&env);
-        const ELAPSED: u64 = 10_000_000;
+        const ELAPSED: u64 = 50_000_000;
 
-        make_undercollateralised(&env, &client, &borrower, 1_000, 790, ELAPSED);
+        make_undercollateralised(&env, &client, &borrower, 1_000, 750, ELAPSED);
 
         let hf = client.get_health_factor(&borrower);
         assert!(hf < 10_000, "expected liquidatable position; hf={hf}");
@@ -131,19 +130,18 @@ mod liquidation_branch_tests {
         assert_eq!(col_after, 1_000 - seized);
     }
 
-    /// Deposit 100, borrow 79 (79% LTV).
-    /// Advance ~27 years so interest balloons the debt.
+    /// Deposit 100, borrow 75 (75% LTV).
+    /// Advance ~31.7 years so interest balloons the debt.
     /// Passing the fully-settled debt triggers both the close-factor cap (50%)
     /// and the seizure clamp (incentivized collateral > available).
     #[test]
-    #[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
     fn test_seizure_clamp_when_incentive_exceeds_available_collateral() {
         let (env, client) = setup();
         let borrower = Address::generate(&env);
         let liquidator = Address::generate(&env);
-        const ELAPSED: u64 = 850_000_000;
+        const ELAPSED: u64 = 1_000_000_000;
 
-        make_undercollateralised(&env, &client, &borrower, 100, 79, ELAPSED);
+        make_undercollateralised(&env, &client, &borrower, 100, 75, ELAPSED);
 
         let (debt_asset, collateral_asset) = setup_tokens(
             &env,
@@ -177,19 +175,18 @@ mod liquidation_branch_tests {
         assert_eq!(client.get_position(&borrower).collateral, 0);
     }
 
-    /// Deposit 200, borrow 158 (79% LTV).
-    /// Advance ~27 years so interest balloons debt enough to trigger the
+    /// Deposit 200, borrow 150 (75% LTV).
+    /// Advance ~31.7 years so interest balloons debt enough to trigger the
     /// close-factor cap.  Round 1 drains all collateral (clamped).
     /// Round 2 still succeeds because hf=0 (no collateral, remaining debt).
     #[test]
-    #[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
     fn test_sequential_partial_liquidations_reduce_debt_cumulatively() {
         let (env, client) = setup();
         let borrower = Address::generate(&env);
         let liquidator = Address::generate(&env);
-        const ELAPSED: u64 = 850_000_000;
+        const ELAPSED: u64 = 1_000_000_000;
 
-        make_undercollateralised(&env, &client, &borrower, 200, 158, ELAPSED);
+        make_undercollateralised(&env, &client, &borrower, 200, 150, ELAPSED);
 
         let (debt_asset, collateral_asset) = setup_tokens(
             &env,

@@ -151,13 +151,19 @@ fn configure_oracle_prices(
     let keypair = oracle_keypair();
     let pubkey = BytesN::from_array(env, &keypair.verifying_key().to_bytes());
     client.set_oracle_pubkey(&pubkey);
-    set_signed_price(env, client, admin, &keypair, collateral_asset, 2_000);
-    set_signed_price(env, client, admin, &keypair, debt_asset, 1_000);
+    set_signed_price(
+        env,
+        client,
+        admin,
+        &keypair,
+        collateral_asset,
+        ORACLE_PRICE_SCALE,
+    );
+    set_signed_price(env, client, admin, &keypair, debt_asset, ORACLE_PRICE_SCALE);
     keypair
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
 fn borrow_accepts_price_exactly_at_max_age() {
     let (env, client, contract_id, admin, user) = setup();
     let collateral_asset = Address::generate(&env);
@@ -183,7 +189,14 @@ fn borrow_rejects_when_collateral_price_is_just_stale() {
 
     client.deposit(&user, &1_000);
     advance_time(&env, DEFAULT_ORACLE_MAX_AGE_SECS + 1);
-    set_signed_price(&env, &client, &admin, &keypair, &debt_asset, 1_000);
+    set_signed_price(
+        &env,
+        &client,
+        &admin,
+        &keypair,
+        &debt_asset,
+        ORACLE_PRICE_SCALE,
+    );
 
     let result = client.try_borrow(&user, &100);
     assert!(matches!(
@@ -203,7 +216,14 @@ fn borrow_rejects_when_debt_price_is_just_stale() {
 
     client.deposit(&user, &1_000);
     advance_time(&env, DEFAULT_ORACLE_MAX_AGE_SECS + 1);
-    set_signed_price(&env, &client, &admin, &keypair, &collateral_asset, 2_000);
+    set_signed_price(
+        &env,
+        &client,
+        &admin,
+        &keypair,
+        &collateral_asset,
+        ORACLE_PRICE_SCALE,
+    );
 
     let result = client.try_borrow(&user, &100);
     assert!(matches!(
@@ -277,7 +297,14 @@ fn liquidate_rejects_when_collateral_price_is_just_stale() {
         );
     });
     advance_time(&env, DEFAULT_ORACLE_MAX_AGE_SECS + 1);
-    set_signed_price(&env, &client, &admin, &keypair, &debt_asset, 1_000);
+    set_signed_price(
+        &env,
+        &client,
+        &admin,
+        &keypair,
+        &debt_asset,
+        ORACLE_PRICE_SCALE,
+    );
 
     let result = client.try_liquidate(&liquidator, &user, &debt_asset, &collateral_asset, &45);
     assert!(matches!(
@@ -311,7 +338,14 @@ fn liquidate_rejects_when_debt_price_is_just_stale() {
         );
     });
     advance_time(&env, DEFAULT_ORACLE_MAX_AGE_SECS + 1);
-    set_signed_price(&env, &client, &admin, &keypair, &collateral_asset, 2_000);
+    set_signed_price(
+        &env,
+        &client,
+        &admin,
+        &keypair,
+        &collateral_asset,
+        ORACLE_PRICE_SCALE,
+    );
 
     let result = client.try_liquidate(&liquidator, &user, &debt_asset, &collateral_asset, &45);
     assert!(matches!(

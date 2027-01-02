@@ -1281,7 +1281,7 @@ impl LendingContract {
     // Read the configured per-asset max oracle age, if set.
     pub fn get_oracle_max_age(env: Env, asset: Address) -> Option<u64> {
         env.storage()
-            .persistent()
+            .instance()
             .get(&DataKey::OracleMaxAge(asset))
     }
 
@@ -2606,8 +2606,18 @@ impl LendingContract {
 
         let old = Self::get_rate_params(env.clone());
         let now = env.ledger().timestamp();
-        let old_rate = current_borrow_rate(&env);
-        let checkpoint_index = touch_borrow_index(&env, now, old_rate);
+        let total_debt: i128 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::TotalDebt)
+            .unwrap_or(0);
+        let checkpoint_index = if total_debt > 0 {
+            let old_rate = current_borrow_rate(&env);
+            touch_borrow_index(&env, now, old_rate)
+        } else {
+            debt::save_last_index_update(&env, now);
+            load_borrow_index(&env)
+        };
 
         env.storage().instance().set(&DataKey::RateParams, &params);
         RateParamsUpdated {
