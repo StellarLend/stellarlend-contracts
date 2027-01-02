@@ -35,6 +35,8 @@ pub use flash_loan::{
 pub(crate) use flash_loan::require_no_active_flash_loan;
 
 #[cfg(test)]
+mod test_helpers;
+#[cfg(test)]
 mod adversarial_scenarios_test;
 #[cfg(test)]
 mod event_schema_versioning_test;
@@ -5531,13 +5533,14 @@ pub(crate) mod test {
     }
 
     #[test]
-    #[ignore = "TODO(ci): re-enable â€” fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
     fn test_health_factor_exactly_one() {
         let (_env, client, _admin, user) = setup();
         let col: i128 = 100;
         let debt: i128 = col * LIQUIDATION_THRESHOLD_BPS / HEALTH_FACTOR_SCALE;
-        client.deposit(&user, &col);
+        let initial_col = test_helpers::collateral_for(debt);
+        client.deposit(&user, &initial_col);
         client.borrow(&user, &debt);
+        client.withdraw(&user, &(initial_col - col));
         let hf = client.get_health_factor(&user);
         assert_eq!(hf, HEALTH_FACTOR_SCALE);
     }
@@ -5596,8 +5599,6 @@ pub(crate) mod test {
     }
 
     #[test]
-    #[should_panic(expected = "Unauthorized")]
-    #[ignore = "TODO(ci): re-enable â€” fails on main with LendingError::Unauthorized (#1003); fixture out of date"]
     fn test_random_caller_cannot_set_emergency_state() {
         let env2 = Env::default();
         let id2 = env2.register(LendingContract, ());
@@ -5615,7 +5616,10 @@ pub(crate) mod test {
                 sub_invokes: &[],
             },
         }]);
-        client2.set_emergency_state(&attacker, &EmergencyState::Shutdown);
+        assert_eq!(
+            client2.try_set_emergency_state(&attacker, &EmergencyState::Shutdown),
+            Err(Ok(LendingError::Unauthorized))
+        );
     }
 
     #[test]

@@ -313,16 +313,16 @@ fn e2e_post_liquidation_invariants_no_value_created() {
 /// A position whose health factor is exactly 1.0 is at the liquidation
 /// threshold — any price tick down makes it liquidatable.
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::LtvExceeded (#2019); fixture out of date"]
 fn e2e_exactly_at_liquidation_threshold() {
     let (env, client, id, _, borrower, _, asset_col, asset_dbt) = setup();
 
-    // asset_col: liq-threshold = 8_000 bps
-    // Deposit 10_000 col @ $1.00, borrow X dbt @ $1.00 such that HF = 10_000 exactly.
-    // HF = (col * liq_threshold) / debt = (10_000 * 8_000) / debt = 10_000
-    // → debt = 8_000
-    client.deposit_collateral_asset(&borrower, &asset_col, &10_000i128);
+    // asset_col: ltv = 7_500 bps, liq-threshold = 8_000 bps
+    // Deposit enough collateral to borrow 8_000 under 75% LTV, borrow 8_000,
+    // then withdraw down to 10_000 collateral so HF = (10_000 * 8_000) / 8_000 = 10_000.
+    let initial_col = crate::test_helpers::collateral_for_ltv(8_000, 7_500);
+    client.deposit_collateral_asset(&borrower, &asset_col, &initial_col);
     client.borrow_asset(&borrower, &asset_dbt, &8_000i128);
+    client.withdraw_asset(&borrower, &asset_col, &(initial_col - 10_000));
 
     let hf = client.get_cross_health_factor(&borrower);
     // Due to integer math the result is 10_000 exactly (no remainder)

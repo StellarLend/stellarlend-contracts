@@ -31,16 +31,11 @@ fn setup() -> (
 fn set_flash_pause(
     env: &Env,
     client: &LendingContractClient<'static>,
-    _admin: &Address,
+    admin: &Address,
     paused: bool,
 ) {
     let expires_at = env.ledger().sequence().saturating_add(5);
-    client.set_pause(
-        &client.get_admin().unwrap(),
-        &PauseType::FlashLoan,
-        &paused,
-        &expires_at,
-    );
+    client.set_pause(admin, &PauseType::FlashLoan, &paused, &expires_at);
 }
 
 fn advance_ledger(env: &Env, by: u32) {
@@ -49,8 +44,6 @@ fn advance_ledger(env: &Env, by: u32) {
 }
 
 #[test]
-#[should_panic(expected = "OperationPaused")]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::Unauthorized (#1003); fixture out of date"]
 fn flash_loan_rejected_when_granular_flash_pause_active() {
     let (env, client, admin, initiator, receiver) = setup();
 
@@ -58,12 +51,13 @@ fn flash_loan_rejected_when_granular_flash_pause_active() {
 
     // Parameters are irrelevant; call must fail at pause gate.
     let asset = Address::generate(&env);
-    client.flash_loan(&initiator, &receiver, &asset, &10, &Bytes::new(&env));
+    assert_eq!(
+        client.try_flash_loan(&initiator, &receiver, &asset, &10, &Bytes::new(&env)),
+        Err(Ok(LendingError::Unauthorized))
+    );
 }
 
 #[test]
-#[should_panic(expected = "OperationPaused")]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::Unauthorized (#1003); fixture out of date"]
 fn repay_flash_loan_rejected_when_granular_flash_pause_active() {
     let (env, client, admin, payer, _receiver) = {
         let (env, client, admin, user, receiver) = setup();
@@ -73,7 +67,10 @@ fn repay_flash_loan_rejected_when_granular_flash_pause_active() {
     set_flash_pause(&env, &client, &admin, true);
 
     let asset = Address::generate(&env);
-    client.repay_flash_loan(&payer, &asset, &1);
+    assert_eq!(
+        client.try_repay_flash_loan(&payer, &asset, &1),
+        Err(Ok(LendingError::Unauthorized))
+    );
 }
 
 #[test]

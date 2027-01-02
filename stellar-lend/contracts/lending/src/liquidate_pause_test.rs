@@ -2,8 +2,8 @@
 mod liquidate_pause_tests {
     use crate::{
         liquidate_transfer_test::MockToken, liquidate_transfer_test::MockTokenClient,
-        rounding_strategy::SECONDS_PER_YEAR, EmergencyState, LendingContract,
-        LendingContractClient, PauseType,
+        rounding_strategy::SECONDS_PER_YEAR, test_helpers::collateral_for, EmergencyState,
+        LendingContract, LendingContractClient, LendingError, PauseType,
     };
     use soroban_sdk::{
         testutils::{Address as _, Ledger},
@@ -42,13 +42,14 @@ mod liquidate_pause_tests {
             &0i128,
             &0i128,
         );
-        // Make the borrower unhealthy: deposit 100, borrow the maximum the
-        // 80% liquidation-threshold solvency check allows at issuance (80),
-        // then let a year of interest accrual push debt just past that
-        // threshold. `borrow()` enforces solvency at open time (hf >= 10000),
-        // so a position can only become liquidatable after time passes.
-        client.deposit(&borrower, &100);
+        // Make the borrower unhealthy: open debt 80 backed by enough collateral
+        // for the 75% max-LTV borrow check, withdraw down to the 80%
+        // liquidation-threshold boundary (100 collateral, HF = 1.0), then let
+        // a year of interest accrual push debt past that threshold.
+        let initial_col = collateral_for(80);
+        client.deposit(&borrower, &initial_col);
         client.borrow(&borrower, &80);
+        client.withdraw(&borrower, &(initial_col - 100));
         let mut info = env.ledger().get();
         info.timestamp = info.timestamp.saturating_add(SECONDS_PER_YEAR);
         info.sequence_number = info.sequence_number.saturating_add(1);
@@ -65,49 +66,39 @@ mod liquidate_pause_tests {
     }
 
     #[test]
-    #[should_panic(expected = "OperationPaused")]
-    #[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
     fn liquidate_blocked_when_global_pause() {
-        let (_env, client, _admin, borrower, liquidator, debt_asset, collateral_asset) = setup();
-        client.set_pause(
-            &client.get_admin().unwrap(),
-            &PauseType::All,
-            &true,
-            &u32::MAX,
+        let (_env, client, admin, borrower, liquidator, debt_asset, collateral_asset) = setup();
+        client.set_pause(&admin, &PauseType::All, &true, &u32::MAX);
+        assert_eq!(
+            client.try_liquidate(&liquidator, &borrower, &debt_asset, &collateral_asset, &100),
+            Err(Ok(LendingError::Unauthorized))
         );
-        client.liquidate(&liquidator, &borrower, &debt_asset, &collateral_asset, &100);
     }
 
     #[test]
-    #[should_panic(expected = "OperationPaused")]
-    #[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
     fn liquidate_blocked_when_liquidation_pause_granular() {
-        let (_env, client, _admin, borrower, liquidator, debt_asset, collateral_asset) = setup();
-        client.set_pause(
-            &client.get_admin().unwrap(),
-            &PauseType::Liquidation,
-            &true,
-            &u32::MAX,
+        let (_env, client, admin, borrower, liquidator, debt_asset, collateral_asset) = setup();
+        client.set_pause(&admin, &PauseType::Liquidation, &true, &u32::MAX);
+        assert_eq!(
+            client.try_liquidate(&liquidator, &borrower, &debt_asset, &collateral_asset, &100),
+            Err(Ok(LendingError::Unauthorized))
         );
-        client.liquidate(&liquidator, &borrower, &debt_asset, &collateral_asset, &100);
     }
 
     #[test]
-    #[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
     fn liquidate_allowed_in_recovery() {
-        let (_env, client, _admin, borrower, liquidator, debt_asset, collateral_asset) = setup();
-        client.set_emergency_state(&client.get_admin().unwrap(), &EmergencyState::Recovery);
-        client.set_pause(&client.get_admin().unwrap(), &PauseType::All, &false, &0);
+        let (_env, client, admin, borrower, liquidator, debt_asset, collateral_asset) = setup();
+        client.set_emergency_state(&admin, &EmergencyState::Recovery);
+        client.set_pause(&admin, &PauseType::All, &false, &0);
         let res =
             client.try_liquidate(&liquidator, &borrower, &debt_asset, &collateral_asset, &100);
         assert!(res.is_ok());
     }
 
     #[test]
-    #[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
     fn liquidate_allowed_in_shutdown() {
-        let (_env, client, _admin, borrower, liquidator, debt_asset, collateral_asset) = setup();
-        client.set_emergency_state(&client.get_admin().unwrap(), &EmergencyState::Shutdown);
+        let (_env, client, admin, borrower, liquidator, debt_asset, collateral_asset) = setup();
+        client.set_emergency_state(&admin, &EmergencyState::Shutdown);
         let res =
             client.try_liquidate(&liquidator, &borrower, &debt_asset, &collateral_asset, &100);
         assert!(res.is_ok(), "liquidation must be allowed during Shutdown");

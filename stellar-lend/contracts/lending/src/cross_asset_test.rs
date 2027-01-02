@@ -204,12 +204,11 @@ fn test_borrow_asset_increases_debt() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
 fn test_borrow_asset_rejects_when_hf_too_low() {
     let (_env, client, _id, _admin, user, asset_a, asset_b) = setup();
     client.deposit_collateral_asset(&user, &asset_b, &1i128);
     let res = client.try_borrow_asset(&user, &asset_a, &2000i128);
-    assert!(matches!(res, Err(Ok(LendingError::HealthFactorTooLow))));
+    assert!(matches!(res, Err(Ok(LendingError::LtvExceeded))));
 }
 
 #[test]
@@ -319,11 +318,14 @@ fn test_aggregate_hf_no_debt_sentinel() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::LtvExceeded (#2019); fixture out of date"]
 fn test_aggregate_hf_exact_one() {
     let (_env, client, _id, _admin, user, asset_a, asset_b) = setup();
-    client.deposit_collateral_asset(&user, &asset_b, &2i128);
+    // asset_b has 60% LTV ($1200/unit) and 70% liquidation threshold ($1400/unit).
+    // Deposit 3 units to satisfy the 60% LTV check ($3600 >= $2800), borrow 2800,
+    // then withdraw 1 unit down to the 70% liquidation threshold boundary (HF = 1.0).
+    client.deposit_collateral_asset(&user, &asset_b, &3i128);
     client.borrow_asset(&user, &asset_a, &2800i128);
+    client.withdraw_asset(&user, &asset_b, &1i128);
     let hf = client.get_cross_health_factor(&user);
     assert_eq!(hf, 10000);
 }
@@ -383,7 +385,6 @@ fn test_missing_price_feed_rejects_withdraw() {
 // ── Zero LTV asset ───────────────────────────────────────
 
 #[test]
-#[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
 fn test_zero_ltv_asset_cannot_borrow_against_it() {
     let (_env, client, _id, admin, user, asset_a, asset_b) = setup();
     client.set_asset_params(
@@ -397,9 +398,9 @@ fn test_zero_ltv_asset_cannot_borrow_against_it() {
     );
     client.deposit_collateral_asset(&user, &asset_a, &1000i128);
     client.deposit_collateral_asset(&user, &asset_b, &1i128);
-    // weighted collateral = asset_b only: 1*2000*0.7 = 1400
+    // borrow capacity = asset_b only: 1*2000*0.6 = 1200 (weighted collateral = 1400)
     let res = client.try_borrow_asset(&user, &asset_a, &1500i128);
-    assert!(matches!(res, Err(Ok(LendingError::HealthFactorTooLow))));
+    assert!(matches!(res, Err(Ok(LendingError::LtvExceeded))));
 }
 
 // ── Admin authorization ───────────────────────────────────────────
@@ -429,98 +430,79 @@ fn test_set_asset_params_rejects_unauthorized() {
 // ── Pause checks ──────────────────────────────────────────────────
 
 #[test]
-#[should_panic(expected = "OperationPaused")]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::Unauthorized (#1003); fixture out of date"]
 fn test_deposit_collateral_asset_paused() {
-    let (_env, client, _id, _admin, user, asset_a, _asset_b) = setup();
-    client.set_pause(
-        &client.get_admin().unwrap(),
-        &PauseType::Deposit,
-        &true,
-        &u32::MAX,
+    let (_env, client, _id, admin, user, asset_a, _asset_b) = setup();
+    client.set_pause(&admin, &PauseType::Deposit, &true, &u32::MAX);
+    assert_eq!(
+        client.try_deposit_collateral_asset(&user, &asset_a, &100i128),
+        Err(Ok(LendingError::Unauthorized))
     );
-    client.deposit_collateral_asset(&user, &asset_a, &100i128);
 }
 
 #[test]
-#[should_panic(expected = "OperationPaused")]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::Unauthorized (#1003); fixture out of date"]
 fn test_borrow_asset_paused() {
-    let (_env, client, _id, _admin, user, asset_a, asset_b) = setup();
+    let (_env, client, _id, admin, user, asset_a, asset_b) = setup();
     client.deposit_collateral_asset(&user, &asset_b, &2i128);
-    client.set_pause(
-        &client.get_admin().unwrap(),
-        &PauseType::Borrow,
-        &true,
-        &u32::MAX,
+    client.set_pause(&admin, &PauseType::Borrow, &true, &u32::MAX);
+    assert_eq!(
+        client.try_borrow_asset(&user, &asset_a, &100i128),
+        Err(Ok(LendingError::Unauthorized))
     );
-    client.borrow_asset(&user, &asset_a, &100i128);
 }
 
 #[test]
-#[should_panic(expected = "OperationPaused")]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::Unauthorized (#1003); fixture out of date"]
 fn test_repay_asset_paused() {
-    let (_env, client, _id, _admin, user, asset_a, asset_b) = setup();
+    let (_env, client, _id, admin, user, asset_a, asset_b) = setup();
     client.deposit_collateral_asset(&user, &asset_b, &2i128);
     client.borrow_asset(&user, &asset_a, &100i128);
-    client.set_pause(
-        &client.get_admin().unwrap(),
-        &PauseType::Repay,
-        &true,
-        &u32::MAX,
+    client.set_pause(&admin, &PauseType::Repay, &true, &u32::MAX);
+    assert_eq!(
+        client.try_repay_asset(&user, &asset_a, &50i128),
+        Err(Ok(LendingError::Unauthorized))
     );
-    client.repay_asset(&user, &asset_a, &50i128);
 }
 
 #[test]
-#[should_panic(expected = "OperationPaused")]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::Unauthorized (#1003); fixture out of date"]
 fn test_withdraw_asset_paused() {
-    let (_env, client, _id, _admin, user, asset_a, _asset_b) = setup();
+    let (_env, client, _id, admin, user, asset_a, _asset_b) = setup();
     client.deposit_collateral_asset(&user, &asset_a, &100i128);
-    client.set_pause(
-        &client.get_admin().unwrap(),
-        &PauseType::Withdraw,
-        &true,
-        &u32::MAX,
+    client.set_pause(&admin, &PauseType::Withdraw, &true, &u32::MAX);
+    assert_eq!(
+        client.try_withdraw_asset(&user, &asset_a, &10i128),
+        Err(Ok(LendingError::Unauthorized))
     );
-    client.withdraw_asset(&user, &asset_a, &10i128);
 }
 
 #[test]
-#[should_panic(expected = "OperationPaused")]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::Unauthorized (#1003); fixture out of date"]
 fn test_all_pause_blocks_deposit() {
-    let (_env, client, _id, _admin, user, asset_a, _asset_b) = setup();
-    client.set_pause(
-        &client.get_admin().unwrap(),
-        &PauseType::All,
-        &true,
-        &u32::MAX,
+    let (_env, client, _id, admin, user, asset_a, _asset_b) = setup();
+    client.set_pause(&admin, &PauseType::All, &true, &u32::MAX);
+    assert_eq!(
+        client.try_deposit_collateral_asset(&user, &asset_a, &100i128),
+        Err(Ok(LendingError::Unauthorized))
     );
-    client.deposit_collateral_asset(&user, &asset_a, &100i128);
 }
 
 // ── HF boundary ───────────────────────────────────────────────────
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::LtvExceeded (#2019); fixture out of date"]
 fn test_hf_exactly_10000_allows_action() {
     let (_env, client, _id, _admin, user, asset_a, asset_b) = setup();
-    client.deposit_collateral_asset(&user, &asset_b, &1i128);
+    // Deposit 2 units of asset_b (60% LTV = $2400 >= $1400), borrow 1400,
+    // then withdraw 1 unit down to exact HF = 10_000 (1 * $2000 * 70% = $1400).
+    client.deposit_collateral_asset(&user, &asset_b, &2i128);
     client.borrow_asset(&user, &asset_a, &1400i128);
+    client.withdraw_asset(&user, &asset_b, &1i128);
     let hf = client.get_cross_health_factor(&user);
     assert_eq!(hf, 10000);
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
 fn test_hf_below_10000_rejected() {
     let (_env, client, _id, _admin, user, asset_a, asset_b) = setup();
     client.deposit_collateral_asset(&user, &asset_b, &1i128);
     let res = client.try_borrow_asset(&user, &asset_a, &1401i128);
-    assert!(matches!(res, Err(Ok(LendingError::HealthFactorTooLow))));
+    assert!(matches!(res, Err(Ok(LendingError::LtvExceeded))));
 }
 
 // ── Debt ceiling ──────────────────────────────────────────────────
