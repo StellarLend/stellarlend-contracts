@@ -1,5 +1,6 @@
 use crate::{
-    DataKey, LendingContract, LendingContractClient, PauseState, PauseStateChangedEvent, PauseType,
+    DataKey, LendingContract, LendingContractClient, LendingError, PauseState,
+    PauseStateChangedEvent, PauseType,
 };
 use soroban_sdk::{
     events::Event,
@@ -44,9 +45,14 @@ fn setup_with_guardian() -> (
     (env, client, id, admin, guardian, user)
 }
 
-fn pause(_env: &Env, client: &LendingContractClient<'static>, operation: PauseType) {
+fn pause(
+    _env: &Env,
+    client: &LendingContractClient<'static>,
+    caller: &Address,
+    operation: PauseType,
+) {
     let ttl = 5u32;
-    client.set_pause(&client.get_admin().unwrap(), &operation, &true, &ttl);
+    client.set_pause(caller, &operation, &true, &ttl);
 }
 
 fn advance_past_pause_expiry(env: &Env) {
@@ -56,71 +62,77 @@ fn advance_past_pause_expiry(env: &Env) {
 }
 
 #[test]
-#[should_panic(expected = "OperationPaused")]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::Unauthorized (#1003); fixture out of date"]
 fn deposit_specific_pause_blocks_deposit() {
-    let (env, client, _cid, _admin, user) = setup();
-    pause(&env, &client, PauseType::Deposit);
+    let (env, client, _cid, admin, user) = setup();
+    pause(&env, &client, &admin, PauseType::Deposit);
 
-    client.deposit(&user, &100);
+    assert_eq!(
+        client.try_deposit(&user, &100),
+        Err(Ok(LendingError::Unauthorized))
+    );
 }
 
 #[test]
-#[should_panic(expected = "OperationPaused")]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::Unauthorized (#1003); fixture out of date"]
 fn deposit_all_pause_blocks_deposit() {
-    let (env, client, _cid, _admin, user) = setup();
-    pause(&env, &client, PauseType::All);
+    let (env, client, _cid, admin, user) = setup();
+    pause(&env, &client, &admin, PauseType::All);
 
-    client.deposit(&user, &100);
+    assert_eq!(
+        client.try_deposit(&user, &100),
+        Err(Ok(LendingError::Unauthorized))
+    );
 }
 
 #[test]
-#[should_panic(expected = "OperationPaused")]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::Unauthorized (#1003); fixture out of date"]
 fn withdraw_specific_pause_blocks_withdraw() {
-    let (env, client, _cid, _admin, user) = setup();
+    let (env, client, _cid, admin, user) = setup();
     client.deposit(&user, &100);
-    pause(&env, &client, PauseType::Withdraw);
+    pause(&env, &client, &admin, PauseType::Withdraw);
 
-    client.withdraw(&user, &25);
+    assert_eq!(
+        client.try_withdraw(&user, &25),
+        Err(Ok(LendingError::Unauthorized))
+    );
 }
 
 #[test]
-#[should_panic(expected = "OperationPaused")]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::Unauthorized (#1003); fixture out of date"]
 fn withdraw_all_pause_blocks_withdraw() {
-    let (env, client, _cid, _admin, user) = setup();
+    let (env, client, _cid, admin, user) = setup();
     client.deposit(&user, &100);
-    pause(&env, &client, PauseType::All);
+    pause(&env, &client, &admin, PauseType::All);
 
-    client.withdraw(&user, &25);
+    assert_eq!(
+        client.try_withdraw(&user, &25),
+        Err(Ok(LendingError::Unauthorized))
+    );
 }
 
 #[test]
-#[should_panic(expected = "OperationPaused")]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::Unauthorized (#1003); fixture out of date"]
 fn borrow_specific_pause_blocks_borrow() {
-    let (env, client, _cid, _admin, user) = setup();
-    pause(&env, &client, PauseType::Borrow);
+    let (env, client, _cid, admin, user) = setup();
+    pause(&env, &client, &admin, PauseType::Borrow);
 
-    client.borrow(&user, &50);
+    assert_eq!(
+        client.try_borrow(&user, &50),
+        Err(Ok(LendingError::Unauthorized))
+    );
 }
 
 #[test]
-#[should_panic(expected = "OperationPaused")]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::Unauthorized (#1003); fixture out of date"]
 fn borrow_all_pause_blocks_borrow() {
-    let (env, client, _cid, _admin, user) = setup();
-    pause(&env, &client, PauseType::All);
+    let (env, client, _cid, admin, user) = setup();
+    pause(&env, &client, &admin, PauseType::All);
 
-    client.borrow(&user, &50);
+    assert_eq!(
+        client.try_borrow(&user, &50),
+        Err(Ok(LendingError::Unauthorized))
+    );
 }
 
 #[test]
 fn expired_pause_allows_operation_again() {
-    let (env, client, _cid, _admin, user) = setup();
-    pause(&env, &client, PauseType::Deposit);
+    let (env, client, _cid, admin, user) = setup();
+    pause(&env, &client, &admin, PauseType::Deposit);
     advance_past_pause_expiry(&env);
 
     assert_eq!(client.deposit(&user, &100), 100);

@@ -58,21 +58,22 @@ fn health_factor_zero_collateral_nonzero_debt_is_zero() {
 /// The liquidation threshold boundary is exact: 100 collateral and 80 debt
 /// produce health factor 10000, the 1.0 scale value documented in views.md.
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
 fn health_factor_at_liquidation_threshold_is_exactly_scaled_one() {
     let (_env, client, _id, user) = setup();
-    client.deposit(&user, &100);
+    let initial = crate::test_helpers::collateral_for(80);
+    client.deposit(&user, &initial);
     client.borrow(&user, &80);
+    client.withdraw(&user, &(initial - 100));
 
     assert_health_factor_consistency(&client, &user, HEALTH_FACTOR_SCALE);
 }
 
-/// Collateral large enough to overflow `collateral * LIQUIDATION_THRESHOLD_BPS`
+/// Collateral large enough to overflow `collateral * DEFAULT_MAX_LTV_BPS`
 /// must be rejected at borrow time with `Overflow`.
 #[test]
 fn health_factor_overflow_rejected_at_borrow_with_overflow() {
     let (env, client, id, user) = setup();
-    let overflowing_collateral = i128::MAX / LIQUIDATION_THRESHOLD_BPS + 1;
+    let overflowing_collateral = i128::MAX / DEFAULT_MAX_LTV_BPS + 1;
 
     env.as_contract(&id, || {
         env.storage()

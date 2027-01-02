@@ -1,6 +1,6 @@
 use crate::{
-    DataKey, LendingContract, LendingContractClient, LendingError, HEALTH_FACTOR_SCALE,
-    LIQUIDATION_THRESHOLD_BPS,
+    test_helpers::collateral_for, DataKey, LendingContract, LendingContractClient, LendingError,
+    DEFAULT_MAX_LTV_BPS, HEALTH_FACTOR_SCALE, LIQUIDATION_THRESHOLD_BPS,
 };
 use soroban_sdk::testutils::Address as _;
 use soroban_sdk::testutils::{Address as _, Ledger, LedgerInfo};
@@ -15,12 +15,6 @@ fn setup() -> (Env, LendingContractClient<'static>, Address, Address) {
     let user = Address::generate(&env);
     client.initialize(&admin);
     (env, client, id, user)
-}
-
-/// Minimum collateral so effective debt `debt` keeps HF >= 1.0.
-fn min_collateral_for_debt(debt: i128) -> i128 {
-    (debt.saturating_mul(HEALTH_FACTOR_SCALE) + LIQUIDATION_THRESHOLD_BPS - 1)
-        / LIQUIDATION_THRESHOLD_BPS
 }
 
 fn advance_time(env: &Env, seconds: u64) {
@@ -39,14 +33,22 @@ fn borrow_zero_collateral_rejected() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
 fn borrow_at_exact_health_factor_threshold_succeeds() {
     let (_env, client, _admin, user) = setup();
-    let debt = 80i128;
-    client.deposit(&user, &100);
+    let collateral = 100i128;
+    let debt = collateral * DEFAULT_MAX_LTV_BPS / HEALTH_FACTOR_SCALE;
+    client.deposit(&user, &collateral);
     let res = client.borrow(&user, &debt);
     assert_eq!(res, debt);
-    assert_eq!(client.get_health_factor(&user), HEALTH_FACTOR_SCALE);
+    assert_eq!(
+        client.get_health_factor(&user),
+        collateral * LIQUIDATION_THRESHOLD_BPS / debt
+    );
+    let over = client.try_borrow(&user, &1);
+    assert!(matches!(
+        over,
+        Err(Ok(LendingError::InsufficientCollateral))
+    ));
 }
 
 #[test]
@@ -59,10 +61,9 @@ fn borrow_one_unit_past_health_factor_threshold_rejected() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
 fn borrow_rejects_when_weighted_collateral_multiplication_overflows() {
     let (env, client, id, user) = setup();
-    let overflowing_collateral = i128::MAX / LIQUIDATION_THRESHOLD_BPS + 1;
+    let overflowing_collateral = i128::MAX / DEFAULT_MAX_LTV_BPS + 1;
 
     env.as_contract(&id, || {
         env.storage()
@@ -76,11 +77,10 @@ fn borrow_rejects_when_weighted_collateral_multiplication_overflows() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
 fn borrow_rejects_when_post_borrow_total_debt_exceeds_ceiling_by_one() {
     let (_env, client, _id, user) = setup();
     client.set_debt_ceiling(&1_000);
-    client.deposit(&user, &min_collateral_for_debt(1_001));
+    client.deposit(&user, &collateral_for(1_001));
 
     let first = client.borrow(&user, &1_000);
     assert_eq!(first, 1_000);
@@ -91,21 +91,20 @@ fn borrow_rejects_when_post_borrow_total_debt_exceeds_ceiling_by_one() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
 fn borrow_at_exact_debt_ceiling_succeeds() {
     let (_env, client, _admin, user) = setup();
     client.set_debt_ceiling(&500);
-    client.deposit(&user, &min_collateral_for_debt(500));
+    client.deposit(&user, &collateral_for(500));
 
     let res = client.borrow(&user, &500);
     assert_eq!(res, 500);
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
 fn second_borrow_with_accrued_interest_requires_extra_collateral() {
     let (env, client, _admin, user) = setup();
-    client.deposit(&user, &125);
+    let initial_collateral = collateral_for(100);
+    client.deposit(&user, &initial_collateral);
     client.borrow(&user, &100);
 
     advance_time(&env, SECONDS_PER_YEAR);
@@ -115,7 +114,8 @@ fn second_borrow_with_accrued_interest_requires_extra_collateral() {
     let res = client.try_borrow(&user, &1);
     assert!(matches!(res, Err(Ok(LendingError::InsufficientCollateral))));
 
-    client.deposit(&user, &25);
+    let needed = collateral_for(position.debt + 1).saturating_sub(initial_collateral);
+    client.deposit(&user, &needed.max(1));
     let res = client.try_borrow(&user, &1);
     assert!(matches!(res, Ok(Ok(_))));
 }

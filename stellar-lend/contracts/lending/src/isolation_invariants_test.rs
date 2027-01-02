@@ -8,6 +8,7 @@
 //! corrupted by a failed release.
 
 use super::*;
+use crate::test_helpers::collateral_for;
 use soroban_sdk::testutils::Address as _;
 use soroban_sdk::testutils::{Address as _, Ledger};
 use soroban_sdk::{Address, Env};
@@ -27,23 +28,11 @@ fn asset(env: &Env) -> Address {
     Address::generate(env)
 }
 
-/// Collateral required to back a borrow of `debt`.
-///
-/// `borrow_against_collateral` only accepts a borrow that leaves the position
-/// solvent, so every isolation test funds the borrower first. In single-asset
-/// mode the health factor is `collateral * threshold_bps / (HF_SCALE * debt)`,
-/// which stays at or above 1.0 for `collateral >= debt * HF_SCALE /
-/// threshold`.
-fn collateral_for(debt: i128) -> i128 {
-    (debt * HEALTH_FACTOR_SCALE) / LIQUIDATION_THRESHOLD_BPS + 1
-}
-
 fn enable_isolation(client: &LendingContractClient, token: &Address, ceiling: i128) {
     client.set_asset_isolation(token, &true, &ceiling);
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
 fn ceiling_update_cannot_drop_below_outstanding_isolated_debt() {
     let (env, client, _admin, user) = setup();
     let token = asset(&env);
@@ -66,7 +55,6 @@ fn ceiling_update_cannot_drop_below_outstanding_isolated_debt() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
 fn ceiling_update_at_current_debt_is_valid_and_leaves_no_capacity() {
     let (env, client, _admin, user) = setup();
     let token = asset(&env);
@@ -82,7 +70,6 @@ fn ceiling_update_at_current_debt_is_valid_and_leaves_no_capacity() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
 fn disabling_isolation_preserves_debt_but_explicitly_removes_the_ceiling() {
     let (env, client, _admin, user) = setup();
     let token = asset(&env);
@@ -99,7 +86,6 @@ fn disabling_isolation_preserves_debt_but_explicitly_removes_the_ceiling() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
 fn repayments_release_tracker_retained_when_isolation_is_disabled() {
     let (env, client, _admin, user) = setup();
     let token = asset(&env);
@@ -143,7 +129,6 @@ fn zero_ceiling_is_only_valid_for_disabling_isolation() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
 fn partial_repayments_release_exact_capacity_for_repeated_borrow_cycles() {
     let (env, client, _admin, user) = setup();
     let token = asset(&env);
@@ -177,7 +162,6 @@ fn partial_repayments_release_exact_capacity_for_repeated_borrow_cycles() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
 fn exact_capacity_can_be_reused_after_full_repayment() {
     let (env, client, _admin, user) = setup();
     let token = asset(&env);
@@ -193,7 +177,6 @@ fn exact_capacity_can_be_reused_after_full_repayment() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
 fn rejected_borrow_leaves_both_debt_and_isolation_tracker_unchanged() {
     let (env, client, _admin, user) = setup();
     let token = asset(&env);
@@ -212,7 +195,6 @@ fn rejected_borrow_leaves_both_debt_and_isolation_tracker_unchanged() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
 fn isolated_assets_have_independent_capacity_buckets() {
     let (env, client, _admin, user) = setup();
     let first = asset(&env);
@@ -237,7 +219,6 @@ fn isolated_assets_have_independent_capacity_buckets() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
 fn non_isolated_borrow_does_not_create_or_mutate_isolation_capacity() {
     let (env, client, _admin, user) = setup();
     let token = asset(&env);
@@ -280,7 +261,6 @@ fn isolation_release_rejects_tracker_underflow_without_saturating() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — assertion fails on main; expectation out of date"]
 fn ledger_advance_does_not_change_capacity_without_a_state_transition() {
     let (env, client, _admin, user) = setup();
     let token = asset(&env);
@@ -300,7 +280,6 @@ fn ledger_advance_does_not_change_capacity_without_a_state_transition() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
 fn ceiling_increase_restores_only_the_newly_added_capacity() {
     let (env, client, _admin, user) = setup();
     let token = asset(&env);
@@ -318,7 +297,6 @@ fn ceiling_increase_restores_only_the_newly_added_capacity() {
 }
 
 #[test]
-#[ignore = "TODO(ci): re-enable — fails on main with LendingError::InsufficientCollateral (#2007); fixture out of date"]
 fn failed_ceiling_update_does_not_disable_an_existing_isolated_asset() {
     let (env, client, _admin, user) = setup();
     let token = asset(&env);
